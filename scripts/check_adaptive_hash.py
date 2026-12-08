@@ -29,20 +29,20 @@ def main():
         return CollisionDetector(frame(1.25), faces, name, radius, hash_stride=stride)
 
     every = detector("st-knn", 1)
-    expected = contacts(every, 0.6)
+    expected = contacts(every, 0.45)
     assert all(expected), "fixture must have both vertex–triangle and edge–edge contacts"
     empty = (set(), set())
     regular = detector("st-knn", 4)
     adaptive = detector("st-knn-adaptive", 4)
     for det in (regular, adaptive):
         assert contacts(det, 1.25) == empty
-        assert contacts(det, 0.9) == empty
-    assert contacts(regular, 0.6) == empty
-    assert contacts(adaptive, 0.6) == expected  # accumulated displacement crosses r/2
+        assert contacts(det, 0.85) == empty
+    assert contacts(regular, 0.45) == empty
+    assert contacts(adaptive, 0.45) == expected  # accumulated displacement crosses r/2
 
     assert contacts(adaptive, 1.25) == empty
     assert contacts(adaptive, 1.25) == empty  # scheduled reference at step four
-    assert contacts(adaptive, 0.9) == empty   # the previous positive flag must be cleared
+    assert contacts(adaptive, 0.85) == empty   # the previous positive flag must be cleared
 
     adaptive.reset()
     assert contacts(adaptive, 1.25) == empty
@@ -50,12 +50,12 @@ def main():
     adaptive.set_backend("bvh8")
     contacts(adaptive, 1.25)
     adaptive.set_backend("st-knn-adaptive")
-    assert contacts(adaptive, 0.6) == expected
+    assert contacts(adaptive, 0.45) == expected
 
     for stride in (0, 1):
         classic = detector("st-knn", stride)
         adaptive = detector("st-knn-adaptive", stride)
-        for gap in (1.25, 0.6, 1.25):
+        for gap in (1.25, 0.45, 1.25):
             assert contacts(classic, gap) == contacts(adaptive, gap)
     print("Adaptive refresh, accumulated motion, reset, radius override, backend switch and strides 0/1 passed")
 
