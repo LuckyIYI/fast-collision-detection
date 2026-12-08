@@ -565,6 +565,32 @@ inline void evalEdgeCand(
     }
 }
 
+inline void scatterEdgeRevHint(
+    uint e, uint u0, uint u1, float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
+    float trackR2, thread const DirectNeighbors& adjU0, thread const DirectNeighbors& adjU1,
+    uint oe, uint slot, device const float* pos, device const uint* edges, device atomic_uint* eeRevOut
+) {
+    uint eo = oe * 2u;
+    uint v0 = edges[eo], v1 = edges[eo + 1u];
+    if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) return;
+    float3 q0 = readV3(pos, v0);
+    float3 q1 = readV3(pos, v1);
+    float3 loQ = min(q0, q1);
+    float3 hiQ = max(q0, q1);
+    float3 gap = max(max(loP - hiQ, loQ - hiP), float3(0.0f));
+    float gap2 = dot(gap, gap);
+    if (gap2 >= trackR2) return;
+    if (isDirectNeighbor(v0, adjU0) || isDirectNeighbor(v1, adjU0) ||
+        isDirectNeighbor(v0, adjU1) || isDirectNeighbor(v1, adjU1)) {
+        if (gap2 >= LOCAL_CREASE_R2) return;
+        float3 d2 = q1 - q0;
+        float eLenSq = dot(d2, d2);
+        float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
+        if (closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE) >= LOCAL_CREASE_R2) return;
+    }
+    atomic_store_explicit(&eeRevOut[oe * 4u + slot], e, memory_order_relaxed);
+}
+
 // ---------- Kernel 4: VT-Face-Derived + Spatio-Temporal Graph-JFA EE Propagation (Zero Edge Hash!) ----------
 kernel void st_prop_ee(
     constant StMetalParams& u [[buffer(0)]],
@@ -677,7 +703,8 @@ kernel void st_prop_ee(
                 for (uint k = 0u; k < 3u; k++) {
                     uint fe = faceEdges[feBase + k];
                     if (fe < e) {
-                        atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
+                        scatterEdgeRevHint(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, trackR2, adjU0, adjU1,
+                                           fe, (eeRevSlot + k) & 3u, pos, edges, eeRevOut);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
@@ -696,7 +723,8 @@ kernel void st_prop_ee(
                     for (uint k = 0u; k < 3u; k++) {
                         uint fe = faceEdges[feBase + k];
                         if (fe < e) {
-                            atomic_store_explicit(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e, memory_order_relaxed);
+                            scatterEdgeRevHint(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, trackR2, adjU0, adjU1,
+                                               fe, (eeRevSlot + s + k) & 3u, pos, edges, eeRevOut);
                         } else {
                             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                         }
@@ -726,7 +754,8 @@ kernel void st_prop_ee(
                     uint ne = edgeAdj8[sBase + slot];
                     if (ne == INVALID_ID) continue;
                     if (ne < e) {
-                        atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
+                        scatterEdgeRevHint(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, trackR2, adjU0, adjU1,
+                                           ne, (eeRevSlot + k) & 3u, pos, edges, eeRevOut);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }

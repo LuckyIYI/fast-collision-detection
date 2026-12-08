@@ -501,6 +501,36 @@ __device__ __forceinline__ void evalEdgeCand(
     }
 }
 
+__device__ __forceinline__ void scatterEdgeRevHint(
+    uint32_t e, uint32_t u0, uint32_t u1,
+    float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
+    float trackR2, const uint4* adjU0, const uint4* adjU1,
+    uint32_t oe, uint32_t slot,
+    const float* __restrict__ pos, const uint32_t* __restrict__ edges, uint32_t* __restrict__ eeRevOut
+) {
+    const uint32_t eo = oe * 2u;
+    const uint32_t v0 = __ldg(edges + eo);
+    const uint32_t v1 = __ldg(edges + eo + 1u);
+    if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) return;
+    const float3 q0 = readV3(pos, v0);
+    const float3 q1 = readV3(pos, v1);
+    const float3 loQ = f3_min(q0, q1);
+    const float3 hiQ = f3_max(q0, q1);
+    const float3 zero = make_float3(0.0f, 0.0f, 0.0f);
+    const float3 gap = f3_max(f3_max(f3_sub(loP, hiQ), f3_sub(loQ, hiP)), zero);
+    const float gap2 = f3_dot(gap, gap);
+    if (gap2 >= trackR2) return;
+    if (isDirectNeighbor(v0, adjU0) || isDirectNeighbor(v1, adjU0) ||
+        isDirectNeighbor(v0, adjU1) || isDirectNeighbor(v1, adjU1)) {
+        if (gap2 >= LOCAL_CREASE_R2) return;
+        const float3 d2 = f3_sub(q1, q0);
+        const float eLenSq = f3_dot(d2, d2);
+        const float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
+        if (closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE) >= LOCAL_CREASE_R2) return;
+    }
+    atomicExch(&eeRevOut[oe * 4u + slot], e);
+}
+
 // ---------- Kernel 4: VT-Face-Derived + Spatio-Temporal Graph-JFA EE Propagation (Zero Edge Hash!) ----------
 __global__ void st_prop_ee_kernel(
     StCudaParams u,
@@ -618,7 +648,8 @@ __global__ void st_prop_ee_kernel(
                 for (uint32_t k = 0u; k < 3u; ++k) {
                     const uint32_t fe = __ldg(faceEdges + feBase + k);
                     if (fe < e) {
-                        atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)], e);
+                        scatterEdgeRevHint(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, trackR2, adjU0, adjU1,
+                                           fe, (eeRevSlot + k) & 3u, pos, edges, eeRevOut);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
@@ -643,7 +674,8 @@ __global__ void st_prop_ee_kernel(
                     for (uint32_t k = 0u; k < 3u; ++k) {
                         const uint32_t fe = __ldg(faceEdges + feBase + k);
                         if (fe < e) {
-                            atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
+                            scatterEdgeRevHint(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, trackR2, adjU0, adjU1,
+                                               fe, (eeRevSlot + s + k) & 3u, pos, edges, eeRevOut);
                         } else {
                             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                         }
@@ -675,7 +707,8 @@ __global__ void st_prop_ee_kernel(
                     const uint32_t ne = __ldg(edgeAdj8 + sBase + slot);
                     if (ne == INVALID_ID) continue;
                     if (ne < e) {
-                        atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e);
+                        scatterEdgeRevHint(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, trackR2, adjU0, adjU1,
+                                           ne, (eeRevSlot + k) & 3u, pos, edges, eeRevOut);
                     } else {
                         evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
