@@ -575,7 +575,7 @@ public:
             stU, cflCheck,
             d_pos, d_stPrevPos4, d_stCflFlag, d_stDoHashFlag,
             d_faces, d_edges,
-            d_vertGraph8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
+            d_vertGraph8, d_vertAdj8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
             d_faceHashCount, d_faceHashSlots,
             vtIn, vtOut, eeIn, eeOut,
             vtRevIn, vtRevOut, eeRevIn, eeRevOut,
