@@ -234,12 +234,17 @@ print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
 print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n")
 
 let scenarios = makeScenarios()
-let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int)] = [
+var algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int)] = [
     ("bvh8 (exact, s=1)",  .bvh8,  2, 1),
     ("bvh8 (amort, s=2)",  .bvh8,  2, 2),
     ("st-knn (hash s=2)",  .stKnn, 2, 1),
     ("st-knn (hash s=1)",  .stKnn, 1, 1),
 ]
+if args.contains("--material-register") {
+    algoSpecs.append(("conv-register full", .stKnn, 1, 1))
+    algoSpecs.append(("conv-register lean", .stKnn, 1, 1))
+    if args.contains("--register-ablation") { algoSpecs.append(("linear-control lean", .stKnn, 1, 1)) }
+}
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()
 
@@ -265,7 +270,10 @@ for sc in scenarios {
             hashStride: spec.hashStride,
             bvhStride: spec.bvhStride
         )
-        let eng = try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
+        let useRegister = spec.label.hasPrefix("conv-register") || spec.label == "linear-control lean"
+        let register = useRegister ? try MaterialRegister(device: device, mesh: mesh, radius: sc.queryRadius,
+            compact: spec.label.hasSuffix("lean"), linearControl: spec.label == "linear-control lean") : nil
+        let eng = useRegister ? nil : try FastCollisionEngine(device: device, mesh: mesh, config: cfg)
 
         // Median-of-3 runs for stable GPU timing (quality measured on run 0)
         var runAvgMs = [Double]()
@@ -274,13 +282,16 @@ for sc in scenarios {
         var invalidCnt = 0
 
         for runIdx in 0..<3 {
-            eng.reset()
+            eng?.reset()
+            register?.reset()
             var msSum = 0.0, msCount = 0
             var recentVt = [Set<UInt64>]()
             var recentEe = [Set<UInt64>]()
 
             for s in 0..<sc.steps {
-                let r = eng.detect(positions: frames[s], queryRadius: sc.queryRadius)
+                let r: CollisionResult
+                if let register { r = try register.detect(frames[s]) }
+                else { r = eng!.detect(positions: frames[s], queryRadius: sc.queryRadius) }
                 if s >= 5 {
                     msSum += r.gpuMs
                     msCount += 1
