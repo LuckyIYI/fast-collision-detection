@@ -740,8 +740,9 @@ inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3
     float b = dot(d1, d2);
     float c = dot(d1, r);
     float f = dot(d2, r);
-    float denom = fma(a, e, -(b * b));
-    float s = (denom > 1.0e-12f * a * e) ? clamp(fma(b, f, -(c * e)) / denom, 0.0f, 1.0f) : 0.0f;
+    float3 n = cross(d1, d2);
+    float denom = dot(n, n);
+    float s = (denom > 1.0e-12f * a * e) ? clamp(dot(n, cross(d2, r)) / denom, 0.0f, 1.0f) : 0.0f;
     float tNum = fma(b, s, f);
     float t;
     if (tNum <= 0.0f) {

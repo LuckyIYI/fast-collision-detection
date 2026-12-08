@@ -115,8 +115,9 @@ __device__ __forceinline__ float bvhEdgeDistSqFast(
     const float b = f3_dot(d1, d2);
     const float c = f3_dot(d1, r);
     const float f = f3_dot(d2, r);
-    const float denom = fmaf(a, e, -(b * b));
-    float s = (denom > 1.0e-12f * a * e) ? clamp01(fmaf(b, f, -(c * e)) / denom) : 0.0f;
+    const float3 n = f3_cross(d1, d2);
+    const float denom = f3_dot(n, n);
+    float s = (denom > 1.0e-12f * a * e) ? clamp01(f3_dot(n, f3_cross(d2, r)) / denom) : 0.0f;
     const float tNum = fmaf(b, s, f);
     float t;
     if (tNum <= 0.0f) {
