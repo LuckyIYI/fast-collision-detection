@@ -338,6 +338,7 @@ public final class FastCollisionEngine {
         memset(bufVtCandB.contents(), 0xFF, v * 4 * 4)
         memset(bufEeCandA.contents(), 0xFF, e * 4 * 4)
         memset(bufEeCandB.contents(), 0xFF, e * 4 * 4)
+        memset(bufStandaloneCounters.contents(), 0, 64)
         stepCounter = 0
     }
 
@@ -538,26 +539,38 @@ public final class FastCollisionEngine {
         outEe0: UnsafeMutablePointer<UInt32>?,
         outEe1: UnsafeMutablePointer<UInt32>?
     ) -> (vtCount: Int, eeCount: Int, gpuMs: Double) {
-        let v = mesh.vertexCount
-        bufStandalonePos.contents().copyMemory(from: positionsPtr, byteCount: v * 12)
+        let gpuMs: Double
+        if config.backend == .bvh8 && (Int(stepCounter) % max(1, config.bvhStride)) != 0 {
+            // Amortized BVH8 skip step: reuse cached pairs without committing an empty
+            // MTLCommandBuffer (empty buffers add sync overhead and can report invalid
+            // gpuStartTime/gpuEndTime timestamps on Apple Silicon).
+            stepCounter &+= 1
+            gpuMs = 0.0
+        } else {
+            let v = mesh.vertexCount
+            bufStandalonePos.contents().copyMemory(from: positionsPtr, byteCount: v * 12)
 
-        let cmd = queue.makeCommandBuffer()!
-        let enc = cmd.makeComputeCommandEncoder(dispatchType: .concurrent)!
-        encodeDetect(
-            encoder: enc,
-            positions: bufStandalonePos,
-            queryRadius: queryRadius,
-            vtPairV: bufStandaloneVtV,
-            vtPairF: bufStandaloneVtF,
-            eePair0: bufStandaloneEe0,
-            eePair1: bufStandaloneEe1,
-            counters: bufStandaloneCounters
-        )
-        enc.endEncoding()
-        cmd.commit()
-        cmd.waitUntilCompleted()
+            let cmd = queue.makeCommandBuffer()!
+            let enc = cmd.makeComputeCommandEncoder(dispatchType: .concurrent)!
+            encodeDetect(
+                encoder: enc,
+                positions: bufStandalonePos,
+                queryRadius: queryRadius,
+                vtPairV: bufStandaloneVtV,
+                vtPairF: bufStandaloneVtF,
+                eePair0: bufStandaloneEe0,
+                eePair1: bufStandaloneEe1,
+                counters: bufStandaloneCounters
+            )
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
 
-        let gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+            gpuMs = (cmd.gpuStartTime > 0 && cmd.gpuEndTime >= cmd.gpuStartTime)
+                ? (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+                : 0.0
+        }
+
         let cnts = bufStandaloneCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
         let vtCnt = min(Int(cnts[0]), maxVtPairs)
         let eeCnt = min(Int(cnts[1]), maxEePairs)
