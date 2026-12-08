@@ -1195,6 +1195,13 @@ inline uint bvh8CompactHits(thread const Bvh8Node& nd, half3 loH, half3 hiH, hal
           | (uint(d21.w <= r2H) << 7u));
 }
 
+inline uint bvh8ValidChildren(uint node, uint count) {
+    // A partially filled node can only address the remaining children at this level.
+    const uint first = node << 3u;
+    const uint lanes = min(count - min(first, count), 8u);
+    return (1u << lanes) - 1u;
+}
+
 template<bool filterWide, bool localEdges = false>
 inline void bvh8QueryBoth(
     constant Bvh8Params& faceU,
@@ -1264,6 +1271,7 @@ inline void bvh8QueryBoth(
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
+                mask &= bvh8ValidChildren(curIdx, faceU.primCount);
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = uint4(0xFFFFFFFFu), adj1 = uint4(0xFFFFFFFFu);
@@ -1312,6 +1320,7 @@ inline void bvh8QueryBoth(
                     hasNode = false;
                 }
             } else {
+                mask &= bvh8ValidChildren(curIdx, faceU.levelCount[curLvl - 1u]);
                 uint original = mask;
                 if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, faceNodes, faceU, curLvl, curIdx);
                 if (mask != 0u) {
@@ -1386,9 +1395,7 @@ inline void bvh8QueryBoth(
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
-                if (localEdges && edgeU.primCount - pBase < 8u) {
-                    mask &= (1u << (edgeU.primCount - pBase)) - 1u;
-                }
+                mask &= bvh8ValidChildren(curIdx, edgeU.primCount);
                 if (firstCandidate > pBase) {
                     uint skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
@@ -1439,6 +1446,7 @@ inline void bvh8QueryBoth(
                 }
             } else {
                 uint cBase = curIdx << 3u;
+                mask &= bvh8ValidChildren(curIdx, edgeU.levelCount[curLvl - 1u]);
                 uint minChild = firstCandidate >> (3u * curLvl);
                 if (minChild > cBase) {
                     uint skip = min(8u, minChild - cBase);

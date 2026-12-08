@@ -460,6 +460,13 @@ __device__ __forceinline__ uint32_t bvh8TestChildren(
 }
 
 // ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
+__device__ __forceinline__ uint32_t bvh8ValidChildren(uint32_t node, uint32_t count) {
+    // A partially filled node can only address the remaining children at this level.
+    const uint32_t first = node << 3u;
+    const uint32_t lanes = min(count - min(first, count), 8u);
+    return (1u << lanes) - 1u;
+}
+
 template <int TOP_K>
 __global__ void bvh8_query_both_kernel(
     Bvh8CudaParams faceU,
@@ -553,6 +560,7 @@ __global__ void bvh8_query_both_kernel(
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
+                mask &= bvh8ValidChildren(curIdx, faceU.primCount);
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
@@ -612,6 +620,7 @@ __global__ void bvh8_query_both_kernel(
                     hasNode = false;
                 }
             } else {
+                mask &= bvh8ValidChildren(curIdx, faceU.levelCount[curLvl - 1u]);
                 if (mask != 0u) {
                     const uint32_t nextLvl = curLvl - 1u;
                     const uint32_t cBase = curIdx << 3u;
@@ -712,6 +721,7 @@ __global__ void bvh8_query_both_kernel(
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
+                mask &= bvh8ValidChildren(curIdx, edgeU.primCount);
                 if (firstCandidate > pBase) {
                     const uint32_t skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
@@ -776,6 +786,7 @@ __global__ void bvh8_query_both_kernel(
                 }
             } else {
                 const uint32_t cBase = curIdx << 3u;
+                mask &= bvh8ValidChildren(curIdx, edgeU.levelCount[curLvl - 1u]);
                 const uint32_t minChild = firstCandidate >> (3u * curLvl);
                 if (minChild > cBase) {
                     const uint32_t skip = min(8u, minChild - cBase);
