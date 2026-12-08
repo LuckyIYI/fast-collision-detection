@@ -7,6 +7,8 @@ public enum CollisionBackend: Int32 {
     case stKnn = 0
     /// 8-wide conservative FP16 Newton-style GPU BVH8 (3-dispatch fused refit + query).
     case bvh8 = 1
+    /// ST-kNN with an extra spatial refresh when any vertex moves half a query radius from the last scheduled refresh.
+    case stKnnAdaptive = 2
 }
 
 public struct CollisionConfig {
@@ -15,6 +17,7 @@ public struct CollisionConfig {
     public var maxVtPairs: Int
     public var maxEePairs: Int
     /// ST-kNN: rebuild lossy hash table every N steps (2 = alternating hash-free, 1 = every step, 0 = hash-free).
+    /// Adaptive ST-kNN also checks displacement between scheduled refreshes.
     public var hashStride: Int
     /// BVH8: refit + query every N steps (1 = exact every step, 2 = 2-step amortized).
     public var bvhStride: Int
@@ -105,6 +108,7 @@ public final class FastCollisionEngine {
     public let maxEePairs: Int
 
     // Pipelines
+    private let psoStMotion: MTLComputePipelineState
     private let psoStClear: MTLComputePipelineState
     private let psoStInsert: MTLComputePipelineState
     private let psoStVt: MTLComputePipelineState
@@ -132,6 +136,8 @@ public final class FastCollisionEngine {
     private let bufEeCandA: MTLBuffer
     private let bufEeCandB: MTLBuffer
     private var stU = StKnnParams()
+    // A different backend may overwrite the packed BVH positions used as the motion reference.
+    private var motionReferenceRadius: Float?
 
     // BVH8 state buffers
     private var bvh8FaceU = Bvh8Params()
@@ -208,6 +214,7 @@ public final class FastCollisionEngine {
         bvhOpts.preprocessorMacros = ["BVH8_TOP_K": NSNumber(value: config.resolvedBvhTopK)]
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
 
+        psoStMotion = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_check_motion")!)
         psoStClear  = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_clear_hash")!)
         psoStInsert = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_insert_hash")!)
         psoStVt     = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_prop_vt")!)
@@ -231,7 +238,7 @@ public final class FastCollisionEngine {
         while Int(hb) < max(f, e) && hb < 131072 { hb <<= 1 }
         self.hashBuckets = hb
 
-        bufFaceHashCount = Self.makeZeroBuf(device, Int(hb) * 4)
+        bufFaceHashCount = Self.makeZeroBuf(device, (Int(hb) + 1) * 4)
         bufFaceHashSlots = Self.makeZeroBuf(device, Int(hb) * 8 * 4)
         bufVtCandA       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
         bufVtCandB       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
@@ -347,6 +354,7 @@ public final class FastCollisionEngine {
         memset(bufEeCandA.contents(), 0xFF, e * 4 * 4)
         memset(bufEeCandB.contents(), 0xFF, e * 4 * 4)
         stepCounter = 0
+        motionReferenceRadius = nil
     }
 
     /// Zero-copy GPU encoding directly into the caller's `MTLComputeCommandEncoder`.
@@ -374,6 +382,7 @@ public final class FastCollisionEngine {
         let maxEe = UInt32(overrideMaxEe ?? self.maxEePairs)
 
         if config.backend == .bvh8 {
+            motionReferenceRadius = nil
             let stride = max(1, config.bvhStride)
             let doBvh = (Int(stepCounter) % stride) == 0
             stepCounter &+= 1
@@ -452,11 +461,17 @@ public final class FastCollisionEngine {
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
         let curDetect = stepCounter
+        let stride = config.hashStride
+        let adaptive = config.backend == .stKnnAdaptive && stride > 1
+        let scheduled = stride > 0 && Int(curDetect) % stride == 0
+        // Mode 2 lets the GPU make the refresh decision on this substep.
         let doHash: UInt32
-        if config.hashStride <= 0 {
-            doHash = 0
+        if adaptive {
+            doHash = scheduled || motionReferenceRadius != qR ? 1 : 2
+            motionReferenceRadius = qR
         } else {
-            doHash = (Int(curDetect) % config.hashStride) == 0 ? 1 : 0
+            doHash = scheduled ? 1 : 0
+            motionReferenceRadius = nil
         }
         stU.detectCount = curDetect
         stU.queryRadius = qR
@@ -486,6 +501,17 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
         }
         enc.memoryBarrier(scope: .buffers)
+
+        if adaptive && v > 0 {
+            enc.setComputePipelineState(psoStMotion)
+            enc.setBytes(&stU, length: MemoryLayout<StKnnParams>.stride, index: 0)
+            enc.setBuffer(bufPos, offset: 0, index: 1)
+            enc.setBuffer(bufBvh8Pos4, offset: 0, index: 2)
+            enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
+            enc.dispatchThreadgroups(MTLSize(width: (v + 127) / 128, height: 1, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            enc.memoryBarrier(scope: .buffers)
+        }
 
         if doHash != 0 {
             enc.setComputePipelineState(psoStInsert)

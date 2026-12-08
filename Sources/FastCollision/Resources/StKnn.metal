@@ -7,6 +7,8 @@ constant uint CAND_K = 4u;
 constant uint HASH_SLOTS_VT = 8u;
 constant float LOCAL_CREASE_R2 = 0.0024f * 0.0024f;
 
+constant uint HASH_IF_MOVED = 2u;
+
 struct StMetalParams {
     uint vertexCount;
     uint faceCount;
@@ -23,7 +25,7 @@ struct StMetalParams {
     uint facePatchCount;
     uint enablePatchCull;
     float invCellSizeE;
-    uint doHash;            // 1 = rebuild lossy direct-slot hash + sample, 0 = 100% hash-free ST-Prop
+    uint doHash;            // 0 = off, 1 = scheduled refresh, 2 = refresh if motion exceeds threshold
 };
 
 struct PatchWorldData {
@@ -140,6 +142,34 @@ kernel void st_patch_cull(
     atomic_fetch_add_explicit(&activePatchCount[0], 1u, memory_order_relaxed);
 }
 
+// The trailing count word is a GPU-only decision shared by the hash and both queries.
+inline bool useFaceHash(constant StMetalParams& u, device const uint* counts) {
+    return u.doHash == 1u || (u.doHash == HASH_IF_MOVED && counts[u.hashBuckets] != 0u);
+}
+
+kernel void st_check_motion(
+    constant StMetalParams& u [[buffer(0)]],
+    device const float* pos [[buffer(1)]],
+    device float4* reference [[buffer(2)]],
+    device atomic_uint* counts [[buffer(3)]],
+    uint v [[thread_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    bool moved = false;
+    if (v < u.vertexCount) {
+        float3 current = readV3(pos, v);
+        if (u.doHash == 1u) {
+            reference[v] = float4(current, 0.0f);
+        } else {
+            float3 delta = current - reference[v].xyz;
+            float limit = 0.5f * u.queryRadius;
+            moved = dot(delta, delta) >= limit * limit;
+        }
+    }
+    if (simd_any(moved) && lane == 0u)
+        atomic_store_explicit(&counts[u.hashBuckets], 1u, memory_order_relaxed);
+}
+
 // ---------- Kernel 1: Clear pair counters + direct-slot hash counts (when doHash != 0) ----------
 kernel void st_clear_hash(
     constant StMetalParams& u [[buffer(0)]],
@@ -148,6 +178,7 @@ kernel void st_clear_hash(
     uint gid [[thread_position_in_grid]]
 ) {
     if (gid == 0u) {
+        if (u.doHash == HASH_IF_MOVED) faceHashCount[u.hashBuckets] = 0u;
         atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
     }
@@ -173,6 +204,7 @@ kernel void st_insert_hash(
     device uint* faceHashSlots [[buffer(4)]],
     uint gid [[thread_position_in_grid]]
 ) {
+    if (u.doHash == HASH_IF_MOVED && atomic_load_explicit(&faceHashCount[u.hashBuckets], memory_order_relaxed) == 0u) return;
     float invC = u.invCellSize;
     if (gid < u.faceCount) {
         uint f = gid + ((u.detectCount * 4099u) % u.faceCount);
@@ -275,7 +307,8 @@ kernel void st_prop_vt(
             nbr0[k] = c0;
             if (c0 != INVALID_ID) hasSeed = true;
         }
-        if (u.doHash == 0u && !hasSeed) {
+        bool doHash = useFaceHash(u, faceHashCount);
+        if (!doHash && !hasSeed) {
             ((device uint4*)vtCandOut)[v] = uint4(INVALID_ID);
         } else {
             float3 p = readV3(pos, v);
@@ -304,8 +337,8 @@ kernel void st_prop_vt(
                 }
             }
 
-            // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler on 0,2,4; 100% hash-free on 1,3!
-            if (u.doHash != 0u) {
+            // 3) Query the spatial sampler on refresh steps.
+            if (doHash) {
                 float invC = u.invCellSize;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 for (int dz = 0; dz <= 1; dz++) {
@@ -452,7 +485,8 @@ kernel void st_prop_ee(
         }
 
         // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
-        if (!hasSeed && u.doHash == 0u) {
+        bool doHash = useFaceHash(u, faceHashCount);
+        if (!hasSeed && !doHash) {
             ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
         } else {
             float3 p0 = readV3(pos, u0);
@@ -513,7 +547,7 @@ kernel void st_prop_ee(
             // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
             //     hash is fresh and the list still has an open slot, try the edges of the faces in the
             //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
-            if (u.doHash != 0u && worstD2 == trackR2) {
+            if (doHash && worstD2 == trackR2) {
                 float invC = u.invCellSize;
                 uint h = hashCell3(int3(floor((p0 + p1) * (0.5f * invC))), u.hashMask);
                 uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);

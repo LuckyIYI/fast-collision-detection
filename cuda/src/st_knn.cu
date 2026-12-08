@@ -75,6 +75,32 @@ __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
     return f3_dot(diff, diff);
 }
 
+// The trailing count word is a GPU-only decision shared by the hash and both queries.
+__device__ __forceinline__ bool useFaceHash(const StCudaParams& u, const uint32_t* counts) {
+    return u.doHash == 1u || (u.doHash == HASH_IF_MOVED && counts[u.hashBuckets] != 0u);
+}
+
+__global__ void st_check_motion_kernel(
+    StCudaParams u, const float* __restrict__ pos,
+    float4* __restrict__ reference, uint32_t* __restrict__ counts
+) {
+    const uint32_t v = blockIdx.x * blockDim.x + threadIdx.x;
+    bool moved = false;
+    if (v < u.vertexCount) {
+        const float3 current = readV3(pos, v);
+        if (u.doHash == 1u) {
+            reference[v] = make_float4(current.x, current.y, current.z, 0.0f);
+        } else {
+            const float4 prev = reference[v];
+            const float3 delta = f3_sub(current, make_float3(prev.x, prev.y, prev.z));
+            const float limit = 0.5f * u.queryRadius;
+            moved = f3_dot(delta, delta) >= limit * limit;
+        }
+    }
+    if (__any_sync(0xffffffffu, moved) && (threadIdx.x & 31u) == 0u)
+        atomicExch(counts + u.hashBuckets, 1u);
+}
+
 // ---------- Kernel 1: Clear pair counters + direct-slot hash counts ----------
 __global__ void st_clear_hash_kernel(
     StCudaParams u,
@@ -83,6 +109,7 @@ __global__ void st_clear_hash_kernel(
 ) {
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
     if (gid == 0u) {
+        if (u.doHash == HASH_IF_MOVED) faceHashCount[u.hashBuckets] = 0u;
         pairCounts[0] = 0u;
         pairCounts[1] = 0u;
     }
@@ -108,7 +135,7 @@ __global__ void st_insert_hash_kernel(
     uint32_t* __restrict__ faceHashSlots
 ) {
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (gid >= u.faceCount) return;
+    if (gid >= u.faceCount || !useFaceHash(u, faceHashCount)) return;
 
     uint32_t f = gid + ((u.detectCount * 4099u) % u.faceCount);
     if (f >= u.faceCount) f -= u.faceCount;
@@ -225,7 +252,8 @@ __global__ void st_prop_vt_kernel(
             nbr0[k] = c0;
             if (c0 != INVALID_ID) hasSeed = true;
         }
-        if (u.doHash == 0u && !hasSeed) {
+        const bool doHash = useFaceHash(u, faceHashCount);
+        if (!doHash && !hasSeed) {
             reinterpret_cast<uint4*>(vtCandOut)[v] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         } else {
             const float3 p = readV3(pos, v);
@@ -257,7 +285,7 @@ __global__ void st_prop_vt_kernel(
             }
 
             // 3) Lossy 8-slot rotating unrolled 2x2x2 spatial sampler
-            if (u.doHash != 0u) {
+            if (doHash) {
                 const int32_t c0x = static_cast<int32_t>(floorf(p.x * u.invHashCell - 0.5f));
                 const int32_t c0y = static_cast<int32_t>(floorf(p.y * u.invHashCell - 0.5f));
                 const int32_t c0z = static_cast<int32_t>(floorf(p.z * u.invHashCell - 0.5f));
@@ -410,7 +438,8 @@ __global__ void st_prop_ee_kernel(
         }
 
         // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
-        if (!hasSeed && u.doHash == 0u) {
+        const bool doHash = useFaceHash(u, faceHashCount);
+        if (!hasSeed && !doHash) {
             reinterpret_cast<uint4*>(eeCandOut)[e] = make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         } else {
             const float3 p0 = readV3(pos, u0);
@@ -474,7 +503,7 @@ __global__ void st_prop_ee_kernel(
             // 3b) The endpoints' VT lists can miss faces near the middle of a long edge. While the face
             //     hash is fresh and the list still has an open slot, try the edges of the faces in the
             //     midpoint's bucket (the bucket st_insert_hash files face centroids under).
-            if (u.doHash != 0u && worstD2 == trackR2) {
+            if (doHash && worstD2 == trackR2) {
                 const float halfInvC = 0.5f * u.invHashCell;
                 const int32_t mx = static_cast<int32_t>(floorf((p0.x + p1.x) * halfInvC));
                 const int32_t my = static_cast<int32_t>(floorf((p0.y + p1.y) * halfInvC));
@@ -558,6 +587,7 @@ cudaError_t launchStKnn(
     const uint32_t* d_edgeAdj8,
     uint32_t* d_faceHashCount,
     uint32_t* d_faceHashSlots,
+    float4* d_motionReference,
     const uint32_t* d_vtCandIn,
     uint32_t* d_vtCandOut,
     const uint32_t* d_eeCandIn,
@@ -575,7 +605,13 @@ cudaError_t launchStKnn(
         st_clear_hash_kernel<<<clearBlocks, 256, 0, stream>>>(params, d_faceHashCount, d_pairCounts);
 
         const uint32_t insertBlocks = (params.faceCount + 255u) / 256u;
-        st_insert_hash_kernel<<<insertBlocks, 256, 0, stream>>>(params, d_pos, d_faces, d_faceHashCount, d_faceHashSlots);
+        if (d_motionReference && params.vertexCount > 0u) {
+            const uint32_t blocks = (params.vertexCount + 127u) / 128u;
+            st_check_motion_kernel<<<blocks, 128, 0, stream>>>(params, d_pos, d_motionReference, d_faceHashCount);
+        }
+        if (insertBlocks > 0u) {
+            st_insert_hash_kernel<<<insertBlocks, 256, 0, stream>>>(params, d_pos, d_faces, d_faceHashCount, d_faceHashSlots);
+        }
     } else {
         st_clear_hash_kernel<<<1, 32, 0, stream>>>(params, d_faceHashCount, d_pairCounts);
     }

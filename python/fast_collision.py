@@ -31,6 +31,7 @@ class FcdDetectStats(ctypes.Structure):
 BACKEND_MAP = {
     "st-knn": 0,
     "st_knn": 0,
+    "st-knn-adaptive": 2,
     "bvh8": 1,
     "bvh": 1,
 }
@@ -126,13 +127,13 @@ def _get_lib() -> ctypes.CDLL:
 
 
 class CollisionDetector:
-    """GPU self-collision detector supporting `st-knn` and `bvh8` backends."""
+    """GPU self-collision detector supporting `st-knn`, `st-knn-adaptive` and `bvh8`."""
 
     def __init__(
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "st-knn-adaptive"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
@@ -181,7 +182,7 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8"]) -> None:
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "st-knn-adaptive"]) -> None:
         self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
 
     def reset(self) -> None:

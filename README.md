@@ -64,6 +64,12 @@ collision.encodeDetect(
 )
 ```
 
+### Fast motion between hash refreshes
+
+Use `.stKnnAdaptive` in Swift, `FCD_BACKEND_ST_KNN_ADAPTIVE` in C, or `backend="st-knn-adaptive"` in Python to check motion on the GPU. With `hashStride` greater than one, the detector records vertex positions on a scheduled refresh. On each intervening step it also rebuilds and queries the hash if any vertex has moved at least half the current query radius from that reference. A radius change or a switch into adaptive mode starts a fresh reference. Strides zero and one retain their existing behavior.
+
+This option tests distances at the supplied positions for the current substep. Its displacement check reuses the BVH packed-position buffer and runs on the same encoder or CUDA stream as detection.
+
 ## C99 Interface (`include/fast_collision.h`)
 
 Build `libFastCollisionC.dylib` via `bash scripts/build.sh`:

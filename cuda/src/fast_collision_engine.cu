@@ -93,6 +93,7 @@ public:
     uint32_t maxEePairs = 0;
     uint32_t hashBuckets = 16384;
     uint32_t stepCounter = 0;
+    float motionReferenceRadius = 0.0f;
 
     // Static topology buffers
     uint32_t* d_faces = nullptr;
@@ -191,7 +192,7 @@ public:
         while (hb < std::max(f, e) && hb < 131072u) hb <<= 1u;
         hashBuckets = hb;
 
-        d_faceHashCount = allocZeroDevice<uint32_t>(hb);
+        d_faceHashCount = allocZeroDevice<uint32_t>(hb + 1u);
         d_faceHashSlots = allocZeroDevice<uint32_t>(static_cast<size_t>(hb) * 8u);
         d_vtCandA       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
         d_vtCandB       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
@@ -338,6 +339,7 @@ public:
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
         stepCounter = 0u;
+        motionReferenceRadius = 0.0f;
     }
 
     int32_t encodeDetect(
@@ -357,6 +359,7 @@ public:
         const uint32_t maxEe = (overrideMaxEe > 0u) ? overrideMaxEe : maxEePairs;
 
         if (config.backend == FCD_BACKEND_BVH8) {
+            motionReferenceRadius = 0.0f;
             const uint32_t stride = std::max<uint32_t>(1u, config.bvh_stride);
             const bool doBvh = (stepCounter % stride) == 0u;
             ++stepCounter;
@@ -384,9 +387,17 @@ public:
 
         // ST-kNN backend
         const uint32_t curDetect = stepCounter++;
-        const uint32_t doHash = (config.hash_stride == 0u)
-            ? 0u
-            : ((curDetect % config.hash_stride) == 0u ? 1u : 0u);
+        const uint32_t stride = config.hash_stride;
+        const bool adaptive = config.backend == FCD_BACKEND_ST_KNN_ADAPTIVE && stride > 1u;
+        const bool scheduled = stride > 0u && curDetect % stride == 0u;
+        uint32_t doHash;
+        if (adaptive) {
+            doHash = (scheduled || motionReferenceRadius != qR) ? 1u : HASH_IF_MOVED;
+            motionReferenceRadius = qR;
+        } else {
+            doHash = scheduled ? 1u : 0u;
+            motionReferenceRadius = 0.0f;
+        }
 
         StCudaParams stU{};
         stU.vertexCount = mesh.vertexCount;
@@ -413,7 +424,7 @@ public:
             stU,
             d_pos, d_faces, d_edges,
             d_vertGraph8, d_faceAdj4, d_faceEdges, d_edgeAdj8,
-            d_faceHashCount, d_faceHashSlots,
+            d_faceHashCount, d_faceHashSlots, adaptive ? d_bvh8Pos4 : nullptr,
             vtIn, vtOut, eeIn, eeOut,
             d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
             targetStream

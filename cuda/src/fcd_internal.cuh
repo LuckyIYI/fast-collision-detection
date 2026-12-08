@@ -12,6 +12,8 @@ static constexpr uint32_t CAND_K = 4u;
 static constexpr uint32_t HASH_SLOTS_VT = 8u;
 static constexpr float LOCAL_CREASE_R2 = 0.0024f * 0.0024f;
 
+static constexpr uint32_t HASH_IF_MOVED = 2u;
+
 struct StCudaParams {
     uint32_t vertexCount;
     uint32_t faceCount;
@@ -23,7 +25,7 @@ struct StCudaParams {
     uint32_t detectCount;
     float queryRadius;
     float invHashCell;      // 1.0f / max(queryRadius * 1.72f, avgEdgeLen)
-    uint32_t doHash;        // 1 = rebuild lossy direct-slot hash + sample, 0 = hash-free ST-Prop
+    uint32_t doHash;        // 0 = off, 1 = scheduled refresh, 2 = refresh if motion exceeds threshold
 };
 
 struct alignas(16) BvhBounds {
@@ -118,6 +120,7 @@ cudaError_t launchStKnn(
     const uint32_t* d_edgeAdj8,
     uint32_t* d_faceHashCount,
     uint32_t* d_faceHashSlots,
+    float4* d_motionReference,
     const uint32_t* d_vtCandIn,
     uint32_t* d_vtCandOut,
     const uint32_t* d_eeCandIn,
