@@ -1195,6 +1195,12 @@ inline uint bvh8CompactHits(thread const Bvh8Node& nd, half3 loH, half3 hiH, hal
           | (uint(d21.w <= r2H) << 7u));
 }
 
+inline uint bvh8ValidChildren(uint node, uint count) {
+    // Traversal only enqueues populated nodes. Only the last node can be partial.
+    const uint tailMask = (1u << (count & 7u)) - 1u;
+    return node < (count >> 3u) ? 0xFFu : tailMask;
+}
+
 template<bool filterWide, bool localEdges = false>
 inline void bvh8QueryBoth(
     constant Bvh8Params& faceU,
@@ -1264,6 +1270,7 @@ inline void bvh8QueryBoth(
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
+                mask &= bvh8ValidChildren(curIdx, faceU.primCount);
                 if (mask != 0u) {
                     bool adjLoaded = false;
                     uint4 adj0 = uint4(0xFFFFFFFFu), adj1 = uint4(0xFFFFFFFFu);
@@ -1312,6 +1319,7 @@ inline void bvh8QueryBoth(
                     hasNode = false;
                 }
             } else {
+                mask &= bvh8ValidChildren(curIdx, faceU.levelCount[curLvl - 1u]);
                 uint original = mask;
                 if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, faceNodes, faceU, curLvl, curIdx);
                 if (mask != 0u) {
@@ -1386,9 +1394,7 @@ inline void bvh8QueryBoth(
 
             if (curLvl == 0u) {
                 uint pBase = curIdx << 3u;
-                if (localEdges && edgeU.primCount - pBase < 8u) {
-                    mask &= (1u << (edgeU.primCount - pBase)) - 1u;
-                }
+                mask &= bvh8ValidChildren(curIdx, edgeU.primCount);
                 if (firstCandidate > pBase) {
                     uint skip = min(8u, firstCandidate - pBase);
                     mask &= (0xFFu << skip);
@@ -1454,7 +1460,7 @@ inline void bvh8QueryBoth(
                 } else if (!localEdges && filterWide) {
                     mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
                 }
-                // All edges in an ineligible child would fail the leaf's ownership test.
+                // Empty children have a maximum ID of zero and fail the same ownership test.
                 uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
                 uint4 m0 = edgeChildMaxIDs[internal * 2u];
                 uint4 m1 = edgeChildMaxIDs[internal * 2u + 1u];
