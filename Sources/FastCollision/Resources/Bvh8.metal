@@ -1196,10 +1196,9 @@ inline uint bvh8CompactHits(thread const Bvh8Node& nd, half3 loH, half3 hiH, hal
 }
 
 inline uint bvh8ValidChildren(uint node, uint count) {
-    // A partially filled node can only address the remaining children at this level.
-    const uint first = node << 3u;
-    const uint lanes = min(count - min(first, count), 8u);
-    return (1u << lanes) - 1u;
+    // Traversal only enqueues populated nodes. Only the last node can be partial.
+    const uint tailMask = (1u << (count & 7u)) - 1u;
+    return node < (count >> 3u) ? 0xFFu : tailMask;
 }
 
 template<bool filterWide, bool localEdges = false>
@@ -1446,7 +1445,6 @@ inline void bvh8QueryBoth(
                 }
             } else {
                 uint cBase = curIdx << 3u;
-                mask &= bvh8ValidChildren(curIdx, edgeU.levelCount[curLvl - 1u]);
                 uint minChild = firstCandidate >> (3u * curLvl);
                 if (minChild > cBase) {
                     uint skip = min(8u, minChild - cBase);
@@ -1462,7 +1460,7 @@ inline void bvh8QueryBoth(
                 } else if (!localEdges && filterWide) {
                     mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
                 }
-                // All edges in an ineligible child would fail the leaf's ownership test.
+                // Empty children have a maximum ID of zero and fail the same ownership test.
                 uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
                 uint4 m0 = edgeChildMaxIDs[internal * 2u];
                 uint4 m1 = edgeChildMaxIDs[internal * 2u + 1u];

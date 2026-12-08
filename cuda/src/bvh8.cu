@@ -461,10 +461,9 @@ __device__ __forceinline__ uint32_t bvh8TestChildren(
 
 // ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
 __device__ __forceinline__ uint32_t bvh8ValidChildren(uint32_t node, uint32_t count) {
-    // A partially filled node can only address the remaining children at this level.
-    const uint32_t first = node << 3u;
-    const uint32_t lanes = min(count - min(first, count), 8u);
-    return (1u << lanes) - 1u;
+    // Traversal only enqueues populated nodes. Only the last node can be partial.
+    const uint32_t tailMask = (1u << (count & 7u)) - 1u;
+    return node < (count >> 3u) ? 0xFFu : tailMask;
 }
 
 template <int TOP_K>
