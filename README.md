@@ -96,3 +96,38 @@ vt_pairs, ee_pairs, gpu_ms = det.detect(positions)
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Material-grid contact register on Metal
+
+The optional register uses the fixed coordinates of CONV knots on rectangular
+cloth to find endpoint vertex–triangle and edge–edge candidates. It supports
+row-major sheets with the scorer's negative-diagonal triangulation and edge
+IDs grouped by sheet. The scorer supplies the original deformed positions at
+each step.
+
+Four half-knot samples from admitted no-bubble quintic lines define each
+candidate chart's inverse coordinate frame. The two central material cross-sections select
+a partition axis and an exceptional cell at the strongest sampled bend. The detector queries one chart
+for a regular sheet or up to three for a folded sheet. Within a chart it
+transports precomputed closest-point weights from the square material
+lattice and checks their world distance. Between charts it uses the inverse
+map to enumerate nearby faces or edges and checks primitive distance.
+Each owner keeps four candidates. The compact mode limits cross-sheet edge
+search padding and schedules noncritical edge emissions across three steps.
+It queries every owner on every step.
+
+This is an approximate endpoint register. The inverse fit and rest stencil
+can miss contacts under strong compression, large twists or additional folds.
+The scorer grades the original primitive IDs. Continuous curved-surface
+witnesses and cloth response require separate measurements.
+
+```sh
+bash scripts/score.sh --material-register --json /tmp/conv-register.json
+bash scripts/score.sh --material-register --register-ablation
+```
+
+Joshuah Rainstar authored CONV. The OpenAI Codex and Anthropic Claude model
+families contributed as researchers. The Metal line evaluator derives from
+STXLib revision `ea7dae9e923e3e10623f69f6f7f35d295a5183c6`. Its notice
+is in [STXLIB-LICENSE](STXLIB-LICENSE). The engine uses LuckyIYI's
+point–triangle distance routine and the upstream frozen benchmark.

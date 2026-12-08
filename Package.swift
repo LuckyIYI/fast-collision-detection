@@ -15,6 +15,8 @@ let package = Package(
             resources: [
                 .copy("Resources/StKnn.metal"),
                 .copy("Resources/Bvh8.metal"),
+                .copy("Resources/ConvLine.metal"),
+                .copy("Resources/MaterialRegister.metal"),
             ]
         ),
         .target(
