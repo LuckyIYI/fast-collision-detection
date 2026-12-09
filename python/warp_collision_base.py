@@ -63,6 +63,9 @@ def spatial_order(points):
 class CollisionMesh:
     """Store fixed mesh topology and reusable result buffers on one CUDA device."""
 
+    # Only a subclass with serial CPU kernels may run on the CPU device.
+    cpu_capable = False
+
     def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda"):
         positions = np.asarray(rest_positions, dtype=np.float32)
         triangles = np.asarray(faces)
@@ -78,7 +81,7 @@ class CollisionMesh:
             raise ValueError("Mesh exceeds the int32 contact-buffer capacity")
         query_radius = validate_radius(query_radius)
         self.device = wp.get_device(device)
-        if not self.device.is_cuda:
+        if not self.device.is_cuda and not self.cpu_capable:
             raise ValueError("The collision detector requires a CUDA device")
         self.query_radius = float(query_radius)
         self.vertex_count, self.face_count = len(positions), len(triangles)
