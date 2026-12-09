@@ -8,16 +8,23 @@ namespace fcd {
 class MeshletKnnCuda {
 public:
     float builtRadius = 0.0f;
+    float lastRadius = 0.0f;
     bool builtHighRecall = false;
     bool valid = false;
 
-    MeshletKnnCuda(const CollisionMesh& mesh, float queryRadius, bool highRecall = false);
+    MeshletKnnCuda(
+        const CollisionMesh& mesh,
+        float queryRadius,
+        bool highRecall = false,
+        cudaStream_t initStream = nullptr
+    );
     ~MeshletKnnCuda();
 
     MeshletKnnCuda(const MeshletKnnCuda&) = delete;
     MeshletKnnCuda& operator=(const MeshletKnnCuda&) = delete;
 
-    void reset(cudaStream_t stream);
+    cudaError_t reset(cudaStream_t stream);
+    uint32_t stepIndex() const;
 
     cudaError_t encodeDetect(
         const float* d_pos,

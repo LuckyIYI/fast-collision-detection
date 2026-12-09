@@ -1701,8 +1701,12 @@ struct MeshletKnnCuda::Impl {
     }
 };
 
-MeshletKnnCuda::MeshletKnnCuda(const CollisionMesh& mesh, float queryRadius, bool highRecall)
-    : builtRadius(queryRadius), builtHighRecall(highRecall), impl(new Impl()) {
+MeshletKnnCuda::MeshletKnnCuda(
+    const CollisionMesh& mesh,
+    float queryRadius,
+    bool highRecall,
+    cudaStream_t initStream
+) : builtRadius(queryRadius), lastRadius(queryRadius), builtHighRecall(highRecall), impl(new Impl()) {
     const uint32_t v = mesh.vertexCount;
     const uint32_t f = mesh.faceCount;
     const uint32_t e = mesh.edgeCount;
@@ -2323,26 +2327,40 @@ MeshletKnnCuda::MeshletKnnCuda(const CollisionMesh& mesh, float queryRadius, boo
             impl->d_vtTop4SlotA && impl->d_vtTop4SlotB && impl->d_eeTop4A && impl->d_eeTop4B &&
             impl->d_eeRevA && impl->d_eeRevB;
 
-    if (valid) reset(nullptr);
+    if (valid) {
+        valid = (reset(initStream) == cudaSuccess);
+    }
 }
 
 MeshletKnnCuda::~MeshletKnnCuda() {
     delete impl;
 }
 
-void MeshletKnnCuda::reset(cudaStream_t stream) {
-    if (!valid) return;
+uint32_t MeshletKnnCuda::stepIndex() const {
+    return impl ? impl->stepIdx : 0u;
+}
+
+cudaError_t MeshletKnnCuda::reset(cudaStream_t stream) {
+    if (!valid || !impl) return cudaErrorInvalidValue;
     const size_t vtBytes = std::max<size_t>(1u, impl->totalQueryCount) * sizeof(uint4);
     const size_t eeBytes = std::max<size_t>(1u, impl->edgeCount) * sizeof(uint4);
-    cudaMemsetAsync(impl->d_vtTop4SlotA, 0xFF, vtBytes, stream);
-    cudaMemsetAsync(impl->d_vtTop4SlotB, 0xFF, vtBytes, stream);
-    cudaMemsetAsync(impl->d_eeTop4A, 0xFF, eeBytes, stream);
-    cudaMemsetAsync(impl->d_eeTop4B, 0xFF, eeBytes, stream);
-    cudaMemsetAsync(impl->d_eeRevA, 0xFF, eeBytes, stream);
-    cudaMemsetAsync(impl->d_eeRevB, 0xFF, eeBytes, stream);
-    cudaMemsetAsync(impl->d_doDiscFlag, 0, 8u * sizeof(uint32_t), stream);
+    cudaError_t err = cudaMemsetAsync(impl->d_vtTop4SlotA, 0xFF, vtBytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cudaMemsetAsync(impl->d_vtTop4SlotB, 0xFF, vtBytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cudaMemsetAsync(impl->d_eeTop4A, 0xFF, eeBytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cudaMemsetAsync(impl->d_eeTop4B, 0xFF, eeBytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cudaMemsetAsync(impl->d_eeRevA, 0xFF, eeBytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cudaMemsetAsync(impl->d_eeRevB, 0xFF, eeBytes, stream);
+    if (err != cudaSuccess) return err;
+    err = cudaMemsetAsync(impl->d_doDiscFlag, 0, 8u * sizeof(uint32_t), stream);
+    if (err != cudaSuccess) return err;
     impl->parity = 0u;
     impl->stepIdx = 0u;
+    return cudaSuccess;
 }
 
 cudaError_t MeshletKnnCuda::encodeDetect(
@@ -2358,6 +2376,7 @@ cudaError_t MeshletKnnCuda::encodeDetect(
     cudaStream_t stream
 ) {
     if (!valid) return cudaErrorInvalidValue;
+    lastRadius = queryRadius;
     const uint32_t curStep = impl->stepIdx++;
     const uint4* vtIn     = (impl->parity == 0u) ? impl->d_vtTop4SlotA : impl->d_vtTop4SlotB;
     uint4*       vtOut    = (impl->parity == 0u) ? impl->d_vtTop4SlotB : impl->d_vtTop4SlotA;

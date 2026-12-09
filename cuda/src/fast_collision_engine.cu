@@ -24,6 +24,36 @@ static inline bool cudaOk(cudaError_t err) {
     return err == cudaSuccess;
 }
 
+struct ScopedCudaDevice {
+    int prevDevice = -1;
+    bool switched = false;
+    bool ok = false;
+
+    explicit ScopedCudaDevice(int targetDevice) {
+        if (targetDevice < 0) return;
+        if (cudaGetDevice(&prevDevice) != cudaSuccess) return;
+        if (prevDevice == targetDevice) {
+            ok = true;
+            return;
+        }
+        if (cudaSetDevice(targetDevice) == cudaSuccess) {
+            switched = true;
+            ok = true;
+        }
+    }
+
+    ~ScopedCudaDevice() {
+        if (switched && prevDevice >= 0) {
+            if (cudaSetDevice(prevDevice) != cudaSuccess) {
+                (void)cudaGetLastError();
+            }
+        }
+    }
+
+    ScopedCudaDevice(const ScopedCudaDevice&) = delete;
+    ScopedCudaDevice& operator=(const ScopedCudaDevice&) = delete;
+};
+
 template <typename T>
 static T* allocDevice(size_t count) {
     const size_t bytes = std::max<size_t>(16, count * sizeof(T));
@@ -150,6 +180,7 @@ public:
     uint32_t* d_standaloneCounters = nullptr;
     uint32_t* h_pinnedCounters = nullptr;
 
+    int deviceId = -1;
     cudaStream_t stream = nullptr;
     cudaEvent_t evStart = nullptr;
     cudaEvent_t evStop = nullptr;
@@ -176,6 +207,7 @@ public:
 
         int devCount = 0;
         if (cudaGetDeviceCount(&devCount) != cudaSuccess || devCount <= 0) return;
+        if (cudaGetDevice(&deviceId) != cudaSuccess || deviceId < 0) return;
         if (cudaStreamCreate(&stream) != cudaSuccess) return;
         if (cudaEventCreate(&evStart) != cudaSuccess) return;
         if (cudaEventCreate(&evStop) != cudaSuccess) return;
@@ -364,7 +396,7 @@ public:
             !d_vtRevA || !d_vtRevB || !d_eeRevA || !d_eeRevB ||
             !d_stPrevPos4 || !d_stDoHashFlag ||
             !d_stLongState || !d_stLongEdgeQueue || (canCompactVertAdj8 && !d_vertAdj8Compact) ||
-            !d_bvh8FaceVerts || !d_bvh8EdgeVerts || !d_bvh8VertOrder ||
+            !d_bvh8FaceVerts || !d_bvh8EdgeVerts || !d_bvh8EdgeChildMaxIDs || !d_bvh8VertOrder ||
             !d_bvh8FaceNodes || !d_bvh8EdgeNodes ||
             !d_bvh8Pos4A || !d_bvh8Pos4B || !d_bvh8PredPos4 || !d_bvh8FastFlag ||
             !d_bvh8PrevVt || !d_bvh8PrevEe || !d_bvh8SweptRanges ||
@@ -382,12 +414,23 @@ public:
             return;
         }
 
-        reset();
+        if (!reset()) return;
+        if (config.backend == FCD_BACKEND_MESHLET_KNN) {
+            const bool wantHigh = (config.meshlet_high_recall != 0u);
+            meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, config.query_radius, wantHigh, stream);
+            if (!meshletKnn->valid || !cudaOk(cudaStreamSynchronize(stream))) {
+                meshletKnn.reset();
+                return;
+            }
+        }
         valid = true;
     }
 
     ~FastCollisionCudaEngine() {
-        if (stream) cudaStreamSynchronize(stream);
+        if (deviceId < 0) return;
+        ScopedCudaDevice guard(deviceId);
+        if (stream) (void)cudaStreamSynchronize(stream);
+        meshletKnn.reset();
         cudaFree(d_faces);
         cudaFree(d_edges);
         cudaFree(d_vertGraph8);
@@ -455,35 +498,62 @@ public:
         if (stream) cudaStreamDestroy(stream);
     }
 
-    void reset() {
+    void setBackend(FcdBackend backend) {
+        const bool changed = (config.backend != backend);
+        config.backend = backend;
+        if (backend == FCD_BACKEND_MESHLET_KNN) {
+            ScopedCudaDevice guard(deviceId);
+            if (!guard.ok) return;
+            const bool wantHigh = (config.meshlet_high_recall != 0u);
+            if (!meshletKnn || meshletKnn->builtHighRecall != wantHigh) {
+                if (meshletKnn) {
+                    (void)cudaStreamSynchronize(stream);
+                }
+                meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, config.query_radius, wantHigh, stream);
+                if (meshletKnn && !meshletKnn->valid) {
+                    meshletKnn.reset();
+                } else if (meshletKnn) {
+                    (void)cudaStreamSynchronize(stream);
+                }
+            } else if (changed) {
+                if (cudaOk(meshletKnn->reset(stream))) {
+                    (void)cudaStreamSynchronize(stream);
+                }
+            }
+        }
+    }
+
+    bool reset() {
+        ScopedCudaDevice guard(deviceId);
+        if (!guard.ok) return false;
         const size_t vtBytes = std::max<size_t>(1, static_cast<size_t>(mesh.vertexCount) * 4u) * sizeof(uint32_t);
         const size_t eeBytes = std::max<size_t>(1, static_cast<size_t>(mesh.edgeCount) * 4u) * sizeof(uint32_t);
-        cudaMemsetAsync(d_vtCandA, 0xFF, vtBytes, stream);
-        cudaMemsetAsync(d_vtCandB, 0xFF, vtBytes, stream);
-        cudaMemsetAsync(d_eeCandA, 0xFF, eeBytes, stream);
-        cudaMemsetAsync(d_eeCandB, 0xFF, eeBytes, stream);
-        cudaMemsetAsync(d_vtRevA, 0xFF, vtBytes, stream);
-        cudaMemsetAsync(d_vtRevB, 0xFF, vtBytes, stream);
-        cudaMemsetAsync(d_eeRevA, 0xFF, eeBytes, stream);
-        cudaMemsetAsync(d_eeRevB, 0xFF, eeBytes, stream);
-        cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream);
-        cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream);
-        cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream);
-        cudaStreamSynchronize(stream);
+        bool ok = true;
+        ok = cudaOk(cudaMemsetAsync(d_vtCandA, 0xFF, vtBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_vtCandB, 0xFF, vtBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_eeCandA, 0xFF, eeBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_eeCandB, 0xFF, eeBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_vtRevA, 0xFF, vtBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_vtRevB, 0xFF, vtBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_eeRevA, 0xFF, eeBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_eeRevB, 0xFF, eeBytes, stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream)) && ok;
+        if (d_bvh8PrevVt && d_bvh8PrevEe) {
+            ok = cudaOk(cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
+            ok = cudaOk(cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
+        }
+        if (meshletKnn) {
+            ok = cudaOk(meshletKnn->reset(stream)) && ok;
+        }
+        ok = cudaOk(cudaStreamSynchronize(stream)) && ok;
         stHashStateMayBeSet = false;
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
         stepCounter = 0u;
         bvhDetectCount = 0u;
-        if (d_bvh8PrevVt && d_bvh8PrevEe) {
-            cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream);
-            cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream);
-            cudaStreamSynchronize(stream);
-        }
-        if (meshletKnn) {
-            meshletKnn->reset(stream);
-            cudaStreamSynchronize(stream);
-        }
+        return ok;
     }
 
     int32_t encodeDetect(
@@ -498,6 +568,8 @@ public:
         uint32_t overrideMaxEe,
         cudaStream_t targetStream
     ) {
+        ScopedCudaDevice guard(deviceId);
+        if (!guard.ok) return -1;
         const float qR = (queryRadius > 0.0f) ? queryRadius : config.query_radius;
         const uint32_t maxVt = (overrideMaxVt > 0u) ? overrideMaxVt : maxVtPairs;
         const uint32_t maxEe = (overrideMaxEe > 0u) ? overrideMaxEe : maxEePairs;
@@ -534,16 +606,34 @@ public:
         }
 
         if (config.backend == FCD_BACKEND_MESHLET_KNN) {
-            ++stepCounter;
             const bool wantHigh = (config.meshlet_high_recall != 0u);
-            if (!meshletKnn || meshletKnn->builtHighRecall != wantHigh ||
-                qR > meshletKnn->builtRadius * 1.5f || qR < meshletKnn->builtRadius * 0.67f) {
-                meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, qR, wantHigh);
+            const bool needsRebuild = !meshletKnn
+                || meshletKnn->builtHighRecall != wantHigh
+                || qR > meshletKnn->builtRadius * 1.5f
+                || qR < meshletKnn->builtRadius * 0.67f;
+            if (needsRebuild) {
+                // Rebuilding allocates/uploads on the host and is illegal during CUDA Graph capture.
+                cudaStreamCaptureStatus capStatus = cudaStreamCaptureStatusNone;
+                if (!cudaOk(cudaStreamIsCapturing(targetStream, &capStatus))
+                    || capStatus != cudaStreamCaptureStatusNone) {
+                    return -1;
+                }
+                if (meshletKnn) {
+                    if (!cudaOk(cudaStreamSynchronize(targetStream))) return -1;
+                }
+                meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, qR, wantHigh, targetStream);
                 if (!meshletKnn || !meshletKnn->valid) {
                     meshletKnn.reset();
                     return -1;
                 }
+            } else if (std::fabs(qR - meshletKnn->lastRadius) > 1e-6f * std::max(meshletKnn->builtRadius, 1e-6f)
+                       && meshletKnn->stepIndex() > 0u) {
+                // Query radius changed within [0.67x, 1.5x] of builtRadius: restart temporal reuse
+                // asynchronously on targetStream (CUDA Graph capturable) so newly in-range pairs
+                // are not missed until the next periodic discovery stride.
+                if (!cudaOk(meshletKnn->reset(targetStream))) return -1;
             }
+            ++stepCounter;
             const cudaError_t err = meshletKnn->encodeDetect(
                 d_pos, qR, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, maxVt, maxEe, targetStream
             );
@@ -643,6 +733,8 @@ public:
         uint32_t* outEe1,
         FcdDetectStats* outStats
     ) {
+        ScopedCudaDevice guard(deviceId);
+        if (!guard.ok) return -1;
         const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);
         const bool willSkip = (config.backend == FCD_BACKEND_BVH8)
                            && (fcd_core_will_skip_bvh8_step(stepCounter, config.bvh_stride) != 0);
@@ -747,7 +839,7 @@ FCD_API void fcd_destroy(FcdDetector* det) {
 
 FCD_API void fcd_set_backend(FcdDetector* det, FcdBackend backend) {
     if (!det || !det->engine) return;
-    det->engine->config.backend = backend;
+    det->engine->setBackend(backend);
 }
 
 FCD_API void fcd_set_fast_budget(FcdDetector* det, int enabled) {
