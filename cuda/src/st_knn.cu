@@ -61,8 +61,12 @@ __global__ void st_cfl_check_kernel(
     if (v < u.vertexCount) {
         const float3 p = readV3(pos, v);
         const float4 prev4 = __ldg(prevPos4 + v);
-        const float3 dp = f3_sub(p, make_float3(prev4.x, prev4.y, prev4.z));
-        moved = (f3_dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius);
+        const float3 prev = make_float3(prev4.x, prev4.y, prev4.z);
+        const float3 dp = f3_sub(p, prev);
+        // A non-finite position, in this frame or stored from an earlier one, also counts as moved.
+        // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
+        moved = (f3_dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) ||
+                f3_non_finite(p) || f3_non_finite(prev);
     }
     if (__any_sync(0xFFFFFFFFu, moved) && lane == 0u) {
         atomicExch(doHashFlag + slot, 1u);

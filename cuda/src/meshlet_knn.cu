@@ -318,8 +318,12 @@ __global__ void ms_gather_pos_cfl_kernel(
             const float4 prevDisc = __ldg(prevPos4 + rv);
             const float3 dpStep = make_float3(p.x - prevStep.x, p.y - prevStep.y, p.z - prevStep.z);
             const float3 dpCum  = make_float3(p.x - prevDisc.x, p.y - prevDisc.y, p.z - prevDisc.z);
+            // A non-finite position, in this frame or stored from an earlier one, also counts as fast.
+            // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
             fast = (f3_dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
-                   (f3_dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ);
+                   (f3_dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ) ||
+                   f3_non_finite(p) || f3_non_finite(make_float3(prevStep.x, prevStep.y, prevStep.z)) ||
+                   f3_non_finite(make_float3(prevDisc.x, prevDisc.y, prevDisc.z));
         }
         pos4Out[rv] = make_float4(p.x, p.y, p.z, 0.0f);
     }

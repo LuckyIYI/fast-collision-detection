@@ -28,6 +28,10 @@ inline float3 readV3(device const float* arr, uint idx) {
     return float3(arr[o], arr[o + 1u], arr[o + 2u]);
 }
 
+// True if any component is NaN or Inf. Apply it to loaded values: fast math may assume
+// that computed values are finite.
+inline bool stNonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
+
 inline void writeV3(device float* arr, uint idx, float3 p) {
     uint o = idx * 3u;
     arr[o] = p.x;
@@ -78,8 +82,12 @@ kernel void st_cfl_check(
         if (kRemap) {
             writeV3(stPos, v, p);
         }
-        float3 dp = p - prevPos4[v].xyz;
-        moved = (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius);
+        float3 prev = prevPos4[v].xyz;
+        float3 dp = p - prev;
+        // A non-finite position, in this frame or stored from an earlier one, also counts as moved.
+        // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
+        moved = (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) ||
+                stNonFinite3(p) || stNonFinite3(prev);
     }
     if (simd_any(moved) && lane == 0u) {
         uint clearTg = (((u.hashBuckets + 3u) >> 2u) + 255u) >> 8u;

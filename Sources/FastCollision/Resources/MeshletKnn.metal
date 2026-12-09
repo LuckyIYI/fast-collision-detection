@@ -170,6 +170,10 @@ inline bool msIsLocalFace(
     return cnt >= 2u;
 }
 
+// True if any component is NaN or Inf. Apply it to loaded values: fast math may assume
+// that computed values are finite.
+inline bool msNonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
+
 inline float3 msGatherQueryPos(
     uint rv, uint vertexCount, device const float* pos,
     device const uint* reordToOrigV, device const uint4* virtSampleInfo
@@ -301,10 +305,15 @@ kernel void ms_gather_pos_cfl(
     if (rv < u.totalQueryCount) {
         float3 p = msGatherQueryPos(rv, u.vertexCount, pos, reordToOrigV, virtSampleInfo);
         if (u.stepIdx != 0u && rv < u.vertexCount) {
-            float3 dpStep = p - pos4Out[rv].xyz;
-            float3 dpCum  = p - prevPos4[rv].xyz;
+            float3 prevStep = pos4Out[rv].xyz;
+            float3 prevDisc = prevPos4[rv].xyz;
+            float3 dpStep = p - prevStep;
+            float3 dpCum  = p - prevDisc;
+            // A non-finite position, in this frame or stored from an earlier one, also counts as fast.
+            // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
             fast = (dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
-                   (dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ);
+                   (dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ) ||
+                   msNonFinite3(p) || msNonFinite3(prevStep) || msNonFinite3(prevDisc);
         }
         pos4Out[rv] = float4(p, 0.0f);
     }
