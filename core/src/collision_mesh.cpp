@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <unordered_map>
 
 namespace fcd {
 
@@ -13,10 +12,6 @@ static inline uint64_t makeEdgeKey(uint32_t a, uint32_t b) {
     return (static_cast<uint64_t>(lo) << 32) | static_cast<uint64_t>(hi);
 }
 
-static inline bool containsU32(const std::vector<uint32_t>& vec, uint32_t val) {
-    return std::find(vec.begin(), vec.end(), val) != vec.end();
-}
-
 // ID-independent adjacency tables. Mirrors the "ID-independent adjacency tables" section of
 // CollisionMesh.swift rule for rule; see the comments there. Ties compare exact values, so keep the
 // arithmetic in the same order as the Swift code and do not let the compiler fuse multiply-adds.
@@ -24,6 +19,12 @@ static inline bool containsU32(const std::vector<uint32_t>& vec, uint32_t val) {
 // when targeting FMA hardware to keep the tables bit-identical to the Swift builder).
 #if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
+#endif
+// buildEdgeAdj8 runs its ranking lambdas once per candidate edge; clang does not inline them on its own.
+#if defined(__clang__)
+#define FCD_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define FCD_ALWAYS_INLINE
 #endif
 namespace {
 struct Pt3 {
@@ -44,10 +45,10 @@ inline bool unit3(const Pt3& d, Pt3& out) {
     return true;
 }
 
+// x, then y, then z decide (the first that differs, by !=, NaN included). Written without branches,
+// which shuffled IDs make unpredictable.
 inline bool lexLess(const Pt3& p, const Pt3& q) {
-    if (p.x != q.x) return p.x < q.x;
-    if (p.y != q.y) return p.y < q.y;
-    return p.z < q.z;
+    return (p.x < q.x) | ((p.x == q.x) & ((p.y < q.y) | ((p.y == q.y) & (p.z < q.z))));
 }
 
 inline Pt3 restPoint(const float* rest, size_t v) {
@@ -76,13 +77,16 @@ void CollisionMesh::buildVertFace2() {
     std::vector<double> key(static_cast<size_t>(vertexCount) * 2);
     std::vector<Pt3> firstDirection(vertexCount);
     std::vector<char> hasFirstDirection(vertexCount);
+    // Take f if the slot is empty or k is lower (on equal k, if f's centroid is lexicographically lower).
     auto offer = [&](size_t v, size_t slot, uint32_t f, double k) {
         const size_t i = v * 2 + slot;
         const uint32_t current = out[i];
-        if (current == UINT32_MAX || (k != key[i] ? k < key[i] : lexLess(centroid[f], centroid[current]))) {
-            out[i] = f;
-            key[i] = k;
-        }
+        const double held = key[i];
+        const bool empty = current == UINT32_MAX;
+        const bool lowerCentroid = lexLess(centroid[f], centroid[empty ? f : current]);
+        const bool take = empty | (k < held) | ((k == held) & lowerCentroid);
+        out[i] = take ? f : current;
+        key[i] = take ? k : held;
     };
     for (uint32_t f = 0; f < faceCount; ++f) {
         const uint32_t* fv = face + static_cast<size_t>(f) * 3;
@@ -154,9 +158,12 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         start[v + 1] += start[v];
     }
     const size_t halfCount = start[vertexCount];
-    std::vector<uint32_t> far(halfCount), edgeOf(halfCount);
-    std::vector<double> dirX(halfCount), dirY(halfCount), dirZ(halfCount);
-    std::vector<char> hasDir(halfCount);
+    struct Half {
+        double x, y, z;
+        uint32_t far, edge;
+        bool hasDir;
+    };
+    std::vector<Half> half(halfCount);
     std::vector<size_t> halfAt(static_cast<size_t>(edgeCount) * 2);  // the half-edges at edges[e * 2 + k]
     std::vector<size_t> cursor(start.begin(), start.end() - 1);
     for (size_t e = 0; e < edgeCount; ++e) {
@@ -164,14 +171,12 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         Pt3 u{0.0, 0.0, 0.0};
         const bool valid = unit3(point(b) - point(a), u);
         size_t h = cursor[a]++;
-        far[h] = b; edgeOf[h] = static_cast<uint32_t>(e);
-        dirX[h] = u.x; dirY[h] = u.y; dirZ[h] = u.z; hasDir[h] = valid;
+        half[h] = {u.x, u.y, u.z, b, static_cast<uint32_t>(e), valid};
         halfAt[e * 2] = h;
         halfAt[e * 2 + 1] = h;
         if (b == a) continue;
         h = cursor[b]++;
-        far[h] = a; edgeOf[h] = static_cast<uint32_t>(e);
-        dirX[h] = -u.x; dirY[h] = -u.y; dirZ[h] = -u.z; hasDir[h] = valid;
+        half[h] = {-u.x, -u.y, -u.z, a, static_cast<uint32_t>(e), valid};
         halfAt[e * 2 + 1] = h;
     }
     // Apex of the face in which x -> y appears in winding order, per edge and direction (0: lower ID
@@ -188,15 +193,13 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
             if (apex[i] == UINT32_MAX || lexLess(point(z), point(apex[i]))) apex[i] = z;
         }
     }
+    const bool finite = std::all_of(restPositions.begin(), restPositions.end(), [](float x) { return std::isfinite(x); });
     // High-valence vertices: valid half-edges sorted by one direction component (see rank below).
-    const bool wide = maxDegree >= wideDegree &&
-        std::all_of(restPositions.begin(), restPositions.end(), [](float x) { return std::isfinite(x); });
+    const bool wide = maxDegree >= wideDegree && finite;
     std::vector<size_t> sortedHalf, sortedEnd;
     std::vector<double> sortedKey;
     std::vector<int> sortAxis;
-    auto direction = [&](int axis) -> const double* {
-        return axis == 0 ? dirX.data() : (axis == 1 ? dirY.data() : dirZ.data());
-    };
+    auto component = [&](size_t h, int axis) { return axis == 0 ? half[h].x : (axis == 1 ? half[h].y : half[h].z); };
     if (wide) {
         sortedHalf.resize(halfCount);
         sortedKey.resize(halfCount);
@@ -208,17 +211,16 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
             const double inf = std::numeric_limits<double>::infinity();
             double low[3] = {inf, inf, inf}, high[3] = {-inf, -inf, -inf};
             for (size_t h = start[v]; h < start[v + 1]; ++h) {
-                if (!hasDir[h]) continue;
+                if (!half[h].hasDir) continue;
                 sortedHalf[start[v] + n++] = h;
-                const double d[3] = {dirX[h], dirY[h], dirZ[h]};
+                const double d[3] = {half[h].x, half[h].y, half[h].z};
                 for (int c = 0; c < 3; ++c) { low[c] = std::min(low[c], d[c]); high[c] = std::max(high[c], d[c]); }
             }
             const double sx = high[0] - low[0], sy = high[1] - low[1], sz = high[2] - low[2];
             const int axis = sx >= sy && sx >= sz ? 0 : (sy >= sz ? 1 : 2);
-            const double* key = direction(axis);
             std::sort(sortedHalf.begin() + start[v], sortedHalf.begin() + start[v] + n,
-                      [key](size_t p, size_t q) { return key[p] < key[q]; });
-            for (size_t i = start[v]; i < start[v] + n; ++i) sortedKey[i] = key[sortedHalf[i]];
+                      [&](size_t p, size_t q) { return component(p, axis) < component(q, axis); });
+            for (size_t i = start[v]; i < start[v] + n; ++i) sortedKey[i] = component(sortedHalf[i], axis);
             sortedEnd[v] = start[v] + n;
             sortAxis[v] = axis;
         }
@@ -227,14 +229,14 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
     // Candidate ranking key: class (2 = leading wing, 1 = trailing wing, 0 = other), straightness
     // (cosine to the edge direction, -2 when undefined), then the far vertex's rest position, then
     // list order (half-edge index; none for jumps).
-    auto straighter = [&](double s1, int64_t h1, double s2, int64_t h2, bool byOrder) {
+    auto straighter = [&](double s1, int64_t h1, double s2, int64_t h2, bool byOrder) FCD_ALWAYS_INLINE {
         if (s1 != s2) return s1 > s2;
-        const Pt3 p = point(far[h1]), q = point(far[h2]);
+        const Pt3 p = point(half[h1].far), q = point(half[h2].far);
         if (p != q) return lexLess(p, q);
         return byOrder && h1 < h2;
     };
     auto straightness = [&](size_t h, const Pt3& q, bool qValid) {
-        return qValid && hasDir[h] ? dirX[h] * q.x + dirY[h] * q.y + dirZ[h] * q.z : -2.0;
+        return qValid && half[h].hasDir ? half[h].x * q.x + half[h].y * q.y + half[h].z * q.z : -2.0;
     };
     // A unit half-edge direction whose component differs from the unit query's by `gap` has
     // straightness at most 1 - gap * gap / 2 (up to rounding, covered by the margin).
@@ -275,7 +277,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         double straightestValue = 0.0;
     };
     // Offer half-edge h (straightness s, class cls) to the ranking in top[base...].
-    auto consider = [&](Ranking& r, int base, int64_t h, double s, int cls) {
+    auto consider = [&](Ranking& r, int base, int64_t h, double s, int cls) FCD_ALWAYS_INLINE {
         int64_t* tops = top + base;
         int* topClasses = topClass + base;
         double* topStraights = topStraight + base;
@@ -309,12 +311,12 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
     // best-ranked into top[base...], in rank order, and the straightest. q is the unit direction
     // from w to v.
     auto rank = [&](size_t v, size_t w, size_t e, int64_t lead, int64_t trail, const Pt3& q, bool qValid,
-                    int base, int64_t& straightest) {
+                    int base, int64_t& straightest) FCD_ALWAYS_INLINE {
         Ranking r;
         if (!(wide && v != w && qValid && start[v + 1] - start[v] >= wideDegree)) {
             for (size_t h = start[v]; h < start[v + 1]; ++h) {
-                const int64_t o = far[h];
-                if (v != w ? o == static_cast<int64_t>(w) : edgeOf[h] == e) continue;
+                const int64_t o = half[h].far;
+                if (v != w ? o == static_cast<int64_t>(w) : half[h].edge == e) continue;
                 consider(r, base, static_cast<int64_t>(h), straightness(h, q, qValid), o == lead ? 2 : (o == trail ? 1 : 0));
             }
             straightest = r.straightest;
@@ -331,8 +333,8 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
             const bool fromZ = start[z + 1] - start[z] <= start[v + 1] - start[v];
             const size_t x = fromZ ? static_cast<size_t>(z) : v, y = fromZ ? v : static_cast<size_t>(z);
             for (size_t h = start[x]; h < start[x + 1]; ++h) {
-                if (far[h] != y) continue;
-                const size_t e2 = edgeOf[h];
+                if (half[h].far != y) continue;
+                const size_t e2 = half[h].edge;
                 const size_t hv = fromZ ? halfAt[e2 * 2 + (edge[e2 * 2] == v ? 0 : 1)] : h;
                 const double s = straightness(hv, q, true);
                 consider(r, base, static_cast<int64_t>(hv), s, 2 - wing);
@@ -344,7 +346,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         double gap;
         while (scan.next(h, gap)) {
             if (valueCount == 6 && bound(gap) < bestValues[5]) break;
-            const int64_t o = far[h];
+            const int64_t o = half[h].far;
             if (o == static_cast<int64_t>(w) || o == lead || o == trail) continue;
             const double s = straightness(h, q, true);
             consider(r, base, static_cast<int64_t>(h), s, 0);
@@ -353,8 +355,8 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         // Half-edges without a direction (straightness -2) were not sorted.
         if (valueCount < 6 || bestValues[5] <= -2.0) {
             for (size_t k = start[v]; k < start[v + 1]; ++k) {
-                if (hasDir[k]) continue;
-                const int64_t o = far[k];
+                if (half[k].hasDir) continue;
+                const int64_t o = half[k].far;
                 if (o == static_cast<int64_t>(w) || o == lead || o == trail) continue;
                 consider(r, base, static_cast<int64_t>(k), -2.0, 0);
             }
@@ -365,14 +367,14 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
     // The jump from v through the half-edge `via` (to x): the straightest edge at x that touches
     // neither endpoint of the edge (a, b), first in list order on ties.
     auto jump = [&](size_t via, size_t a, size_t b) -> int64_t {
-        const size_t x = far[via];
-        const Pt3 q{dirX[via], dirY[via], dirZ[via]};
-        const bool qValid = hasDir[via];
+        const size_t x = half[via].far;
+        const Pt3 q{half[via].x, half[via].y, half[via].z};
+        const bool qValid = half[via].hasDir;
         int64_t best = -1;
         double bestValue = 0.0;
         if (!(wide && qValid && start[x + 1] - start[x] >= wideDegree)) {
             for (size_t h = start[x]; h < start[x + 1]; ++h) {
-                const size_t o = far[h];
+                const size_t o = half[h].far;
                 if (o == a || o == b) continue;
                 const double s = straightness(h, q, qValid);
                 if (best < 0 || straighter(s, static_cast<int64_t>(h), bestValue, best, false)) { best = static_cast<int64_t>(h); bestValue = s; }
@@ -384,21 +386,32 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         double gap;
         while (scan.next(h, gap)) {
             if (best >= 0 && bound(gap) < bestValue) break;
-            const size_t o = far[h];
+            const size_t o = half[h].far;
             if (o == a || o == b) continue;
             const double s = straightness(h, q, true);
             if (best < 0 || straighter(s, static_cast<int64_t>(h), bestValue, best, true)) { best = static_cast<int64_t>(h); bestValue = s; }
         }
         if (best < 0) {
             for (size_t k = start[x]; k < start[x + 1]; ++k) {
-                const size_t o = far[k];
-                if (hasDir[k] || o == a || o == b) continue;
+                const size_t o = half[k].far;
+                if (half[k].hasDir || o == a || o == b) continue;
                 if (best < 0 || straighter(-2.0, static_cast<int64_t>(k), bestValue, best, true)) { best = static_cast<int64_t>(k); bestValue = -2.0; }
             }
         }
         return best;
     };
 
+    // Whether rank(v, w, ...) scans every edge at v (rather than searching outwards).
+    auto scansAll = [&](size_t v, size_t w, bool qValid) {
+        return !(wide && v != w && qValid && start[v + 1] - start[v] >= wideDegree);
+    };
+    // The jumps reuse the rankings. With finite rest positions the jump from v through `via` (to x) is
+    // the straightest edge at x not joining x to v, unless that edge leads to the other endpoint.
+    // rankedStraightest[h], for a half-edge h from x to v whose ranking scanned every edge at x, is
+    // that straightest edge (-1 for none); kUnranked for the other half-edges.
+    constexpr int64_t kUnranked = -2;
+    std::vector<int64_t> rankedStraightest(finite ? halfCount : 0, kUnranked);
+    std::vector<int64_t> viaOf(static_cast<size_t>(edgeCount) * 2, -1);  // the straightest edge at s, at t
     for (size_t e = 0; e < edgeCount; ++e) {
         const size_t a = edge[e * 2], b = edge[e * 2 + 1];
         const bool bFirst = lexLess(point(b), point(a));
@@ -411,7 +424,7 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
                 const bool fromA = start[a + 1] - start[a] <= start[b + 1] - start[b];
                 const size_t x = fromA ? a : b, y = fromA ? b : a;
                 for (size_t h = start[x]; h < start[x + 1]; ++h) {
-                    if (far[h] == y && edgeOf[h] > c) c = edgeOf[h];
+                    if (half[h].far == y && half[h].edge > c) c = half[h].edge;
                 }
             }
             const uint32_t zs = apex[c * 2 + (s < t ? 0 : 1)], zt = apex[c * 2 + (t < s ? 0 : 1)];
@@ -420,26 +433,42 @@ void CollisionMesh::buildEdgeAdj8(bool edgesMayRepeat, size_t wideDegree) {
         }
         // Unit direction from a to b; the direction from t to s is the one into s.
         const size_t ha = halfAt[e * 2];
-        const Pt3 u{dirX[ha], dirY[ha], dirZ[ha]};
-        const bool uValid = hasDir[ha];
+        const Pt3 u{half[ha].x, half[ha].y, half[ha].z};
+        const bool uValid = half[ha].hasDir;
         int64_t viaS = -1, viaT = -1;
         const int rs = rank(s, t, e, leadS, leadT, s == b ? u : -u, uValid, 0, viaS);
         const int rt = s == t ? 0 : rank(t, s, e, leadT, leadS, t == b ? u : -u, uValid, 6, viaT);
+        if (finite && s != t) {
+            if (scansAll(s, t, uValid)) rankedStraightest[halfAt[e * 2 + (s == a ? 0 : 1)]] = viaS;
+            if (scansAll(t, s, uValid)) rankedStraightest[halfAt[e * 2 + (t == a ? 0 : 1)]] = viaT;
+        }
+        viaOf[e * 2] = viaS;
+        viaOf[e * 2 + 1] = viaT;
         uint32_t* row = edgeAdj8.data() + e * 8;
         int n = 0, i = 0, j = 0;
         while (n < 6 && (i < rs || j < rt)) {
-            if (i < rs) row[n++] = edgeOf[top[i++]];
-            if (n < 6 && j < rt) row[n++] = edgeOf[top[6 + j++]];
+            if (i < rs) row[n++] = half[top[i++]].edge;
+            if (n < 6 && j < rt) row[n++] = half[top[6 + j++]].edge;
         }
-        // Two-hop jumps: from each endpoint along its straightest edge, then straight on.
+    }
+    // Two-hop jumps: from each endpoint along its straightest edge, then straight on.
+    for (size_t e = 0; e < edgeCount; ++e) {
+        const size_t a = edge[e * 2], b = edge[e * 2 + 1];
+        uint32_t* row = edgeAdj8.data() + e * 8;
         int slot = 6;
         for (int side = 0; side < 2; ++side) {
-            const int64_t via = side == 0 ? viaS : viaT;
+            const int64_t via = viaOf[e * 2 + side];
             if (via < 0) continue;
-            const size_t x = far[via];
+            const size_t x = half[via].far;
             if (x == a || x == b) continue;
-            const int64_t best = jump(static_cast<size_t>(via), a, b);
-            if (best >= 0 && (slot == 6 || row[6] != edgeOf[best])) row[slot++] = edgeOf[best];
+            int64_t best = kUnranked;
+            if (finite) {
+                const size_t e2 = half[via].edge;
+                best = rankedStraightest[halfAt[e2 * 2 + (edge[e2 * 2] == x ? 0 : 1)]];
+                if (best >= 0 && (half[best].far == a || half[best].far == b)) best = kUnranked;
+            }
+            if (best == kUnranked) best = jump(static_cast<size_t>(via), a, b);
+            if (best >= 0 && (slot == 6 || row[6] != half[best].edge)) row[slot++] = half[best].edge;
         }
     }
 }
@@ -451,6 +480,80 @@ bool CollisionMesh::facesAreInRange(const uint32_t* facesPtr, uint32_t fCount, u
     }
     return true;
 }
+
+namespace {
+// Open-addressing (linear probing) map from an undirected edge key to an edge ID. Vertex IDs are below
+// UINT32_MAX, so no key equals kNoKey.
+class EdgeIdMap {
+public:
+    static constexpr uint64_t kNoKey = UINT64_MAX;
+    explicit EdgeIdMap(size_t expected) { resize(expected); }
+    // The ID stored for key, or UINT32_MAX.
+    uint32_t find(uint64_t key) const {
+        const size_t i = probe(key);
+        return keys_[i] == key ? ids_[i] : UINT32_MAX;
+    }
+    // Store id for key, replacing any earlier ID.
+    void assign(uint64_t key, uint32_t id) {
+        size_t i = probe(key);
+        if (keys_[i] != key) {
+            if ((count_ + 1) * 2 > keys_.size()) {
+                resize(count_ + 1);
+                i = probe(key);
+            }
+            keys_[i] = key;
+            ++count_;
+        }
+        ids_[i] = id;
+    }
+    // The ID stored for key; stores and returns id if key has none yet.
+    uint32_t findOrAdd(uint64_t key, uint32_t id) {
+        size_t i = probe(key);
+        if (keys_[i] == key) return ids_[i];
+        if ((count_ + 1) * 2 > keys_.size()) {
+            resize(count_ + 1);
+            i = probe(key);
+        }
+        keys_[i] = key;
+        ids_[i] = id;
+        ++count_;
+        return id;
+    }
+
+private:
+    size_t probe(uint64_t key) const {
+        size_t i = static_cast<size_t>((key * 0x9E3779B97F4A7C15ull) >> shift_);
+        while (keys_[i] != key && keys_[i] != kNoKey) i = (i + 1) & mask_;
+        return i;
+    }
+    // At most half the slots are used.
+    void resize(size_t needed) {
+        size_t slots = 16;
+        int bits = 4;
+        while (slots < needed * 2) { slots <<= 1; ++bits; }
+        if (slots <= keys_.size()) return;
+        std::vector<uint64_t> oldKeys(slots, kNoKey);
+        std::vector<uint32_t> oldIds(slots);
+        oldKeys.swap(keys_);  // keys_ is now the empty larger table
+        oldIds.swap(ids_);
+        mask_ = slots - 1;
+        shift_ = 64 - bits;
+        for (size_t j = 0; j < oldKeys.size(); ++j) {
+            if (oldKeys[j] == kNoKey) continue;
+            const size_t i = probe(oldKeys[j]);
+            keys_[i] = oldKeys[j];
+            ids_[i] = oldIds[j];
+        }
+    }
+    std::vector<uint64_t> keys_;
+    std::vector<uint32_t> ids_;
+    size_t mask_ = 0, count_ = 0;
+    int shift_ = 64;
+};
+
+// Lists above this length are tested for membership with a stamp array instead of a scan.
+constexpr size_t kScanLimit = 16;
+} // namespace
 
 CollisionMesh::CollisionMesh(
     const float* restPosPtr,
@@ -470,37 +573,38 @@ CollisionMesh::CollisionMesh(
         faces.assign(facesPtr, facesPtr + static_cast<size_t>(fCount) * 3);
     }
 
-    // 1) Build unique undirected edges (or use caller-provided edge list) + faceEdges in one pass
+    // 1) Build unique undirected edges (or use caller-provided edge list) + faceEdges in one pass.
+    // Extracted edges are numbered in order of first appearance; a repeated explicit edge maps to its
+    // highest-ID copy.
     const bool hasExplicitEdges = useExplicitEdges || (explicitEdgesPtr != nullptr);
-    std::unordered_map<uint64_t, uint32_t> edgeKeyToId;
+    faceEdges.assign(static_cast<size_t>(fCount) * 3, UINT32_MAX);
     if (hasExplicitEdges) {
         if (explicitEdgesPtr && explicitEdgeCount > 0u) {
             edges.assign(explicitEdgesPtr, explicitEdgesPtr + static_cast<size_t>(explicitEdgeCount) * 2);
-            edgeKeyToId.reserve(static_cast<size_t>(explicitEdgeCount) * 2);
+            EdgeIdMap edgeKeyToId(explicitEdgeCount);
             for (uint32_t e = 0; e < explicitEdgeCount; ++e) {
-                edgeKeyToId[makeEdgeKey(edges[e * 2], edges[e * 2 + 1])] = e;
+                edgeKeyToId.assign(makeEdgeKey(edges[e * 2], edges[e * 2 + 1]), e);
+            }
+            for (size_t i = 0; i < static_cast<size_t>(fCount) * 3; ++i) {
+                const size_t base = i - i % 3;
+                faceEdges[i] = edgeKeyToId.find(makeEdgeKey(faces[i], faces[i % 3 == 2 ? base : i + 1]));
             }
         }
     } else {
         edges.reserve(static_cast<size_t>(fCount) * 3);
-        edgeKeyToId.reserve(static_cast<size_t>(fCount) * 3);
-    }
-
-    faceEdges.assign(static_cast<size_t>(fCount) * 3, UINT32_MAX);
-    for (uint32_t f = 0; f < fCount; ++f) {
-        const size_t base = static_cast<size_t>(f) * 3;
-        for (uint32_t k = 0; k < 3; ++k) {
-            const uint32_t a = faces[base + k];
-            const uint32_t b = faces[base + ((k + 1) % 3)];
-            const uint64_t key = makeEdgeKey(a, b);
-            auto it = edgeKeyToId.find(key);
-            if (it != edgeKeyToId.end()) {
-                faceEdges[base + k] = it->second;
-            } else if (!hasExplicitEdges) {
-                const uint32_t id = static_cast<uint32_t>(edges.size() / 2);
-                edges.push_back(a < b ? a : b);
-                edges.push_back(a < b ? b : a);
-                edgeKeyToId.emplace(key, id);
+        // A closed manifold mesh has 1.5 edges per face; the map grows if there are more.
+        EdgeIdMap edgeKeyToId(static_cast<size_t>(fCount) * 3 / 2);
+        for (uint32_t f = 0; f < fCount; ++f) {
+            const size_t base = static_cast<size_t>(f) * 3;
+            for (uint32_t k = 0; k < 3; ++k) {
+                const uint32_t a = faces[base + k];
+                const uint32_t b = faces[base + ((k + 1) % 3)];
+                const uint32_t next = static_cast<uint32_t>(edges.size() / 2);
+                const uint32_t id = edgeKeyToId.findOrAdd(makeEdgeKey(a, b), next);
+                if (id == next) {
+                    edges.push_back(a < b ? a : b);
+                    edges.push_back(a < b ? b : a);
+                }
                 faceEdges[base + k] = id;
             }
         }
@@ -511,14 +615,28 @@ CollisionMesh::CollisionMesh(
     // that the choice does not depend on how the caller numbered its faces.
     buildVertFace2();
 
-    // 2) Compute average edge length + vertex 1-ring adjacency
-    std::vector<std::vector<uint32_t>> vRing1(vCount);
+    // 2) Compute average edge length + vertex 1-ring adjacency (CSR: the neighbours of v are
+    // ring[ringStart[v] .. ringStart[v + 1]), in edge-ID order; a self-loop is listed twice)
+    std::vector<size_t> ringStart(static_cast<size_t>(vCount) + 1, 0);
+    for (uint32_t e = 0; e < edgeCount; ++e) {
+        ++ringStart[edges[e * 2] + static_cast<size_t>(1)];
+        ++ringStart[edges[e * 2 + 1] + static_cast<size_t>(1)];
+    }
+    for (size_t v = 0; v < vCount; ++v) ringStart[v + 1] += ringStart[v];
+    std::vector<uint32_t> ring(ringStart[vCount]);
+    {
+        std::vector<size_t> cursor(ringStart.begin(), ringStart.end() - 1);
+        for (uint32_t e = 0; e < edgeCount; ++e) {
+            const uint32_t a = edges[e * 2];
+            const uint32_t b = edges[e * 2 + 1];
+            ring[cursor[a]++] = b;
+            ring[cursor[b]++] = a;
+        }
+    }
     double lenSum = 0.0;
     for (uint32_t e = 0; e < edgeCount; ++e) {
         const uint32_t a = edges[e * 2];
         const uint32_t b = edges[e * 2 + 1];
-        vRing1[a].push_back(b);
-        vRing1[b].push_back(a);
         const float dx = restPositions[b * 3 + 0] - restPositions[a * 3 + 0];
         const float dy = restPositions[b * 3 + 1] - restPositions[a * 3 + 1];
         const float dz = restPositions[b * 3 + 2] - restPositions[a * 3 + 2];
@@ -529,59 +647,68 @@ CollisionMesh::CollisionMesh(
     // 3) Connected components (BFS) so multi-layer garments split cleanly in BVH8
     compIds.assign(vCount, UINT32_MAX);
     uint32_t nextComp = 0;
-    std::vector<uint32_t> queue;
-    queue.reserve(vCount);
-    for (uint32_t v = 0; v < vCount; ++v) {
-        if (compIds[v] != UINT32_MAX) continue;
-        compIds[v] = nextComp;
-        queue.clear();
-        queue.push_back(v);
-        size_t head = 0;
-        while (head < queue.size()) {
-            const uint32_t cur = queue[head++];
-            for (uint32_t nb : vRing1[cur]) {
-                if (compIds[nb] == UINT32_MAX) {
-                    compIds[nb] = nextComp;
-                    queue.push_back(nb);
+    {
+        std::vector<uint32_t> queue(vCount);
+        for (uint32_t v = 0; v < vCount; ++v) {
+            if (compIds[v] != UINT32_MAX) continue;
+            compIds[v] = nextComp;
+            size_t head = 0, tail = 0;
+            queue[tail++] = v;
+            while (head < tail) {
+                const uint32_t cur = queue[head++];
+                for (size_t i = ringStart[cur]; i < ringStart[cur + static_cast<size_t>(1)]; ++i) {
+                    const uint32_t nb = ring[i];
+                    if (compIds[nb] == UINT32_MAX) {
+                        compIds[nb] = nextComp;
+                        queue[tail++] = nb;
+                    }
                 }
             }
+            ++nextComp;
         }
-        ++nextComp;
     }
 
     // 4) Pure 1-ring vertAdj8 (for BVH8 lazy leaf 1-ring exclusion) + Graph-JFA vertGraph8
     vertAdj8.assign(static_cast<size_t>(vCount) * 8, UINT32_MAX);
     vertGraph8.assign(static_cast<size_t>(vCount) * 8, UINT32_MAX);
+    std::vector<uint32_t> vertStamp;  // vertStamp[n] == v: n is in the 1-ring of v (long rings only)
     for (uint32_t v = 0; v < vCount; ++v) {
-        const auto& r1 = vRing1[v];
-        const size_t nAdj = std::min<size_t>(8, r1.size());
+        const uint32_t* r1 = ring.data() + ringStart[v];
+        const size_t r1Size = ringStart[static_cast<size_t>(v) + 1] - ringStart[v];
+        const size_t nAdj = std::min<size_t>(8, r1Size);
         for (size_t i = 0; i < nAdj; ++i) {
             vertAdj8[static_cast<size_t>(v) * 8 + i] = r1[i];
         }
         size_t out = 0;
-        const size_t nG = std::min<size_t>(6, r1.size());
+        const size_t nG = std::min<size_t>(6, r1Size);
         for (size_t i = 0; i < nG; ++i) {
             vertGraph8[static_cast<size_t>(v) * 8 + out++] = r1[i];
         }
         // Add 2-hop and 4-hop jump links for fast Graph-JFA propagation
-        if (!r1.empty() && out < 8) {
+        if (r1Size > 0 && out < 8) {
+            const bool stamped = r1Size > kScanLimit;
+            if (stamped) {
+                if (vertStamp.empty()) vertStamp.assign(vCount, UINT32_MAX);
+                for (size_t i = 0; i < r1Size; ++i) vertStamp[r1[i]] = v;
+            }
             uint32_t hop2 = UINT32_MAX;
-            for (uint32_t n1 : r1) {
-                for (uint32_t n2 : vRing1[n1]) {
-                    if (n2 != v && !containsU32(r1, n2)) {
+            for (size_t i = 0; i < r1Size && hop2 == UINT32_MAX; ++i) {
+                const uint32_t n1 = r1[i];
+                for (size_t j = ringStart[n1]; j < ringStart[n1 + static_cast<size_t>(1)]; ++j) {
+                    const uint32_t n2 = ring[j];
+                    if (n2 != v && !(stamped ? vertStamp[n2] == v : std::find(r1, r1 + r1Size, n2) != r1 + r1Size)) {
                         hop2 = n2;
                         break;
                     }
                 }
-                if (hop2 != UINT32_MAX) break;
             }
             if (hop2 != UINT32_MAX) {
                 vertGraph8[static_cast<size_t>(v) * 8 + out++] = hop2;
                 uint32_t cur = hop2;
                 for (int step = 0; step < 2; ++step) {
-                    const auto& cands = vRing1[cur];
-                    if (!cands.empty()) {
-                        const uint32_t next = cands[(static_cast<size_t>(v) + cur) % cands.size()];
+                    const size_t candCount = ringStart[cur + static_cast<size_t>(1)] - ringStart[cur];
+                    if (candCount > 0) {
+                        const uint32_t next = ring[ringStart[cur] + (static_cast<size_t>(v) + cur) % candCount];
                         if (next != v) cur = next;
                     }
                 }
@@ -592,44 +719,69 @@ CollisionMesh::CollisionMesh(
         }
     }
 
-    // 5) Face adjacency (edge-sharing faces + 1 2-hop face)
-    std::vector<std::vector<uint32_t>> edgeFaces(edgeCount);
-    for (uint32_t f = 0; f < fCount; ++f) {
-        for (uint32_t k = 0; k < 3; ++k) {
-            const uint32_t edge = faceEdges[static_cast<size_t>(f) * 3 + k];
-            if (edge != UINT32_MAX) {
-                edgeFaces[edge].push_back(f);
-            }
+    // 5) Face adjacency (edge-sharing faces + 1 2-hop face). CSR lists: the faces on each edge in
+    // face order (a face twice if two of its sides are that edge), then per face the faces it shares
+    // an edge with, by edge ID and then pair order, as pairwise appends would list them.
+    std::vector<size_t> efStart(static_cast<size_t>(edgeCount) + 1, 0);
+    for (size_t i = 0; i < static_cast<size_t>(fCount) * 3; ++i) {
+        if (faceEdges[i] != UINT32_MAX) ++efStart[faceEdges[i] + static_cast<size_t>(1)];
+    }
+    for (size_t e = 0; e < edgeCount; ++e) efStart[e + 1] += efStart[e];
+    std::vector<uint32_t> edgeFaces(efStart[edgeCount]);
+    {
+        std::vector<size_t> cursor(efStart.begin(), efStart.end() - 1);
+        for (size_t i = 0; i < static_cast<size_t>(fCount) * 3; ++i) {
+            if (faceEdges[i] != UINT32_MAX) edgeFaces[cursor[faceEdges[i]]++] = static_cast<uint32_t>(i / 3);
         }
     }
-    std::vector<std::vector<uint32_t>> fAdj(fCount);
-    for (const auto& fs : edgeFaces) {
-        if (fs.size() < 2) continue;
-        for (size_t i = 0; i < fs.size(); ++i) {
-            for (size_t j = i + 1; j < fs.size(); ++j) {
-                fAdj[fs[i]].push_back(fs[j]);
-                fAdj[fs[j]].push_back(fs[i]);
+    std::vector<size_t> faStart(static_cast<size_t>(fCount) + 1, 0);
+    for (size_t e = 0; e < edgeCount; ++e) {
+        const size_t m = efStart[e + 1] - efStart[e];
+        if (m < 2) continue;
+        for (size_t i = efStart[e]; i < efStart[e + 1]; ++i) faStart[edgeFaces[i] + static_cast<size_t>(1)] += m - 1;
+    }
+    for (size_t f = 0; f < fCount; ++f) faStart[f + 1] += faStart[f];
+    std::vector<uint32_t> fAdj(faStart[fCount]);
+    {
+        std::vector<size_t> cursor(faStart.begin(), faStart.end() - 1);
+        for (size_t e = 0; e < edgeCount; ++e) {
+            const uint32_t* fs = edgeFaces.data() + efStart[e];
+            const size_t m = efStart[e + 1] - efStart[e];
+            if (m < 2) continue;
+            for (size_t i = 0; i < m; ++i) {
+                for (size_t j = i + 1; j < m; ++j) {
+                    fAdj[cursor[fs[i]]++] = fs[j];
+                    fAdj[cursor[fs[j]]++] = fs[i];
+                }
             }
         }
     }
     faceAdj4.assign(static_cast<size_t>(fCount) * 4, UINT32_MAX);
+    std::vector<uint32_t> faceStamp;  // faceStamp[g] == f: g is adjacent to f (long lists only)
     for (uint32_t f = 0; f < fCount; ++f) {
-        const auto& adj = fAdj[f];
+        const uint32_t* adj = fAdj.data() + faStart[f];
+        const size_t adjSize = faStart[static_cast<size_t>(f) + 1] - faStart[f];
         size_t out = 0;
-        const size_t nDirect = std::min<size_t>(3, adj.size());
+        const size_t nDirect = std::min<size_t>(3, adjSize);
         for (size_t i = 0; i < nDirect; ++i) {
             faceAdj4[static_cast<size_t>(f) * 4 + out++] = adj[i];
         }
+        const bool stamped = adjSize > kScanLimit;
+        if (stamped) {
+            if (faceStamp.empty()) faceStamp.assign(fCount, UINT32_MAX);
+            for (size_t i = 0; i < adjSize; ++i) faceStamp[adj[i]] = f;
+        }
         bool found2Hop = false;
-        for (uint32_t nf : adj) {
-            for (uint32_t nnf : fAdj[nf]) {
-                if (nnf != f && !containsU32(adj, nnf) && out < 4) {
+        for (size_t i = 0; i < adjSize && !found2Hop; ++i) {
+            const uint32_t nf = adj[i];
+            for (size_t j = faStart[nf]; j < faStart[nf + static_cast<size_t>(1)]; ++j) {
+                const uint32_t nnf = fAdj[j];
+                if (nnf != f && !(stamped ? faceStamp[nnf] == f : std::find(adj, adj + adjSize, nnf) != adj + adjSize) && out < 4) {
                     faceAdj4[static_cast<size_t>(f) * 4 + out++] = nnf;
                     found2Hop = true;
                     break;
                 }
             }
-            if (found2Hop) break;
         }
     }
 
@@ -742,3 +894,5 @@ std::vector<uint32_t> CollisionMesh::buildBvh8Order(
 }
 
 } // namespace fcd
+
+#undef FCD_ALWAYS_INLINE
