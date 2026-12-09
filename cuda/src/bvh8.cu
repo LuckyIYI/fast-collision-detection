@@ -793,11 +793,56 @@ __global__ void bvh8_query_both_kernel(
             }
         }
 
-        while (hasNode) {
-            const uint32_t nodeIdx = edgeU.levelOffset[curLvl] + curIdx;
-            uint32_t mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
-
-            if (curLvl == 0u) {
+        // Park lanes at leaves while their neighbors finish internal traversal.
+        // Every lane participates in the votes, including inactive owners.
+        while (__any_sync(0xFFFFFFFFu, hasNode)) {
+            while (__any_sync(0xFFFFFFFFu, hasNode && curLvl != 0u)) {
+                if (hasNode && curLvl != 0u) {
+                    const uint32_t nodeIdx = edgeU.levelOffset[curLvl] + curIdx;
+                    uint32_t mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                    const uint32_t cBase = curIdx << 3u;
+                    const uint32_t minChild = firstCandidate >> (3u * curLvl);
+                    if (minChild > cBase) {
+                        const uint32_t skip = min(8u, minChild - cBase);
+                        mask &= (0xFFu << skip);
+                    }
+                    uint32_t original = mask;
+                    if (localEdges && mask != 0u) {
+                        // Preserve the world tree's first child when the tighter relative mask removes siblings.
+                        // Reload p1 rather than keep the world-space query bounds live across the traversal.
+                        const float4 w1 = __ldg(pos4 + u1);
+                        const float3 wLo = f3_min(p0, make_float3(w1.x, w1.y, w1.z));
+                        const float3 wHi = f3_max(p0, make_float3(w1.x, w1.y, w1.z));
+                        original = bvh8TestChildrenStream(edgeNodes + nodeIdx,
+                            __half2half2(roundDownHalf(wLo.x)), __half2half2(roundDownHalf(wLo.y)), __half2half2(roundDownHalf(wLo.z)),
+                            __half2half2(roundUpHalf(wHi.x)), __half2half2(roundUpHalf(wHi.y)), __half2half2(roundUpHalf(wHi.z)), r2H);
+                        if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
+                        mask &= original;
+                    }
+                    if (mask != 0u) {
+                        // Discard subtrees whose largest original edge ID cannot own a pair with origE (PR #41).
+                        const uint32_t internalIdx = nodeIdx - edgeU.levelCount[0];
+                        const uint4* maxIDs = edgeChildMaxIDs + internalIdx * 2u;
+                        mask &= bvh8MaskGreater8(__ldg(maxIDs), __ldg(maxIDs + 1), origE);
+                    }
+                    if (mask != 0u) {
+                        const uint32_t nextLvl = curLvl - 1u;
+                        const uint32_t firstC = bvh8TakeFirstChild(mask, original);
+                        if (mask != 0u) {
+                            trail |= static_cast<unsigned long long>(mask) << (nextLvl * 8u);
+                        }
+                        curLvl = nextLvl;
+                        curIdx = cBase + firstC;
+                    } else if (trail != 0ull) {
+                        bvh8PopTrail(trail, curLvl, curIdx);
+                    } else {
+                        hasNode = false;
+                    }
+                }
+            }
+            if (hasNode) {
+                const uint32_t nodeIdx = edgeU.levelOffset[curLvl] + curIdx;
+                uint32_t mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
                 const uint32_t pBase = curIdx << 3u;
                 if (firstCandidate > pBase) {
                     const uint32_t skip = min(8u, firstCandidate - pBase);
@@ -858,45 +903,6 @@ __global__ void bvh8_query_both_kernel(
                     }
                 }
                 if (trail != 0ull) {
-                    bvh8PopTrail(trail, curLvl, curIdx);
-                } else {
-                    hasNode = false;
-                }
-            } else {
-                const uint32_t cBase = curIdx << 3u;
-                const uint32_t minChild = firstCandidate >> (3u * curLvl);
-                if (minChild > cBase) {
-                    const uint32_t skip = min(8u, minChild - cBase);
-                    mask &= (0xFFu << skip);
-                }
-                uint32_t original = mask;
-                if (localEdges && mask != 0u) {
-                    // Preserve the world tree's first child when the tighter relative mask removes siblings.
-                    // Reload p1 rather than keep the world-space query bounds live across the traversal.
-                    const float4 w1 = __ldg(pos4 + u1);
-                    const float3 wLo = f3_min(p0, make_float3(w1.x, w1.y, w1.z));
-                    const float3 wHi = f3_max(p0, make_float3(w1.x, w1.y, w1.z));
-                    original = bvh8TestChildrenStream(edgeNodes + nodeIdx,
-                        __half2half2(roundDownHalf(wLo.x)), __half2half2(roundDownHalf(wLo.y)), __half2half2(roundDownHalf(wLo.z)),
-                        __half2half2(roundUpHalf(wHi.x)), __half2half2(roundUpHalf(wHi.y)), __half2half2(roundUpHalf(wHi.z)), r2H);
-                    if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
-                    mask &= original;
-                }
-                if (mask != 0u) {
-                    // Discard subtrees whose largest original edge ID cannot own a pair with origE (PR #41).
-                    const uint32_t internalIdx = nodeIdx - edgeU.levelCount[0];
-                    const uint4* maxIDs = edgeChildMaxIDs + internalIdx * 2u;
-                    mask &= bvh8MaskGreater8(__ldg(maxIDs), __ldg(maxIDs + 1), origE);
-                }
-                if (mask != 0u) {
-                    const uint32_t nextLvl = curLvl - 1u;
-                    const uint32_t firstC = bvh8TakeFirstChild(mask, original);
-                    if (mask != 0u) {
-                        trail |= static_cast<unsigned long long>(mask) << (nextLvl * 8u);
-                    }
-                    curLvl = nextLvl;
-                    curIdx = cBase + firstC;
-                } else if (trail != 0ull) {
                     bvh8PopTrail(trail, curLvl, curIdx);
                 } else {
                     hasNode = false;

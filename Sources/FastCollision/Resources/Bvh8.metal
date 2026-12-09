@@ -765,11 +765,53 @@ inline void bvh8QueryBoth(
 
         device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
         device const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
-        while (hasNode) {
-            uint idx = edgeU.levelOffset[curLvl] + curIdx;
-            uint mask = bvh8CompactHitsStream(queryNodes + idx, loH, hiH, r2H);
-
-            if (curLvl == 0u) {
+        // Park lanes at leaves while their neighbors finish internal traversal.
+        // Every lane participates in the votes, including inactive owners.
+        while (simd_any(hasNode)) {
+            while (simd_any(hasNode && curLvl != 0u)) {
+                if (hasNode && curLvl != 0u) {
+                    uint idx = edgeU.levelOffset[curLvl] + curIdx;
+                    uint mask = bvh8CompactHitsStream(queryNodes + idx, loH, hiH, r2H);
+                    uint cBase = curIdx << 3u;
+                    uint minChild = firstCandidate >> (3u * curLvl);
+                    if (minChild > cBase) {
+                        uint skip = min(8u, minChild - cBase);
+                        mask &= (0xFFu << skip);
+                    }
+                    uint original = mask;
+                    if (localEdges && mask != 0u) {
+                        // Preserve the original first child when the tighter mask removes siblings.
+                        original = bvh8CompactHitsStream(edgeNodes + idx, worldLo, worldHi, r2H);
+                        if (minChild > cBase) original &= 0xFFu << min(8u, minChild - cBase);
+                        mask &= original;
+                    } else if (!localEdges && filterWide) {
+                        mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
+                    }
+                    // All edges in an ineligible child would fail the leaf's ownership test.
+                    uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
+                    uint4 m0 = edgeChildMaxIDs[internal * 2u];
+                    uint4 m1 = edgeChildMaxIDs[internal * 2u + 1u];
+                    uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), m0 > origE)
+                               | select(uint4(0), uint4(16, 32, 64, 128), m1 > origE);
+                    mask &= bits.x | bits.y | bits.z | bits.w;
+                    if (mask != 0u) {
+                        uint nextLvl = curLvl - 1u;
+                        uint firstC = bvh8TakeFirstChild<true>(mask, original);
+                        if (mask != 0u) {
+                            trail |= ulong(mask) << (nextLvl * 8u);
+                        }
+                        curLvl = nextLvl;
+                        curIdx = cBase + firstC;
+                    } else if (trail != 0ul) {
+                        bvh8PopTrail(trail, curLvl, curIdx);
+                    } else {
+                        hasNode = false;
+                    }
+                }
+            }
+            if (hasNode) {
+                uint idx = edgeU.levelOffset[curLvl] + curIdx;
+                uint mask = bvh8CompactHitsStream(queryNodes + idx, loH, hiH, r2H);
                 uint pBase = curIdx << 3u;
                 if (localEdges && edgeU.primCount - pBase < 8u) {
                     mask &= (1u << (edgeU.primCount - pBase)) - 1u;
@@ -822,42 +864,6 @@ inline void bvh8QueryBoth(
                     }
                 }
                 if (trail != 0ul) {
-                    bvh8PopTrail(trail, curLvl, curIdx);
-                } else {
-                    hasNode = false;
-                }
-            } else {
-                uint cBase = curIdx << 3u;
-                uint minChild = firstCandidate >> (3u * curLvl);
-                if (minChild > cBase) {
-                    uint skip = min(8u, minChild - cBase);
-                    mask &= (0xFFu << skip);
-                }
-                uint original = mask;
-                if (localEdges && mask != 0u) {
-                    // Preserve the original first child when the tighter mask removes siblings.
-                    original = bvh8CompactHitsStream(edgeNodes + idx, worldLo, worldHi, r2H);
-                    if (minChild > cBase) original &= 0xFFu << min(8u, minChild - cBase);
-                    mask &= original;
-                } else if (!localEdges && filterWide) {
-                    mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
-                }
-                // All edges in an ineligible child would fail the leaf's ownership test.
-                uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
-                uint4 m0 = edgeChildMaxIDs[internal * 2u];
-                uint4 m1 = edgeChildMaxIDs[internal * 2u + 1u];
-                uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), m0 > origE)
-                           | select(uint4(0), uint4(16, 32, 64, 128), m1 > origE);
-                mask &= bits.x | bits.y | bits.z | bits.w;
-                if (mask != 0u) {
-                    uint nextLvl = curLvl - 1u;
-                    uint firstC = bvh8TakeFirstChild<true>(mask, original);
-                    if (mask != 0u) {
-                        trail |= ulong(mask) << (nextLvl * 8u);
-                    }
-                    curLvl = nextLvl;
-                    curIdx = cBase + firstC;
-                } else if (trail != 0ul) {
                     bvh8PopTrail(trail, curLvl, curIdx);
                 } else {
                     hasNode = false;
