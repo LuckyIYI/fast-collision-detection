@@ -94,7 +94,7 @@ __global__ void st_clear_hash_kernel(
             }
         }
     }
-    if (u.doHash == 0u && (!doHashFlag || doHashFlag[slot] == 0u)) return;
+    if ((u.doHash & FCD_ST_DO_HASH_MASK) == 0u && (!doHashFlag || doHashFlag[slot] == 0u)) return;
     const uint32_t idx = gid * 4u;
     if (idx + 3u < u.hashBuckets) {
         reinterpret_cast<uint4*>(faceHashCount)[gid] = make_uint4(0u, 0u, 0u, 0u);
@@ -145,7 +145,8 @@ __global__ void st_pack_insert_hash_kernel(
     const uint32_t gid = blockIdx.x * blockDim.x + threadIdx.x;
     const uint32_t lane = threadIdx.x & 31u;
     const uint32_t cflSlot = u.detectCount & 1u;
-    const bool refresh = (u.doHash != 0u) || (hashState && hashState[cflSlot] != 0u);
+    const uint32_t doHashMode = u.doHash & FCD_ST_DO_HASH_MASK;
+    const bool refresh = (doHashMode != 0u) || (hashState && hashState[cflSlot] != 0u);
     if (gid == 0u && refresh && hashState) {
         hashState[2] = u.detectCount;
         hashState[3] = __float_as_uint(u.invHashCell);
@@ -569,7 +570,9 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     const uint32_t quadShift = lane & ~3u;
     const uint32_t v = tid >> 2u;
     const bool inBounds = (v < u.vertexCount);
-    const uint32_t effDoHash = (u.doHash != 0u) ? 1u : (doHashFlag ? doHashFlag[u.detectCount & 1u] : 0u);
+    const uint32_t doHashMode = u.doHash & FCD_ST_DO_HASH_MASK;
+    const bool fastBudget = (u.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u;
+    const uint32_t effDoHash = (doHashMode != 0u) ? 1u : (doHashFlag ? doHashFlag[u.detectCount & 1u] : 0u);
 
     uint32_t myOwn = INVALID_ID;
     uint32_t myRev = INVALID_ID;
@@ -613,7 +616,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     if (active) {
         ring.load(vertAdj8Raw, v);
         p = readV3(pos, v);
-        if (sub == 0u && (u.doHash == 2u || (u.doHash == 0u && effDoHash != 0u))) {
+        if (sub == 0u && (doHashMode == 2u || (doHashMode == 0u && effDoHash != 0u))) {
             prevPos4[v] = make_float4(p.x, p.y, p.z, 0.0f);
         }
     }
@@ -639,25 +642,27 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
             const uint4 seeds = __ldg(reinterpret_cast<const uint4*>(vtCandIn) + nv0);
             if (seeds.x != INVALID_ID) {
                 dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seeds.x, faceGeo, top);
-                if (effDoHash == 0u && seeds.y != INVALID_ID) {
+                if (!fastBudget && effDoHash == 0u && seeds.y != INVALID_ID) {
                     dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seeds.y, faceGeo, top);
                 }
             }
         }
-        if (effDoHash == 0u) {
-            const uint32_t nv1 = __ldg(vertGraph8 + gBase + 4u + (sub & 1u));
-            if (nv1 != INVALID_ID) {
-                const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE + (sub >> 1u));
-                if (seed != INVALID_ID) {
-                    dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+        if (!fastBudget) {
+            if (effDoHash == 0u) {
+                const uint32_t nv1 = __ldg(vertGraph8 + gBase + 4u + (sub & 1u));
+                if (nv1 != INVALID_ID) {
+                    const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE + (sub >> 1u));
+                    if (seed != INVALID_ID) {
+                        dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+                    }
                 }
-            }
-        } else if (sub < 2u) {
-            const uint32_t nv1 = __ldg(vertGraph8 + gBase + 4u + sub);
-            if (nv1 != INVALID_ID) {
-                const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE);
-                if (seed != INVALID_ID) {
-                    dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+            } else if (sub < 2u) {
+                const uint32_t nv1 = __ldg(vertGraph8 + gBase + 4u + sub);
+                if (nv1 != INVALID_ID) {
+                    const uint32_t seed = __ldg(vtCandIn + nv1 * CAND_STRIDE);
+                    if (seed != INVALID_ID) {
+                        dirty |= evalFaceCand<kCompactAdj>(v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+                    }
                 }
             }
         }
@@ -714,10 +719,11 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     }
 
     // 4) Best-first frontier expansion across 4 lanes
-    const uint32_t expansions = active
+    const uint32_t rawExp = active
         ? ((top.id0 != INVALID_ID ? 1u : 0u) + (top.id1 != INVALID_ID ? 1u : 0u) +
            (top.id2 != INVALID_ID ? 1u : 0u) + (top.id3 != INVALID_ID ? 1u : 0u))
         : 0u;
+    const uint32_t expansions = fastBudget ? (rawExp > 0u ? 1u : 0u) : rawExp;
     const uint32_t maxExp = warpMaxU32(expansions);
     uint32_t exp0 = INVALID_ID, exp1 = INVALID_ID, exp2 = INVALID_ID;
     for (uint32_t j = 0u; j < maxExp; ++j) {
@@ -867,7 +873,9 @@ __global__ void __launch_bounds__(128) st_prop_ee_kernel(
     const uint32_t quadShift = lane & ~3u;
     const uint32_t e = tid >> 2u;
     const bool inBounds = (e < u.edgeCount);
-    const uint32_t effDoHash = (u.doHash != 0u) ? 1u : (doHashFlag ? doHashFlag[u.detectCount & 1u] : 0u);
+    const uint32_t doHashMode = u.doHash & FCD_ST_DO_HASH_MASK;
+    const bool fastBudget = (u.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u;
+    const uint32_t effDoHash = (doHashMode != 0u) ? 1u : (doHashFlag ? doHashFlag[u.detectCount & 1u] : 0u);
     const float trackR2 = u.queryRadius * u.queryRadius;
 
     uint32_t u0 = 0u, u1 = 0u;
@@ -949,55 +957,86 @@ __global__ void __launch_bounds__(128) st_prop_ee_kernel(
         mergeQuadEeTop4(top, trackR2);
     }
 
-    // 2) Graph-JFA: 6 edge neighbors x 2 seeds across 4 lanes (3 rounds)
+    // 2) Graph-JFA: 6 edge neighbors x 2 seeds (normal) or 4 neighbors x 1 seed (fastBudget)
     dirty = false;
     if (active) {
-        const uint32_t secondarySlot = 1u + (u.edgeProbePhase % 3u);
         const uint32_t gBase = e * 8u;
-        const uint32_t nbrOffset = sub >> 1u;
-        const bool isSec = (sub & 1u) != 0u;
-        #pragma unroll
-        for (uint32_t r = 0u; r < 3u; ++r) {
-            const uint32_t ne = __ldg(edgeAdj8 + gBase + r * 2u + nbrOffset);
-            if (ne == INVALID_ID) break;
-            const uint32_t neBase = ne * CAND_STRIDE;
-            const uint32_t s0 = __ldg(eeCandIn + neBase);
-            if (s0 == INVALID_ID) continue;
-            uint32_t cand = s0;
-            if (isSec) {
-                cand = __ldg(eeCandIn + neBase + secondarySlot);
-                if (cand == INVALID_ID) cand = __ldg(eeCandIn + neBase + 1u);
+        if (fastBudget) {
+            const uint32_t ne = __ldg(edgeAdj8 + gBase + sub);
+            if (ne != INVALID_ID) {
+                const uint32_t s0 = __ldg(eeCandIn + ne * CAND_STRIDE);
+                if (s0 != INVALID_ID) {
+                    dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, s0, edgeGeo, top);
+                }
             }
-            dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
+        } else {
+            const uint32_t secondarySlot = 1u + (u.edgeProbePhase % 3u);
+            const uint32_t nbrOffset = sub >> 1u;
+            const bool isSec = (sub & 1u) != 0u;
+            #pragma unroll
+            for (uint32_t r = 0u; r < 3u; ++r) {
+                const uint32_t ne = __ldg(edgeAdj8 + gBase + r * 2u + nbrOffset);
+                if (ne == INVALID_ID) break;
+                const uint32_t neBase = ne * CAND_STRIDE;
+                const uint32_t s0 = __ldg(eeCandIn + neBase);
+                if (s0 == INVALID_ID) continue;
+                uint32_t cand = s0;
+                if (isSec) {
+                    cand = __ldg(eeCandIn + neBase + secondarySlot);
+                    if (cand == INVALID_ID) cand = __ldg(eeCandIn + neBase + 1u);
+                }
+                dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, top);
+            }
         }
     }
     if (__any_sync(0xFFFFFFFFu, dirty)) {
         mergeQuadEeTop4(top, trackR2);
     }
 
-    // 3) VT-Face-Derived EE: deduplicate vt1 against vt0 via quad shuffles, then test both passes
+    // 3) VT-Face-Derived EE: deduplicate vt1 against vt0 via quad shuffles, then test
     const uint32_t v0_0 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 0u);
     const uint32_t v0_1 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 1u);
     const uint32_t v0_2 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 2u);
     const uint32_t v0_3 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 3u);
+    const uint32_t v1_0 = __shfl_sync(0xFFFFFFFFu, myVt1, quadShift + 0u);
+    const uint32_t v1_1 = __shfl_sync(0xFFFFFFFFu, myVt1, quadShift + 1u);
     const bool dupVt1 = (myVt1 == v0_0) || (myVt1 == v0_1) || (myVt1 == v0_2) || (myVt1 == v0_3);
 
     const uint32_t eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
     bool laneSentRev = false;
     dirty = false;
     if (active) {
-        for (uint32_t pass = 0u; pass < 2u; ++pass) {
-            const uint32_t f = (pass == 0u) ? myVt0 : (dupVt1 ? INVALID_ID : myVt1);
-            if (f == INVALID_ID) continue;
-            const uint32_t feBase = f * 3u;
-            #pragma unroll
-            for (uint32_t k = 0u; k < 3u; ++k) {
-                const uint32_t fe = __ldg(faceEdges + feBase + k);
-                if (fe < e) {
-                    laneSentRev = true;
-                    atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
-                } else {
-                    dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+        if (fastBudget) {
+            // Single-pass 4-lane probe of top-2 VT faces from each endpoint (vt0.xy, vt1.xy)
+            uint32_t f = (sub == 0u) ? v0_0 : ((sub == 1u) ? v0_1 : ((sub == 2u) ? v1_0 : v1_1));
+            if (sub >= 2u && (f == v0_0 || f == v0_1)) f = INVALID_ID;
+            if (f != INVALID_ID) {
+                const uint32_t feBase = f * 3u;
+                #pragma unroll
+                for (uint32_t k = 0u; k < 3u; ++k) {
+                    const uint32_t fe = __ldg(faceEdges + feBase + k);
+                    if (fe < e) {
+                        laneSentRev = true;
+                        atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
+                    } else {
+                        dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                    }
+                }
+            }
+        } else {
+            for (uint32_t pass = 0u; pass < 2u; ++pass) {
+                const uint32_t f = (pass == 0u) ? myVt0 : (dupVt1 ? INVALID_ID : myVt1);
+                if (f == INVALID_ID) continue;
+                const uint32_t feBase = f * 3u;
+                #pragma unroll
+                for (uint32_t k = 0u; k < 3u; ++k) {
+                    const uint32_t fe = __ldg(faceEdges + feBase + k);
+                    if (fe < e) {
+                        laneSentRev = true;
+                        atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
+                    } else {
+                        dirty |= evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
+                    }
                 }
             }
         }
@@ -1055,7 +1094,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_kernel(
 
     // 4) Post-JFA split-wing 1-ring edge expansion (1 neighbor per lane in parallel)
     dirty = false;
-    if (active && top.id0 != INVALID_ID) {
+    if (active && top.id0 != INVALID_ID && (!fastBudget || sub < 2u)) {
         const uint32_t seedA = top.id0;
         const uint32_t rotB = u.edgeProbePhase % 3u;
         uint32_t seedB = (rotB == 0u) ? top.id1 : ((rotB == 1u) ? top.id2 : top.id3);
@@ -1118,7 +1157,8 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
 
     const uint32_t lane = threadIdx.x & 31u;
     const uint32_t cflSlot = u.detectCount & 1u;
-    const uint32_t effDoHash = (u.doHash != 0u) ? 1u : (doHashFlag ? doHashFlag[cflSlot] : 0u);
+    const uint32_t doHashMode = u.doHash & FCD_ST_DO_HASH_MASK;
+    const uint32_t effDoHash = (doHashMode != 0u) ? 1u : (doHashFlag ? doHashFlag[cflSlot] : 0u);
     const float trackR2 = u.queryRadius * u.queryRadius;
     const bool freshProbe = (effDoHash != 0u);
     const bool reuseProbe = (effDoHash == 0u) && doHashFlag &&
@@ -1495,7 +1535,7 @@ cudaError_t launchStKnn(
     const uint32_t clearBlocks = (clearThreads + 255u) / 256u;
     const uint32_t packBlocks = (max(params.faceCount, params.edgeCount) + 255u) / 256u;
 
-    if (params.doHash != 0u) {
+    if ((params.doHash & FCD_ST_DO_HASH_MASK) != 0u) {
         st_clear_hash_kernel<<<clearBlocks, 256, 0, stream>>>(
             params, 0u, d_faceHashCount, d_pairCounts, d_stDoHashFlag, d_stLongState);
     } else if (cflCheck) {

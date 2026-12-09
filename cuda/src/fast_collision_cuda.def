@@ -4,6 +4,7 @@ EXPORTS
     fcd_create
     fcd_destroy
     fcd_set_backend
+    fcd_set_fast_budget
     fcd_reset
     fcd_get_pair_capacity
     fcd_edge_count

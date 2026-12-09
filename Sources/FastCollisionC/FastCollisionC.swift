@@ -87,6 +87,13 @@ public func fcd_set_backend(_ ptr: UnsafeMutableRawPointer?, _ backend: Int32) {
     box.engine.config.backend = CollisionBackend(rawValue: backend) ?? .stKnn
 }
 
+@_cdecl("fcd_set_fast_budget")
+public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) {
+    guard let ptr = ptr else { return }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    box.engine.config.fastBudget = (enabled != 0)
+}
+
 @_cdecl("fcd_reset")
 public func fcd_reset(_ ptr: UnsafeMutableRawPointer?) {
     guard let ptr = ptr else { return }

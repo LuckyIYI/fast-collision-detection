@@ -54,6 +54,9 @@ void fcd_destroy(FcdDetector* det);
 // Switch backend at runtime without rebuilding mesh topology.
 void fcd_set_backend(FcdDetector* det, FcdBackend backend);
 
+// Toggle ST-kNN Tier-3 fast propagation budget (0 = standard Tier-2 budget, non-zero = fast Tier-3 budget).
+void fcd_set_fast_budget(FcdDetector* det, int enabled);
+
 // Reset temporal candidate caches (call on simulation reset / teleport).
 void fcd_reset(FcdDetector* det);
 

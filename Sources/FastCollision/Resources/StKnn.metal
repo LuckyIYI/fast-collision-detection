@@ -118,7 +118,7 @@ kernel void st_clear_hash(
     if (kRemap && gid < u.vertexCount) {
         writeV3(stPos, gid, readV3(pos, vertPerm[gid]));
     }
-    if (u.doHash == 0u && atomic_load_explicit(&doHashFlag[slot], memory_order_relaxed) == 0u) return;
+    if ((u.doHash & FCD_ST_DO_HASH_MASK) == 0u && atomic_load_explicit(&doHashFlag[slot], memory_order_relaxed) == 0u) return;
     uint idx = gid * 4u;
     if (idx + 3u < u.hashBuckets) {
         *(device uint4*)(faceHashCount + idx) = uint4(0u);
@@ -167,7 +167,7 @@ kernel void st_pack_insert_hash(
     uint lane [[thread_index_in_simdgroup]]
 ) {
     uint cflSlot = u.detectCount & 1u;
-    bool refresh = (u.doHash != 0u) || (hashState[cflSlot] != 0u);
+    bool refresh = ((u.doHash & FCD_ST_DO_HASH_MASK) != 0u) || (hashState[cflSlot] != 0u);
     if (gid == 0u && refresh) {
         hashState[2] = u.detectCount;
         hashState[3] = as_type<uint>(u.invHashCell);
@@ -376,7 +376,8 @@ kernel void st_prop_vt(
         } else {
             const DirectNeighbors ring = loadVertAdj8(vertAdj8Raw, v);
             float3 p = readV3(pos, v);
-            if (u.doHash == 2u || (!kAlwaysHash && effDoHash != 0u)) {
+            const bool fastBudget = (u.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u;
+            if ((u.doHash & FCD_ST_DO_HASH_MASK) == 2u || (!kAlwaysHash && effDoHash != 0u)) {
                 prevPos4[v] = float4(p, 0.0f);
             }
             float trackR2 = u.queryRadius * u.queryRadius;
@@ -396,13 +397,14 @@ kernel void st_prop_vt(
                 evalFaceCand(v, p, ring, rev.w, faceGeo, top);
             }
 
-            for (uint k = 0u; k < 6u; k++) {
+            const uint vtGraphLim = fastBudget ? 3u : 6u;
+            for (uint k = 0u; k < vtGraphLim; k++) {
                 uint nv = loadAdj8Elem(vertGraph8, v, k);
                 if (nv == INVALID_ID) continue;
                 uint4 seeds = ((device const uint4*)vtCandIn)[nv];
                 if (seeds.x != INVALID_ID) {
                     evalFaceCand(v, p, ring, seeds.x, faceGeo, top);
-                    if (!kAlwaysHash && effDoHash == 0u && seeds.y != INVALID_ID) {
+                    if (!fastBudget && !kAlwaysHash && effDoHash == 0u && seeds.y != INVALID_ID) {
                         evalFaceCand(v, p, ring, seeds.y, faceGeo, top);
                     }
                 }
@@ -442,6 +444,7 @@ kernel void st_prop_vt(
 
             uint expansions = uint(top.id0 != INVALID_ID) + uint(top.id1 != INVALID_ID)
                             + uint(top.id2 != INVALID_ID) + uint(top.id3 != INVALID_ID);
+            if (fastBudget && expansions > 1u) expansions = 1u;
             uint4 expanded = uint4(INVALID_ID);
             for (uint j = 0u; j < expansions; j++) {
                 uint seed = INVALID_ID;
@@ -631,23 +634,28 @@ kernel void st_prop_ee(
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, edgePerm, top);
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, edgePerm, top);
 
+                const bool fastBudget = (u.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u;
                 uint secondarySlot = 1u + u.edgeProbePhase % 3u;
-                for (uint k = 0u; k < 6u; k++) {
+                const uint eeGraphLim = fastBudget ? 3u : 6u;
+                for (uint k = 0u; k < eeGraphLim; k++) {
                     uint ne = loadAdj8Elem(edgeAdj8, e, k);
                     if (ne == INVALID_ID) break;
                     uint4 seeds = ((device const uint4*)eeCandIn)[ne];
                     if (seeds.x == INVALID_ID) continue;
-                    uint secondary = seeds[secondarySlot];
-                    if (secondary == INVALID_ID) secondary = seeds.y;
                     evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, edgeGeo, edgePerm, top);
-                    evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, edgePerm, top);
+                    if (!fastBudget) {
+                        uint secondary = seeds[secondarySlot];
+                        if (secondary == INVALID_ID) secondary = seeds.y;
+                        evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, edgePerm, top);
+                    }
                 }
 
                 uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
                 bool sentReverse = false;
                 if (vt0.x != INVALID_ID || vt1.x != INVALID_ID) {
-                    uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
-                    for (uint i = 0u; i < 8u; i++) {
+                    uint candFaces[8] = { vt0.x, vt0.y, vt1.x, vt1.y, vt0.z, vt0.w, vt1.z, vt1.w };
+                    const uint candFaceLim = fastBudget ? 4u : 8u;
+                    for (uint i = 0u; i < candFaceLim; i++) {
                         uint f = candFaces[i];
                         if (f == INVALID_ID) continue;
                         bool dup = false;
@@ -707,7 +715,8 @@ kernel void st_prop_ee(
                 if (seedB == INVALID_ID) seedB = seedA;
                 uint slotBase = 2u * u.edgeProbePhase;
                 if (seedA != INVALID_ID) {
-                    for (uint k = 0u; k < 4u; k++) {
+                    const uint wingLim = fastBudget ? 2u : 4u;
+                    for (uint k = 0u; k < wingLim; k++) {
                         uint seed = (k < 2u) ? seedA : seedB;
                         uint slot = (k + slotBase) & 7u;
                         uint ne = loadAdj8Elem(edgeAdj8, seed, slot);

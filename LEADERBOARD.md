@@ -20,17 +20,17 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **5.716 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.236 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.652 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **5.163 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **3.975 ms** | 99.9% | 99.7% | 99.7% | 99.1% | PASS |
-| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.156 ms** | 99.9% | 99.7% | 99.7% | 99.1% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.254 ms** | 96.2% | 97.4% | 94.7% | 94.9% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.496 ms** | 99.9% | 99.0% | 99.4% | 97.4% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.873 ms** | 99.9% | 99.0% | 99.4% | 97.4% | PASS |
 
-*(Also tracked in `score.sh`: `st-knn (hash s=1)` Tier 2 = `4.458 ms`, `100.0% VT / 99.7% EE` Crit, `99.9% / 99.2%` Top-4.)*
+*(Also tracked in `score.sh`: `st-knn (hash s=1)` Tier 2 = `4.963 ms`, `100.0% VT / 99.7% EE` Crit, `99.9% / 99.2%` Top-4.)*
 
 ---
 
@@ -38,17 +38,17 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.228 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.040 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.815 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.898 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **3.866 ms** | 99.9% | 99.7% | 99.7% | 99.0% | PASS |
-| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **3.857 ms** | 99.9% | 99.7% | 99.7% | 99.0% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **2.824 ms** | 97.5% | 98.1% | 96.2% | 95.7% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.319 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.318 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
 
-*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `4.602 ms`, `100.0% VT / 99.7% EE` Crit, `99.9% / 99.2%` Top-4.)*
+*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `4.595 ms`, `100.0% VT / 99.7% EE` Crit, `99.9% / 99.2%` Top-4; `st-knn (hash s=6)` Tier 2 = `3.765 ms`, `99.9% / 99.7%` Crit.)*
 
 ---
 
@@ -64,7 +64,7 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 | `st-knn` | Tier 3 (`≥95%`) | `4-lane tile` | **7.534 ms** | 99.9% | 99.3% | 99.7% | 98.4% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `meshlet-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **4.567 ms** | 98.7% | 98.2% | 97.6% | 93.2% | PASS |
 
 *(For contributor-reported NVIDIA L40 Warp numbers at PR #56 — `0.651 ms` — see [docs/warp.md](docs/warp.md).)*
 
@@ -74,8 +74,8 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Baseline | Hardware / Suite | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (12) | **30.008 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
-| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (12) | **25.874 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
+| `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (12) | **32.590 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
+| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (12) | **25.370 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
 | `Metal Hardware RT` (`baselines/metal_rt/`) | Apple M5 / Suite v2 (9) | **42.280 ms** | — | — | — | — | — | REF |
 | `BVTT Front Tracking` (`baselines/bvtt_front/`) | Apple M5 / Suite v2 (9) | **64.675 ms** | — | — | — | — | — | REF |
 | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`) | Tesla T4 / Suite v2 (9) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |

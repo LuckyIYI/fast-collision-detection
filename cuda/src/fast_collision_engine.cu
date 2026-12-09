@@ -61,6 +61,7 @@ class FastCollisionCudaEngine {
 public:
     CollisionMesh mesh;
     FcdConfig config{};
+    bool stFastBudget = false;
     int bvhTopK = 4;
     uint32_t maxVtPairs = 0;
     uint32_t maxEePairs = 0;
@@ -592,13 +593,17 @@ public:
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         );
+        const bool doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0u;
         const bool cflCheck = (cflCheckInt != 0);
         bool forgetBuild = false;
-        if (stU.doHash != 0u || cflCheck) {
+        if (doHashActive || cflCheck) {
             stHashStateMayBeSet = true;
         } else if (stHashStateMayBeSet) {
             forgetBuild = true;
             stHashStateMayBeSet = false;
+        }
+        if (stFastBudget) {
+            stU.doHash |= FCD_ST_FLAG_FAST_BUDGET;
         }
         const bool ping = (pingIdx == 0u);
         const uint32_t* vtIn     = ping ? d_vtCandA : d_vtCandB;
@@ -743,6 +748,11 @@ FCD_API void fcd_destroy(FcdDetector* det) {
 FCD_API void fcd_set_backend(FcdDetector* det, FcdBackend backend) {
     if (!det || !det->engine) return;
     det->engine->config.backend = backend;
+}
+
+FCD_API void fcd_set_fast_budget(FcdDetector* det, int enabled) {
+    if (!det || !det->engine) return;
+    det->engine->stFastBudget = (enabled != 0);
 }
 
 FCD_API void fcd_reset(FcdDetector* det) {

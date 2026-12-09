@@ -8,6 +8,7 @@ import numpy as np
 import warp as wp
 from warp_collision_base import (CollisionMesh, ring_type, CREASE_SQUARED, ring_contains, box_distance_squared)
 from warp_geometry import triangle_distance_squared, edge_distance_squared, insert_contact
+from warp_rest_topology import vertex_faces_by_rest_geometry, edge_neighbors_by_rest_geometry
 
 wp.set_module_options({"enable_backward": False, "fast_math": True, "block_dim": 128, "default_grid_stride": False})
 
@@ -333,7 +334,7 @@ def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp
             ids, distances = insert_contact(ids, distances, own[seed_slot], distance)
     epoch = step[0]
     scatter = raw_edge < edges.shape[0]
-    # Query all 8 edge neighbors (6 direct + 2 two-hop from propagation_topology, PR #67).
+    # Query all 8 edge neighbors (6 direct + 2 two-hop, ordered by rest geometry as in PR #76).
     for index_round in range(4):
         index = lane + 4 * index_round
         neighbor = select_eight(neighbors, index // 2)
@@ -412,17 +413,13 @@ def edge_st_kernel(order: wp.array[int], positions: wp.array[wp.vec3], edges: wp
         target_ids[start + slot] = select_four(result, slot)
 
 
-def propagation_topology(faces, edges, vertex_count):
+def propagation_topology(faces, edges):
     edge_map = {tuple(edge): index for index, edge in enumerate(edges)}
     face_edges = np.asarray([[edge_map[tuple(sorted((face[i], face[(i+1)%3])))] for i in range(3)] for face in faces], np.int32)
     incident_faces = [[] for _ in edges]
-    incident_edges = [[] for _ in range(vertex_count)]
     for face, face_edge in enumerate(face_edges):
         for edge in face_edge:
             incident_faces[edge].append(face)
-    for edge, (a, b) in enumerate(edges):
-        incident_edges[a].append(edge)
-        incident_edges[b].append(edge)
     face_neighbors = np.full((len(faces), 4), -1, np.int32)
     for face, face_edge in enumerate(face_edges):
         neighbors = list(dict.fromkeys(other for edge in face_edge for other in incident_faces[edge] if other != face))[:4]
@@ -437,20 +434,7 @@ def propagation_topology(faces, edges, vertex_count):
                 if jumps:
                     face_neighbors[face, np.count_nonzero(neighbors >= 0)] = jumps[0]
                     break
-    edge_neighbors = np.full((len(edges), 8), -1, np.int32)
-    for edge, (a, b) in enumerate(edges):
-        direct = list(dict.fromkeys(other for vertex in (a, b) for other in incident_edges[vertex] if other != edge))
-        neighbors = direct[:6]
-        for via in ([direct[0], direct[-1]] if len(direct) > 1 else direct):
-            for vertex in edges[via]:
-                if vertex not in (a, b):
-                    for other in incident_edges[vertex]:
-                        if a not in edges[other] and b not in edges[other]:
-                            neighbors.append(other)
-                            break
-                    break
-        edge_neighbors[edge, :len(neighbors)] = neighbors
-    return face_edges, face_neighbors, edge_neighbors
+    return face_edges, face_neighbors
 
 
 class WarpCollisionDetector(CollisionMesh):
@@ -459,19 +443,18 @@ class WarpCollisionDetector(CollisionMesh):
     This is an approximate spatio-temporal search, not an exhaustive broad phase.
     Edge IDs follow first occurrence in the face array. Incident pairs are always
     excluded; the first eight neighbors define the one-ring crease filter.
+    The edge-neighbor and reverse-hint tables are ordered by rest geometry, so
+    renumbering vertices or reordering faces does not change which neighbors are searched.
     Use one detector per trajectory and stream. Call reset() before an independent
     run. Discrete contact selection does not support autodiff.
     """
     def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda"):
         super().__init__(rest_positions, faces, query_radius, device)
-        face_edges, face_neighbors, edge_neighbors = propagation_topology(np.asarray(faces), self.edges, self.vertex_count)
-        vertex_faces = np.full((self.vertex_count, 2), -1, np.int32)
-        for face, vertices in enumerate(faces):
-            for vertex in vertices:
-                if vertex_faces[vertex, 0] < 0:
-                    vertex_faces[vertex, 0] = face
-                elif vertex_faces[vertex, 0] != face:
-                    vertex_faces[vertex, 1] = face
+        face_edges, face_neighbors = propagation_topology(np.asarray(faces), self.edges)
+        # Same rules and float32 rest positions as the shared C++ core, so the tables match it.
+        rest = np.asarray(rest_positions, np.float32)
+        vertex_faces = vertex_faces_by_rest_geometry(rest, faces)
+        edge_neighbors = edge_neighbors_by_rest_geometry(rest, faces, self.edges, face_edges)
         self.vertex_faces = wp.array(vertex_faces, dtype=wp.vec2i, device=self.device)
         self.vertex_reverse = wp.full((self.vertex_count, 8), -1, dtype=int, device=self.device)
         self.face_edges = wp.array(face_edges, dtype=wp.vec3i, device=self.device)
