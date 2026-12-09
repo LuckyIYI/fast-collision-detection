@@ -1,0 +1,72 @@
+import Foundation
+import Metal
+import FastCollisionCore
+
+/// The mesh owns the most recently used device's immutable BVH ordering. Mutable
+/// bounds, poses and candidate lists stay with each detector.
+final class Bvh8TopologyCache {
+    private let lock = NSLock()
+    private var topology: Bvh8Topology?
+
+    func load(device: MTLDevice, mesh: CollisionMesh,
+              faceU: FcdBvh8Params, edgeU: FcdBvh8Params) -> Bvh8Topology {
+        lock.lock()
+        defer { lock.unlock() }
+        if let topology, topology.faceVerts.device === device { return topology }
+        let result = Bvh8Topology(device: device, mesh: mesh, faceU: faceU, edgeU: edgeU)
+        topology = result
+        return result
+    }
+}
+
+struct Bvh8Topology {
+    let faceVerts, edgeVerts, edgeChildMaxIDs, vertOrder: MTLBuffer
+
+    fileprivate init(device: MTLDevice, mesh: CollisionMesh,
+                     faceU: FcdBvh8Params, edgeU: FcdBvh8Params) {
+        let v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount
+        // The edge records are followed by two uint4s per leaf, containing its
+        // eight original IDs. Zero padding can never own a pair.
+        let idVectors = 2 * Int(edgeU.levelCount.0)
+        var edgeUCopy = edgeU
+        let childMaxCount = Int(fcd_core_bvh8_edge_child_max_count(&edgeUCopy))
+        var faceVerts = [UInt32](repeating: 0, count: f * 4)
+        var edgeVerts = [UInt32](repeating: 0, count: (e + idVectors) * 4)
+        var vertOrder = [UInt32](repeating: 0, count: v)
+        var childMaxIDs = [UInt32](repeating: 0, count: childMaxCount)
+
+        mesh.restPositions.withUnsafeBufferPointer { posBuf in
+            mesh.faces.withUnsafeBufferPointer { faceBuf in
+                mesh.edges.withUnsafeBufferPointer { edgeBuf in
+                    mesh.compIds.withUnsafeBufferPointer { compBuf in
+                        faceVerts.withUnsafeMutableBufferPointer { fvBuf in
+                            edgeVerts.withUnsafeMutableBufferPointer { evBuf in
+                                vertOrder.withUnsafeMutableBufferPointer { voBuf in
+                                    childMaxIDs.withUnsafeMutableBufferPointer { cmBuf in
+                                        fcd_core_build_bvh8_geometry_raw(
+                                            posBuf.baseAddress, UInt32(v),
+                                            faceBuf.baseAddress, UInt32(f),
+                                            edgeBuf.baseAddress, UInt32(e),
+                                            compBuf.baseAddress,
+                                            faceU.numLevels, edgeU.numLevels,
+                                            fvBuf.baseAddress,
+                                            evBuf.baseAddress,
+                                            voBuf.baseAddress,
+                                            evBuf.baseAddress?.advanced(by: e * 4),
+                                            cmBuf.baseAddress
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        self.faceVerts    = FastCollisionEngine.makeBuf(device, faceVerts)
+        self.edgeVerts    = FastCollisionEngine.makeBuf(device, edgeVerts)
+        edgeChildMaxIDs   = FastCollisionEngine.makeBuf(device, childMaxIDs)
+        self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
+    }
+}

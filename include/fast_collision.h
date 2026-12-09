@@ -56,6 +56,10 @@ void fcd_destroy(FcdDetector* det);
 
 // Switch backend at runtime without rebuilding mesh topology.
 void fcd_set_backend(FcdDetector* det, FcdBackend backend);
+#if defined(__APPLE__)
+// BVH-seeded kNN refresh interval in detections. The default is 12; zero selects 1.
+void fcd_set_seed_refresh_interval(FcdDetector* det, uint32_t steps);
+#endif
 
 // Toggle ST-kNN Tier-3 fast propagation budget (0 = standard Tier-2 budget, non-zero = fast Tier-3 budget).
 void fcd_set_fast_budget(FcdDetector* det, int enabled);

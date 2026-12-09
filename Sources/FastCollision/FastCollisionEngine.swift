@@ -26,6 +26,8 @@ public struct CollisionConfig {
     public var hashStride: Int
     /// BVH8: refit + query every N steps (1 = exact every step, 2 = 2-step amortized).
     public var bvhStride: Int
+    /// BVH-seeded kNN: rebuild the shortlist after this many detections (default 12).
+    public var seedRefreshInterval: Int
     /// BVH8: nearest candidates kept per query (0 = auto: 4 * bvhStride, capped at 16).
     /// Amortized steps reuse the last pair list, so it has to hold the contacts that
     /// become nearest before the next detection, not just the current nearest 4.
@@ -50,7 +52,8 @@ public struct CollisionConfig {
         bvhStride: Int = 1,
         bvhTopK: Int = 0,
         meshletHighRecall: Bool = false,
-        fastBudget: Bool = false
+        fastBudget: Bool = false,
+        seedRefreshInterval: Int = 12
     ) {
         self.backend = backend
         self.queryRadius = queryRadius
@@ -61,6 +64,7 @@ public struct CollisionConfig {
         self.bvhTopK = bvhTopK
         self.meshletHighRecall = meshletHighRecall
         self.fastBudget = fastBudget
+        self.seedRefreshInterval = seedRefreshInterval
     }
 }
 
@@ -328,12 +332,12 @@ public final class FastCollisionEngine {
     private var meshletKnn: MeshletKnn?
 
     // Standalone (CPU/Python/C) scratch buffers
-    private let bufStandalonePos: MTLBuffer
-    private let bufStandaloneVtV: MTLBuffer
-    private let bufStandaloneVtF: MTLBuffer
-    private let bufStandaloneEe0: MTLBuffer
-    private let bufStandaloneEe1: MTLBuffer
-    private let bufStandaloneCounters: MTLBuffer
+    private lazy var bufStandalonePos = Self.makeBuf(device, mesh.restPositions)
+    private lazy var bufStandaloneVtV = Self.makeZeroBuf(device, resultVtCapacity * 4)
+    private lazy var bufStandaloneVtF = Self.makeZeroBuf(device, resultVtCapacity * 4)
+    private lazy var bufStandaloneEe0 = Self.makeZeroBuf(device, resultEeCapacity * 4)
+    private lazy var bufStandaloneEe1 = Self.makeZeroBuf(device, resultEeCapacity * 4)
+    private lazy var bufStandaloneCounters = Self.makeZeroBuf(device, 64)
 
     public private(set) var stepCounter: UInt32 = 0
     private var stDetectCount: UInt32 = 0
@@ -342,7 +346,7 @@ public final class FastCollisionEngine {
     private var meshletDetectCount: UInt32 = 0
     private var lastMeshletDetectStep: UInt32 = 0
 
-    private struct Bvh8Buffers {
+    private final class Bvh8Buffers {
         let faceVerts: MTLBuffer
         let edgeVerts: MTLBuffer
         let edgeChildMaxIDs: MTLBuffer
@@ -358,8 +362,16 @@ public final class FastCollisionEngine {
         let edgeScratchA: MTLBuffer
         let edgeScratchB: MTLBuffer
         // Previous detection's Top-K ordered slots per VT / EE query (warm start), 0xFFFFFFFF = none.
-        let prevVt: MTLBuffer
-        let prevEe: MTLBuffer
+        private let device: MTLDevice
+        private let vertexSlots, edgeSlots: Int
+        private(set) lazy var prevVt = Self.emptySlots(device, vertexSlots)
+        private(set) lazy var prevEe = Self.emptySlots(device, edgeSlots)
+
+        private static func emptySlots(_ device: MTLDevice, _ slots: Int) -> MTLBuffer {
+            let result = device.makeBuffer(length: max(1, slots) * 4, options: .storageModeShared)!
+            memset(result.contents(), 0xff, result.length)
+            return result
+        }
 
         func resetWarmStart() {
             memset(prevVt.contents(), 0xFF, prevVt.length)
@@ -370,54 +382,16 @@ public final class FastCollisionEngine {
              faceU: FcdBvh8Params, edgeU: FcdBvh8Params,
              faceTotalNodes: Int, edgeTotalNodes: Int, topK: Int) {
             let v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount
-            prevVt = FastCollisionEngine.makeZeroBuf(device, max(1, v * topK) * 4)
-            prevEe = FastCollisionEngine.makeZeroBuf(device, max(1, e * topK) * 4)
-            memset(prevVt.contents(), 0xFF, prevVt.length)
-            memset(prevEe.contents(), 0xFF, prevEe.length)
+            self.device = device
+            vertexSlots = v * topK
+            edgeSlots = e * topK
 
-            // The edge records are followed by two uint4s per leaf, containing its
-            // eight original IDs. Zero padding can never own a pair.
-            let idVectors = 2 * Int(edgeU.levelCount.0)
-            var edgeUCopy = edgeU
-            let childMaxCount = Int(fcd_core_bvh8_edge_child_max_count(&edgeUCopy))
-            var faceVerts = [UInt32](repeating: 0, count: f * 4)
-            var edgeVerts = [UInt32](repeating: 0, count: (e + idVectors) * 4)
-            var vertOrder = [UInt32](repeating: 0, count: v)
-            var childMaxIDs = [UInt32](repeating: 0, count: childMaxCount)
+            let topology = mesh.bvhTopology.load(device: device, mesh: mesh, faceU: faceU, edgeU: edgeU)
+            faceVerts = topology.faceVerts
+            edgeVerts = topology.edgeVerts
+            edgeChildMaxIDs = topology.edgeChildMaxIDs
+            vertOrder = topology.vertOrder
 
-            mesh.restPositions.withUnsafeBufferPointer { posBuf in
-                mesh.faces.withUnsafeBufferPointer { faceBuf in
-                    mesh.edges.withUnsafeBufferPointer { edgeBuf in
-                        mesh.compIds.withUnsafeBufferPointer { compBuf in
-                            faceVerts.withUnsafeMutableBufferPointer { fvBuf in
-                                edgeVerts.withUnsafeMutableBufferPointer { evBuf in
-                                    vertOrder.withUnsafeMutableBufferPointer { voBuf in
-                                        childMaxIDs.withUnsafeMutableBufferPointer { cmBuf in
-                                            fcd_core_build_bvh8_geometry_raw(
-                                                posBuf.baseAddress, UInt32(v),
-                                                faceBuf.baseAddress, UInt32(f),
-                                                edgeBuf.baseAddress, UInt32(e),
-                                                compBuf.baseAddress,
-                                                faceU.numLevels, edgeU.numLevels,
-                                                fvBuf.baseAddress,
-                                                evBuf.baseAddress,
-                                                voBuf.baseAddress,
-                                                evBuf.baseAddress?.advanced(by: e * 4),
-                                                cmBuf.baseAddress
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            self.faceVerts    = FastCollisionEngine.makeBuf(device, faceVerts)
-            self.edgeVerts    = FastCollisionEngine.makeBuf(device, edgeVerts)
-            edgeChildMaxIDs   = FastCollisionEngine.makeBuf(device, childMaxIDs)
-            self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
             // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
             // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
             func nodeBuffer(_ total: Int, leafCount: UInt32, storeRelativeBounds: Bool = false) -> MTLBuffer {
@@ -444,7 +418,7 @@ public final class FastCollisionEngine {
         }
     }
 
-    private static func makeBuf<T>(_ device: MTLDevice, _ arr: [T]) -> MTLBuffer {
+    static func makeBuf<T>(_ device: MTLDevice, _ arr: [T]) -> MTLBuffer {
         let len = max(16, arr.count * MemoryLayout<T>.stride)
         let buf = device.makeBuffer(length: len, options: .storageModeShared)!
         if !arr.isEmpty {
@@ -757,13 +731,6 @@ public final class FastCollisionEngine {
         gridU.cellSizeF = cF
         gridU.cellSizeE = cE
 
-        // Standalone buffers
-        bufStandalonePos      = Self.makeBuf(device, mesh.restPositions)
-        bufStandaloneVtV      = Self.makeZeroBuf(device, resultVtCapacity * 4)
-        bufStandaloneVtF      = Self.makeZeroBuf(device, resultVtCapacity * 4)
-        bufStandaloneEe0      = Self.makeZeroBuf(device, resultEeCapacity * 4)
-        bufStandaloneEe1      = Self.makeZeroBuf(device, resultEeCapacity * 4)
-        bufStandaloneCounters = Self.makeZeroBuf(device, 64)
         let seeded = normalizedConfig.backend == .bvhSeededKnn
         let topology = (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0)
         initialPipelines = try CollisionPipelines.load(device: device, topK: seeded ? 8 : initialTopK,
@@ -859,10 +826,10 @@ public final class FastCollisionEngine {
         let maxVt = UInt32(seeded ? max(0, min(requestedVt, vtCapacity, min(vtPairV.length, vtPairF.length) / 4)) : requestedVt)
         let maxEe = UInt32(seeded ? max(0, min(requestedEe, eeCapacity, min(eePair0.length, eePair1.length) / 4)) : requestedEe)
 
-        let refreshSeeds = seeded && (lastSeedRadius != qR || seedAge == 0)
+        let refreshSeeds = seeded && (lastSeedRadius != qR || seedAge >= max(1, config.seedRefreshInterval))
         if seeded {
             lastSeedRadius = qR
-            seedAge = ((refreshSeeds ? 0 : seedAge) + 1) % BvhSeedBank.period
+            seedAge = refreshSeeds ? 1 : seedAge + 1
         } else {
             lastSeedRadius = nil
         }
@@ -1081,6 +1048,8 @@ public final class FastCollisionEngine {
         }
 
         if config.backend == .gridHash {
+            // The general pipeline group always includes the grid kernels.
+            let grid = pipelines.grid!
             stepCounter &+= 1
             let gh = gridHashBuffers
             let gridHB = Int(gridBuckets)
@@ -1103,7 +1072,7 @@ public final class FastCollisionEngine {
             gridU.cellSizeE = cE
 
             // 1. Clear counts, output counters & overflow counters
-            enc.setComputePipelineState(pipelines.psoGridClear)
+            enc.setComputePipelineState(grid.clear)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(gh.faceCount, offset: 0, index: 1)
             enc.setBuffer(gh.edgeCount, offset: 0, index: 2)
@@ -1114,7 +1083,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 2. Compute AABBs & multi-cell hash counts (giant primitives routed to overflow list)
-            enc.setComputePipelineState(pipelines.psoGridCountPrims)
+            enc.setComputePipelineState(grid.countPrims)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
             enc.setBuffer(bufFaces, offset: 0, index: 2)
@@ -1131,7 +1100,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 3. Per-block 256-wide SIMD prefix scan (faces + edges)
-            enc.setComputePipelineState(pipelines.psoGridScanBlocks)
+            enc.setComputePipelineState(grid.scanBlocks)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(gh.faceCount, offset: 0, index: 1)
             enc.setBuffer(gh.edgeCount, offset: 0, index: 2)
@@ -1144,7 +1113,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 4. Scan block sums (1 TG per array)
-            enc.setComputePipelineState(pipelines.psoGridScanBlockSums)
+            enc.setComputePipelineState(grid.scanBlockSums)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(gh.faceBlockSums, offset: 0, index: 1)
             enc.setBuffer(gh.edgeBlockSums, offset: 0, index: 2)
@@ -1153,7 +1122,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 5. Add block sums to offsets & initialize cursors
-            enc.setComputePipelineState(pipelines.psoGridAddInitCursor)
+            enc.setComputePipelineState(grid.addInitCursor)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(gh.faceOffset, offset: 0, index: 1)
             enc.setBuffer(gh.edgeOffset, offset: 0, index: 2)
@@ -1166,7 +1135,7 @@ public final class FastCollisionEngine {
             enc.memoryBarrier(scope: .buffers)
 
             // 6. Scatter packed FP32 AABB + cellTag records into sorted bucket arrays
-            enc.setComputePipelineState(pipelines.psoGridScatterPrims)
+            enc.setComputePipelineState(grid.scatterPrims)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(gh.faceBoxes, offset: 0, index: 1)
             enc.setBuffer(gh.edgeBoxes, offset: 0, index: 2)
@@ -1182,7 +1151,7 @@ public final class FastCollisionEngine {
             let qTgSize = 128
             let vtTgCount = (v + qTgSize - 1) / qTgSize
             let eeTgCount = (e + qTgSize - 1) / qTgSize
-            enc.setComputePipelineState(pipelines.psoGridQueryBoth)
+            enc.setComputePipelineState(grid.queryBoth)
             enc.setBytes(&gridU, length: MemoryLayout<GridHashParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
             enc.setBuffer(bufFaces, offset: 0, index: 2)
@@ -1223,6 +1192,11 @@ public final class FastCollisionEngine {
             &stU, &pingIdx, &cflCheckInt
         )
         fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt)
+        // Separate pieces can sweep into contact between BVH refreshes. With periodic
+        // hashing disabled, let their displacement trigger the existing GPU hash path.
+        if seeded && !refreshSeeds && config.hashStride == 0 && seedBank.hasMultipleComponents {
+            cflCheckInt = 1
+        }
         let doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
         if seeded && seedBank.hasMultipleComponents { stU.doHash |= FCD_ST_FLAG_COMPONENTS }
         if refreshSeeds { stU.doHash |= FCD_ST_FLAG_SEED_REFRESH }

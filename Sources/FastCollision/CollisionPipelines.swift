@@ -64,7 +64,7 @@ final class CollisionPipelines {
     private let psoStEeLongTable: [MTLComputePipelineState]
 
     private func queryVariant(doHash: Bool, remap: Bool, compact: Bool) -> Int {
-        if seedTopology != nil { return doHash ? 1 : 0 }
+        if seedTopology != nil { return 0 }
         return (doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)
     }
 
@@ -85,13 +85,30 @@ final class CollisionPipelines {
     let psoBvh8QueryBoth: MTLComputePipelineState
     let psoBvh8QueryBothBox: MTLComputePipelineState
     let psoBvh8PrepareCflIndirect: MTLComputePipelineState
-    let psoGridClear: MTLComputePipelineState
-    let psoGridCountPrims: MTLComputePipelineState
-    let psoGridScanBlocks: MTLComputePipelineState
-    let psoGridScanBlockSums: MTLComputePipelineState
-    let psoGridAddInitCursor: MTLComputePipelineState
-    let psoGridScatterPrims: MTLComputePipelineState
-    let psoGridQueryBoth: MTLComputePipelineState
+    let grid: GridPipelines?
+
+    struct GridPipelines {
+        let clear: MTLComputePipelineState
+        let countPrims: MTLComputePipelineState
+        let scanBlocks: MTLComputePipelineState
+        let scanBlockSums: MTLComputePipelineState
+        let addInitCursor: MTLComputePipelineState
+        let scatterPrims: MTLComputePipelineState
+        let queryBoth: MTLComputePipelineState
+
+        fileprivate init(device: MTLDevice, library: MTLLibrary) throws {
+            func pipeline(_ name: String) throws -> MTLComputePipelineState {
+                try device.makeComputePipelineState(function: library.makeFunction(name: name)!)
+            }
+            clear = try pipeline("grid_clear")
+            countPrims = try pipeline("grid_count_prims")
+            scanBlocks = try pipeline("grid_scan_blocks")
+            scanBlockSums = try pipeline("grid_scan_block_sums")
+            addInitCursor = try pipeline("grid_add_and_init_cursor")
+            scatterPrims = try pipeline("grid_scatter_prims")
+            queryBoth = try pipeline("grid_query_both")
+        }
+    }
 
     private init(device: MTLDevice, topK: Int, swept: Bool, seedTopology: Int? = nil) throws {
         self.seedTopology = seedTopology
@@ -112,9 +129,6 @@ final class CollisionPipelines {
         let bvhSrc = try Self.inlineCommonHeader(
             try String(contentsOf: bvhUrl, encoding: .utf8), shaderName: "Bvh8.metal", commonSrc: commonSrc
         )
-        let gridSrc = try Self.inlineCommonHeader(
-            try String(contentsOf: gridUrl, encoding: .utf8), shaderName: "GridHash.metal", commonSrc: commonSrc
-        )
 
         let opts = MTLCompileOptions()
         opts.languageVersion = .version3_0
@@ -127,7 +141,6 @@ final class CollisionPipelines {
             "BVH8_SWEPT": NSNumber(value: swept ? 1 : 0)
         ]
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
-        let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
 
         func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool) throws -> MTLComputePipelineState {
             let fcv = MTLFunctionConstantValues()
@@ -155,8 +168,8 @@ final class CollisionPipelines {
         vtPsos.reserveCapacity(8)
         eePsos.reserveCapacity(8)
         eeLongPsos.reserveCapacity(8)
-        // The bank's indices belong to one immutable mesh layout. Only hash on/off can vary.
-        let variants = seedTopology.map { [$0, $0 | 4] } ?? Array(0..<8)
+        // The seeded kernel reads the dispatch-uniform hash bit, so one mesh layout needs one variant.
+        let variants = seedTopology.map { [$0] } ?? Array(0..<8)
         for idx in variants {
             let alwaysHash  = (idx & 4) != 0
             let remap       = (idx & 2) != 0
@@ -184,12 +197,14 @@ final class CollisionPipelines {
         psoBvh8QueryBothBox      = try makeBvh8QueryPso(boxTest: true)
         psoBvh8PrepareCflIndirect = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_prepare_cfl_indirect")!)
 
-        psoGridClear         = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_clear")!)
-        psoGridCountPrims    = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_count_prims")!)
-        psoGridScanBlocks    = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_scan_blocks")!)
-        psoGridScanBlockSums = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_scan_block_sums")!)
-        psoGridAddInitCursor = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_add_and_init_cursor")!)
-        psoGridScatterPrims  = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_scatter_prims")!)
-        psoGridQueryBoth     = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_query_both")!)
+        if seeded {
+            grid = nil
+        } else {
+            let gridSrc = try Self.inlineCommonHeader(
+                try String(contentsOf: gridUrl, encoding: .utf8), shaderName: "GridHash.metal", commonSrc: commonSrc
+            )
+            let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
+            grid = try GridPipelines(device: device, library: gridLib)
+        }
     }
 }

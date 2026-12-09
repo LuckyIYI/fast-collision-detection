@@ -42,6 +42,42 @@ final class BvhSeededKnnTests: XCTestCase {
         XCTAssertEqual(engine.stepCounter, 1)
     }
 
+    func testDetectorsSharingOneMeshKeepIndependentPoses() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let near = triangles(0.003), far = triangles(0.2)
+        let mesh = CollisionMesh(restPositions: far, faces: [0, 1, 2, 3, 4, 5])
+        let exact = try FastCollisionEngine(device: device, mesh: mesh,
+            config: CollisionConfig(backend: .bvh8, queryRadius: 0.015, bvhTopK: 8))
+        let seeded = try FastCollisionEngine(device: device, mesh: mesh,
+            config: CollisionConfig(backend: .bvhSeededKnn, queryRadius: 0.01))
+        for i in 0..<15 {
+            if i == 4 { exact.reset() }
+            let exactResult = exact.detect(positions: far)
+            XCTAssertTrue(exactResult.ee0.isEmpty)
+            XCTAssertTrue(exactResult.vtV.isEmpty)
+            let seededResult = seeded.detect(positions: near)
+            XCTAssertFalse(seededResult.ee0.isEmpty)
+            XCTAssertFalse(seededResult.vtV.isEmpty)
+        }
+        XCTAssertFalse(exact.detect(positions: near).ee0.isEmpty)
+        XCTAssertTrue(seeded.detect(positions: far).ee0.isEmpty)
+    }
+
+    func testSeparatedPiecesDiscoverTheirFirstContactBetweenRefreshes() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        let mesh = CollisionMesh(restPositions: triangles(0.2), faces: [0, 1, 2, 3, 4, 5])
+        let config = CollisionConfig(backend: .bvhSeededKnn, queryRadius: 0.01, hashStride: 0)
+        let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+        for _ in 0..<3 {
+            let distant = engine.detect(positions: triangles(0.2))
+            XCTAssertTrue(distant.vtV.isEmpty)
+            XCTAssertTrue(distant.ee0.isEmpty)
+        }
+        let close = engine.detect(positions: triangles(0.003))
+        XCTAssertFalse(close.vtV.isEmpty)
+        XCTAssertFalse(close.ee0.isEmpty)
+    }
+
     func testGPUOutputLimitsOnRefreshAndPropagation() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let p = triangles(0.001)

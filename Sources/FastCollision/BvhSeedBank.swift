@@ -3,7 +3,6 @@ import simd
 
 /// Maps a BVH-ordered shortlist to ST's internal IDs. Only the shortlist changes per refresh.
 final class BvhSeedBank {
-    static let period = 12
     private static let width = 8
     private let vertices, faces, edges: MTLBuffer
     let vtSlots, eeSlots, vtBank, eeBank, eeRemote, components: MTLBuffer
@@ -57,29 +56,15 @@ final class BvhSeedBank {
         eeSlots = buffer(edgeCount * Self.width * 4)
         vtBank = buffer(vertexCount * Self.width * 4)
         eeBank = buffer(edgeCount * Self.width * 4)
-        // Different pieces can begin sliding against each other near their rest positions.
-        // Use the full edge mesh here; the GPU's fixed-size adjacency truncates high valence.
-        var parent = Array(0..<vertexCount)
-        func root(_ vertex: Int) -> Int {
-            var i = vertex
-            while parent[i] != i {
-                parent[i] = parent[parent[i]]
-                i = parent[i]
-            }
-            return i
-        }
-        for i in 0..<edgeCount {
-            let a = root(Int(mesh.edges[2 * i])), b = root(Int(mesh.edges[2 * i + 1]))
-            if a != b { parent[b] = a }
-        }
-        let firstRoot = mesh.faces.first.map { root(Int($0)) }
-        hasMultipleComponents = mesh.faces.contains { root(Int($0)) != firstRoot }
+        // The mesh labels every component using the complete edge adjacency.
+        let firstLabel = mesh.faces.first.map { mesh.compIds[Int($0)] }
+        hasMultipleComponents = mesh.faces.contains { mesh.compIds[Int($0)] != firstLabel }
         components = buffer(hasMultipleComponents ? (vertexCount + mesh.faceCount) * 4 : 4)
         if hasMultipleComponents {
             let labels = components.contents().assumingMemoryBound(to: UInt32.self)
-            for i in 0..<vertexCount { labels[Int(vi?[i] ?? UInt32(i))] = UInt32(root(i)) }
+            for i in 0..<vertexCount { labels[Int(vi?[i] ?? UInt32(i))] = mesh.compIds[i] }
             for i in 0..<mesh.faceCount {
-                labels[vertexCount + Int(fi?[i] ?? UInt32(i))] = UInt32(root(Int(mesh.faces[3 * i])))
+                labels[vertexCount + Int(fi?[i] ?? UInt32(i))] = mesh.compIds[Int(mesh.faces[3 * i])]
             }
         }
         eeRemote = buffer(edgeCount)

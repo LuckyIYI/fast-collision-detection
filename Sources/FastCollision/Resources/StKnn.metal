@@ -369,7 +369,11 @@ kernel void st_prop_vt(
     uint emitCnt = 0u;
 
     if (v < u.vertexCount) {
-        uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
+        const bool alwaysHash = kAlwaysHash || (kBvhSeeds && (u.doHash & FCD_ST_DO_HASH_MASK) != 0u);
+        uint effDoHash = alwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
+        if (kBvhSeeds && (u.doHash & FCD_ST_FLAG_SEED_REFRESH) != 0u) {
+            prevPos4[v] = float4(readV3(pos, v), 0.0f);
+        }
         uint4 own = ((device const uint4*)vtCandIn)[v];
         uint4 rev = ((device uint4*)vtRevIn)[v];
         bool hasRev = any(rev != uint4(INVALID_ID));
@@ -377,7 +381,7 @@ kernel void st_prop_vt(
             ((device uint4*)vtRevIn)[v] = uint4(INVALID_ID);
         }
         bool hasSeed = (own.x != INVALID_ID) || hasRev || (kBvhSeeds && seedBank[v] != INVALID_ID);
-        if (!kAlwaysHash && effDoHash == 0u && !hasSeed) {
+        if (!alwaysHash && effDoHash == 0u && !hasSeed) {
             for (uint k = 0u; k < 6u; k++) {
                 uint nv = loadAdj8Elem(vertGraph8, v, k);
                 if (nv != INVALID_ID && vtCandIn[nv * CAND_STRIDE] != INVALID_ID) {
@@ -386,13 +390,13 @@ kernel void st_prop_vt(
                 }
             }
         }
-        if (!kAlwaysHash && effDoHash == 0u && !hasSeed) {
+        if (!alwaysHash && effDoHash == 0u && !hasSeed) {
             ((device uint4*)vtCandOut)[v] = uint4(INVALID_ID);
         } else {
             const DirectNeighbors ring = loadVertAdj8(vertAdj8Raw, v);
             float3 p = readV3(pos, v);
             const bool fastBudget = (u.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u;
-            if ((u.doHash & FCD_ST_DO_HASH_MASK) == 2u || (!kAlwaysHash && effDoHash != 0u)) {
+            if ((u.doHash & FCD_ST_DO_HASH_MASK) == 2u || (!alwaysHash && effDoHash != 0u)) {
                 prevPos4[v] = float4(p, 0.0f);
             }
             float trackR2 = u.queryRadius * u.queryRadius;
@@ -427,13 +431,13 @@ kernel void st_prop_vt(
                 uint4 seeds = ((device const uint4*)vtCandIn)[nv];
                 if (seeds.x != INVALID_ID) {
                     evalFaceCand(v, p, ring, seeds.x, faceGeo, top);
-                    if (!fastBudget && !kAlwaysHash && effDoHash == 0u && seeds.y != INVALID_ID) {
+                    if (!fastBudget && !alwaysHash && effDoHash == 0u && seeds.y != INVALID_ID) {
                         evalFaceCand(v, p, ring, seeds.y, faceGeo, top);
                     }
                 }
             }
 
-            if (propagate && (kAlwaysHash || effDoHash != 0u) && top.d3 > 0.0f) {
+            if (propagate && (alwaysHash || effDoHash != 0u) && top.d3 > 0.0f) {
                 float invC = u.invHashCell;
                 int3 c0 = int3(floor(p * invC - 0.5f));
                 uint hx0 = uint(c0.x) * 73856093u;
@@ -625,7 +629,8 @@ kernel void st_prop_ee(
         float aLenSq = dot(d1, d1);
         float trackR2 = u.queryRadius * u.queryRadius;
         if (aLenSq <= 4.0f * trackR2) {
-            uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
+            const bool alwaysHash = kAlwaysHash || (kBvhSeeds && (u.doHash & FCD_ST_DO_HASH_MASK) != 0u);
+            uint effDoHash = alwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
             uint u0 = as_type<uint>(self.p0.w);
             uint u1 = as_type<uint>(self.p1.w);
             uint4 vt0 = ((device const uint4*)vtCandOut)[u0];
@@ -637,7 +642,7 @@ kernel void st_prop_ee(
                 ((device uint4*)eeRevIn)[e] = uint4(INVALID_ID);
             }
             bool hasSeed = own.x != INVALID_ID || vt0.x != INVALID_ID || vt1.x != INVALID_ID || hasRevE || (kBvhSeeds && seedBank[e] != INVALID_ID);
-            if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+            if (!alwaysHash && !hasSeed && effDoHash == 0u) {
                 for (uint k = 0u; k < 6u; k++) {
                     uint ne = loadAdj8Elem(edgeAdj8, e, k);
                     if (ne == INVALID_ID) break;
@@ -647,7 +652,7 @@ kernel void st_prop_ee(
                     }
                 }
             }
-            if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+            if (!alwaysHash && !hasSeed && effDoHash == 0u) {
                 ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
             } else {
                 extE = kRemap ? edgePerm[e] : e;
@@ -725,7 +730,7 @@ kernel void st_prop_ee(
                 }
 
                 bool openSlot = top.d3 == trackR2;
-                if (propagate && (kAlwaysHash || effDoHash != 0u) && (openSlot || sentReverse)) {
+                if (propagate && (alwaysHash || effDoHash != 0u) && (openSlot || sentReverse)) {
                     float3 cellPos = (p0 + p1) * (0.5f * u.invHashCell);
                     if (openSlot) {
                         uint rot = ((u.detectCount * 2654435761u) >> 29) ^ (extE & 7u);
@@ -855,7 +860,8 @@ kernel void st_prop_ee_long(
     if (tgId >= u.edgeCount) return;
     uint e = longEdgeQueue[tgId];
     uint extE = kRemap ? edgePerm[e] : e;
-    uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
+    const bool alwaysHash = kAlwaysHash || (kBvhSeeds && (u.doHash & FCD_ST_DO_HASH_MASK) != 0u);
+    uint effDoHash = alwaysHash ? 1u : doHashFlag[u.detectCount & 1u];
     const StEdgeGeo self = edgeGeo[e];
     uint u0 = as_type<uint>(self.p0.w);
     uint u1 = as_type<uint>(self.p1.w);
@@ -873,7 +879,7 @@ kernel void st_prop_ee_long(
     bool hasRevE = simd_any(myRev != INVALID_ID);
 
     bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID) || hasRevE || (kBvhSeeds && seedBank[e] != INVALID_ID);
-    if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+    if (!alwaysHash && !hasSeed && effDoHash == 0u) {
         bool nbSeed = false;
         if (lane < 6u) {
             uint ne = loadAdj8Elem(edgeAdj8, e, lane);
@@ -883,7 +889,7 @@ kernel void st_prop_ee_long(
         }
         hasSeed = simd_any(nbSeed);
     }
-    if (!kAlwaysHash && !hasSeed && effDoHash == 0u) {
+    if (!alwaysHash && !hasSeed && effDoHash == 0u) {
         if (lane < 4u) eeCandOut[e * 4u + lane] = INVALID_ID;
         return;
     }
@@ -954,8 +960,8 @@ kernel void st_prop_ee_long(
     mergeWarpTop4(top);
 
     bool openSlot = top.d3 == trackR2;
-    bool freshProbe = (kAlwaysHash || effDoHash != 0u);
-    bool reuseProbe = !kAlwaysHash && effDoHash == 0u &&
+    bool freshProbe = (alwaysHash || effDoHash != 0u);
+    bool reuseProbe = !alwaysHash && effDoHash == 0u &&
                       u.detectCount - doHashFlag[2] == 1u && doHashFlag[3] != 0u;
     if (freshProbe || reuseProbe) {
         float invC = reuseProbe ? as_type<float>(doHashFlag[3]) : u.invHashCell;
