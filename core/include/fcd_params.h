@@ -21,6 +21,8 @@ extern "C" {
 #define FCD_BVH8_BOX_TEST_RADIUS     0.004f
 #define FCD_ST_DO_HASH_MASK          3u
 #define FCD_ST_FLAG_FAST_BUDGET      4u
+#define FCD_ST_FLAG_SEED_REFRESH     8u
+#define FCD_ST_FLAG_COMPONENTS       16u
 
 /* GPU uniform buffer for ST-kNN kernels (48 bytes, 4-byte aligned). */
 typedef struct FcdStParams {

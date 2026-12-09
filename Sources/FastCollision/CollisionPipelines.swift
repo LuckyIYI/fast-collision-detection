@@ -11,14 +11,14 @@ final class CollisionPipelines {
 
     private static let creationLock = NSLock()
 
-    static func load(device: MTLDevice, topK: Int, swept: Bool) throws -> CollisionPipelines {
-        let key = "\(ObjectIdentifier(device))-\(topK)-\(swept)" as NSString
+    static func load(device: MTLDevice, topK: Int, swept: Bool, seedTopology: Int? = nil) throws -> CollisionPipelines {
+        let key = "\(ObjectIdentifier(device))-\(topK)-\(swept)-\(seedTopology ?? -1)" as NSString
         if let existing = cache.object(forKey: key) { return existing }
         // Several detectors can start together before the first compilation finishes.
         creationLock.lock()
         defer { creationLock.unlock() }
         if let existing = cache.object(forKey: key) { return existing }
-        let result = try CollisionPipelines(device: device, topK: topK, swept: swept)
+        let result = try CollisionPipelines(device: device, topK: topK, swept: swept, seedTopology: seedTopology)
         cache.setObject(result, forKey: key)
         return result
     }
@@ -26,6 +26,7 @@ final class CollisionPipelines {
     /// BVH8 specialisation: Top-K per query, and whether the refit writes extrapolated positions.
     let topK: Int
     let swept: Bool
+    private let seedTopology: Int?
 
     private static func inlineCommonHeader(_ source: String, shaderName: String, commonSrc: String) throws -> String {
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
@@ -62,19 +63,25 @@ final class CollisionPipelines {
     private let psoStEeTable: [MTLComputePipelineState]
     private let psoStEeLongTable: [MTLComputePipelineState]
 
+    private func queryVariant(doHash: Bool, remap: Bool, compact: Bool) -> Int {
+        if seedTopology != nil { return doHash ? 1 : 0 }
+        return (doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)
+    }
+
     func psoStVt(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
-        psoStVtTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+        psoStVtTable[queryVariant(doHash: doHash, remap: remap, compact: compact)]
     }
 
     func psoStEe(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
-        psoStEeTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+        psoStEeTable[queryVariant(doHash: doHash, remap: remap, compact: compact)]
     }
 
     func psoStEeLong(doHash: Bool, remap: Bool, compact: Bool) -> MTLComputePipelineState {
-        psoStEeLongTable[(doHash ? 4 : 0) | (remap ? 2 : 0) | (compact ? 1 : 0)]
+        psoStEeLongTable[queryVariant(doHash: doHash, remap: remap, compact: compact)]
     }
     let psoBvh8RefitBothBottom: MTLComputePipelineState
     let psoBvh8RefitBothUpper: MTLComputePipelineState
+    let seedCandidates: MTLComputePipelineState?
     let psoBvh8QueryBoth: MTLComputePipelineState
     let psoBvh8QueryBothBox: MTLComputePipelineState
     let psoBvh8PrepareCflIndirect: MTLComputePipelineState
@@ -86,7 +93,9 @@ final class CollisionPipelines {
     let psoGridScatterPrims: MTLComputePipelineState
     let psoGridQueryBoth: MTLComputePipelineState
 
-    private init(device: MTLDevice, topK: Int, swept: Bool) throws {
+    private init(device: MTLDevice, topK: Int, swept: Bool, seedTopology: Int? = nil) throws {
+        self.seedTopology = seedTopology
+        let seeded = seedTopology != nil
         self.topK = topK
         self.swept = swept
         // Load bundled Metal shaders + shared cross-backend GPU common header
@@ -128,6 +137,8 @@ final class CollisionPipelines {
             fcv.setConstantValue(&h, type: .bool, index: 0)
             fcv.setConstantValue(&r, type: .bool, index: 1)
             fcv.setConstantValue(&c, type: .bool, index: 2)
+            var useSeeds = seeded
+            fcv.setConstantValue(&useSeeds, type: .bool, index: 3)
             let fn = try stLib.makeFunction(name: name, constantValues: fcv)
             return try device.makeComputePipelineState(function: fn)
         }
@@ -144,7 +155,9 @@ final class CollisionPipelines {
         vtPsos.reserveCapacity(8)
         eePsos.reserveCapacity(8)
         eeLongPsos.reserveCapacity(8)
-        for idx in 0..<8 {
+        // The bank's indices belong to one immutable mesh layout. Only hash on/off can vary.
+        let variants = seedTopology.map { [$0, $0 | 4] } ?? Array(0..<8)
+        for idx in variants {
             let alwaysHash  = (idx & 4) != 0
             let remap       = (idx & 2) != 0
             let compactTopo = (idx & 1) != 0
@@ -166,6 +179,7 @@ final class CollisionPipelines {
 
         psoBvh8RefitBothBottom   = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_bottom")!)
         psoBvh8RefitBothUpper    = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_upper")!)
+        seedCandidates = seeded ? try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_seed_candidates")!) : nil
         psoBvh8QueryBoth         = try makeBvh8QueryPso(boxTest: false)
         psoBvh8QueryBothBox      = try makeBvh8QueryPso(boxTest: true)
         psoBvh8PrepareCflIndirect = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_prepare_cfl_indirect")!)

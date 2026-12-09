@@ -13,6 +13,8 @@ public enum CollisionBackend: Int32 {
     /// meshlet-knn: exact meshlet-coherent Top-K discovery every few steps (and on fast motion),
     /// cheap Top-K re-verification in between; EE derived from VT, with samples on long edges.
     case meshletKnn = 3
+    /// Metal hybrid: refresh eight nearby partners with BVH8, then track four on the current pose.
+    case bvhSeededKnn = 4
 }
 
 public struct CollisionConfig {
@@ -119,7 +121,11 @@ public final class FastCollisionEngine {
     public private(set) var lastFoundVtCount = 0
     public private(set) var lastFoundEeCount = 0
 
-    private let pipelines: CollisionPipelines
+    private let initialPipelines: CollisionPipelines
+    private let initialTopK: Int
+    private let initialSwept: Bool
+    private lazy var pipelines = initialPipelines.seedCandidates == nil ? initialPipelines :
+        try! CollisionPipelines.load(device: device, topK: initialTopK, swept: initialSwept)
     /// BVH8 kernels for a `bvhStride` moved across 1 after init: only the swept refit writes the
     /// extrapolated positions that amortized queries read. Top-K stays the one the buffers hold.
     private lazy var otherSweepPipelines = try! CollisionPipelines.load(
@@ -192,8 +198,23 @@ public final class FastCollisionEngine {
         device: device, mesh: mesh,
         faceU: bvh8FaceU, edgeU: bvh8EdgeU,
         faceTotalNodes: Int(bvh8FaceTotalNodes), edgeTotalNodes: Int(bvh8EdgeTotalNodes),
-        topK: pipelines.topK
+        topK: initialTopK
     )
+
+    private var seedTopology: Int { (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0) }
+    private lazy var seedPipelines = initialPipelines.seedCandidates != nil ? initialPipelines :
+        try! CollisionPipelines.load(device: device, topK: 8, swept: false, seedTopology: seedTopology)
+    private var allocatedSeedBank: BvhSeedBank?
+    private var seedBank: BvhSeedBank {
+        if let allocatedSeedBank { return allocatedSeedBank }
+        let bank = BvhSeedBank(device: device, mesh: mesh, vertices: bvh8Buffers.vertOrder,
+                               faces: bvh8Buffers.faceVerts, edges: bvh8Buffers.edgeVerts,
+                               vertPerm: bufStVertPerm, facePerm: bufStFacePerm, edgePerm: bufStEdgePerm)
+        allocatedSeedBank = bank
+        return bank
+    }
+    private var lastSeedRadius: Float?
+    private var seedAge = 0
 
     // GridHash state buffers (built lazily on first use)
     private let gridBuckets: UInt32
@@ -465,7 +486,8 @@ public final class FastCollisionEngine {
         resultVtCapacity = normalizedConfig.maxVtPairs > 0 ? maxVtPairs : max(maxVtPairs, v * sweptK)
         resultEeCapacity = normalizedConfig.maxEePairs > 0 ? maxEePairs : max(maxEePairs, e * sweptK)
 
-        pipelines = try CollisionPipelines.load(device: device, topK: normalizedConfig.resolvedBvhTopK, swept: normalizedConfig.bvhStride > 1)
+        initialTopK = normalizedConfig.resolvedBvhTopK
+        initialSwept = normalizedConfig.bvhStride > 1
 
         // Static mesh buffers
         bufFaces      = Self.makeBuf(device, mesh.faces)
@@ -742,6 +764,11 @@ public final class FastCollisionEngine {
         bufStandaloneEe0      = Self.makeZeroBuf(device, resultEeCapacity * 4)
         bufStandaloneEe1      = Self.makeZeroBuf(device, resultEeCapacity * 4)
         bufStandaloneCounters = Self.makeZeroBuf(device, 64)
+        let seeded = normalizedConfig.backend == .bvhSeededKnn
+        let topology = (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0)
+        initialPipelines = try CollisionPipelines.load(device: device, topK: seeded ? 8 : initialTopK,
+                                                      swept: !seeded && initialSwept,
+                                                      seedTopology: seeded ? topology : nil)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
         if config.backend == .bvh8 { _ = bvh8Buffers }
         if config.backend == .stKnn { _ = stGeoBuffers }
@@ -790,6 +817,8 @@ public final class FastCollisionEngine {
         stHashStateMayBeSet = false
         lastStRadius = 0
         meshletKnn?.reset()
+        allocatedSeedBank?.reset()
+        lastSeedRadius = nil
         stepCounter = 0
         stDetectCount = 0
         bvhDetectCount = 0
@@ -824,8 +853,19 @@ public final class FastCollisionEngine {
         // pose without increasing writes into a caller's original allocation.
         let vtCapacity = swept ? min(resultVtCapacity, min(vtPairV.length, vtPairF.length) / 4) : maxVtPairs
         let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
-        let maxVt = UInt32(overrideMaxVt ?? vtCapacity)
-        let maxEe = UInt32(overrideMaxEe ?? eeCapacity)
+        let seeded = config.backend == .bvhSeededKnn
+        let requestedVt = overrideMaxVt ?? vtCapacity
+        let requestedEe = overrideMaxEe ?? eeCapacity
+        let maxVt = UInt32(seeded ? max(0, min(requestedVt, vtCapacity, min(vtPairV.length, vtPairF.length) / 4)) : requestedVt)
+        let maxEe = UInt32(seeded ? max(0, min(requestedEe, eeCapacity, min(eePair0.length, eePair1.length) / 4)) : requestedEe)
+
+        let refreshSeeds = seeded && (lastSeedRadius != qR || seedAge == 0)
+        if seeded {
+            lastSeedRadius = qR
+            seedAge = ((refreshSeeds ? 0 : seedAge) + 1) % BvhSeedBank.period
+        } else {
+            lastSeedRadius = nil
+        }
 
         if config.backend == .meshletKnn {
             let step = stepCounter
@@ -844,8 +884,8 @@ public final class FastCollisionEngine {
             return true
         }
 
-        if config.backend == .bvh8 {
-            let stride = max(1, config.bvhStride)
+        if config.backend == .bvh8 || refreshSeeds {
+            let stride = refreshSeeds ? 1 : max(1, config.bvhStride)
             let step = stepCounter
             // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
             // After a detour through another backend its saved positions are many steps old,
@@ -856,7 +896,8 @@ public final class FastCollisionEngine {
             var bvhPingIdx: UInt32 = 0
             var runCflPass: Int32 = 0
             guard fcd_core_prepare_bvh8_step(
-                &stepCounter, &bvhDetectCount, UInt32(stride), qR, maxVt, maxEe,
+                &stepCounter, &bvhDetectCount, UInt32(stride), refreshSeeds ? 1.25 * qR : qR,
+                refreshSeeds ? 0 : maxVt, refreshSeeds ? 0 : maxEe,
                 &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass
             ) != 0 else {
                 return false
@@ -868,7 +909,7 @@ public final class FastCollisionEngine {
             let curPos4 = ping ? bvh.pos4A : bvh.pos4B
             let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
             // The live stride picks the refit variant; it may have changed since init.
-            let pipelines = (stride > 1) == self.pipelines.swept ? self.pipelines : otherSweepPipelines
+            let pipelines = refreshSeeds ? seedPipelines : ((stride > 1) == self.pipelines.swept ? self.pipelines : otherSweepPipelines)
 
             let fTg = (f + 511) / 512
             let eTg = (e + 511) / 512
@@ -938,8 +979,8 @@ public final class FastCollisionEngine {
             enc.setBuffer(eePair1, offset: 0, index: 13)
             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
             enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
-            enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
-            enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+            enc.setBuffer(refreshSeeds ? seedBank.vtSlots : bvh.prevVt, offset: 0, index: 16)
+            enc.setBuffer(refreshSeeds ? seedBank.eeSlots : bvh.prevEe, offset: 0, index: 17)
             var warmStart: UInt32 = 1
             enc.setBytes(&warmStart, length: 4, index: 18)
             enc.setBuffer(sweptRanges, offset: 0, index: 19)
@@ -1030,7 +1071,13 @@ public final class FastCollisionEngine {
                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
             }
-            return true
+            if !refreshSeeds { return true }
+            enc.memoryBarrier(scope: .buffers)
+            seedBank.encode(encoder: enc, pipeline: pipelines.seedCandidates!, radius: qR)
+            enc.memoryBarrier(scope: .buffers)
+            // The following ST pass owns this frame's counters, parity and outputs.
+            stepCounter = step
+            bvhDetectCount = 0
         }
 
         if config.backend == .gridHash {
@@ -1165,17 +1212,20 @@ public final class FastCollisionEngine {
         }
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
+        let stPipelines = seeded ? seedPipelines : self.pipelines
         stepCounter &+= 1
         var pingIdx: UInt32 = 0
         var cflCheckInt: Int32 = 0
         fcd_core_prepare_st_step(
-            &stDetectCount, UInt32(max(0, config.hashStride)),
+            &stDetectCount, refreshSeeds ? 0 : UInt32(max(0, config.hashStride)),
             UInt32(v), UInt32(f), UInt32(e), hashBuckets,
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         )
         fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt)
         let doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
+        if seeded && seedBank.hasMultipleComponents { stU.doHash |= FCD_ST_FLAG_COMPONENTS }
+        if refreshSeeds { stU.doHash |= FCD_ST_FLAG_SEED_REFRESH }
         if config.fastBudget {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
         }
@@ -1194,8 +1244,8 @@ public final class FastCollisionEngine {
         let clearPosTg = (clearPosThreads + 255) / 256
         let cflSlot = Int(stU.detectCount & 1)
         let activePos = bufStPos ?? bufPos
-        let clearPso = stRemap ? pipelines.psoStClearRemap : pipelines.psoStClear
-        let cflPso = stRemap ? pipelines.psoStCflCheckRemap : pipelines.psoStCflCheck
+        let clearPso = stRemap ? stPipelines.psoStClearRemap : stPipelines.psoStClear
+        let cflPso = stRemap ? stPipelines.psoStCflCheckRemap : stPipelines.psoStCflCheck
 
         if doHashActive {
             var forgetBuild: UInt32 = 0
@@ -1233,7 +1283,7 @@ public final class FastCollisionEngine {
             stHashStateMayBeSet = true
 
             var forgetBuild: UInt32 = 0
-            enc.setComputePipelineState(pipelines.psoStClear)
+            enc.setComputePipelineState(stPipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
@@ -1268,7 +1318,7 @@ public final class FastCollisionEngine {
         // Rewrite the per-step geometry records on every step. The same pass files the faces in the
         // hash when this step refreshes it (doHash, or the CFL trigger in bufStDoHashFlag).
         let geo = stGeoBuffers
-        enc.setComputePipelineState(pipelines.psoStPackInsert)
+        enc.setComputePipelineState(stPipelines.psoStPackInsert)
         enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
         enc.setBuffer(activePos, offset: 0, index: 1)
         enc.setBuffer(bufStFaces, offset: 0, index: 2)
@@ -1286,7 +1336,10 @@ public final class FastCollisionEngine {
 
         let alwaysHash = doHashActive
         if v > 0 {
-            enc.setComputePipelineState(pipelines.psoStVt(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(stPipelines.psoStVt(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            if seeded {
+                enc.setBuffer(seedBank.vtBank, offset: 0, index: 20)
+            }
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(activePos, offset: 0, index: 1)
             enc.setBuffer(geo.face, offset: 0, index: 2)
@@ -1315,7 +1368,10 @@ public final class FastCollisionEngine {
         }
 
         if e > 0 {
-            enc.setComputePipelineState(pipelines.psoStEeLong(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(stPipelines.psoStEeLong(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            if seeded {
+                enc.setBuffer(seedBank.eeBank, offset: 0, index: 20)
+            }
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(geo.edge, offset: 0, index: 1)
             enc.setBuffer(bufStEdgeAdj8, offset: 0, index: 3)
@@ -1340,7 +1396,12 @@ public final class FastCollisionEngine {
                                      threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
 
-            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(stPipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            if seeded {
+                enc.setBuffer(seedBank.eeBank, offset: 0, index: 20)
+                enc.setBuffer(seedBank.eeRemote, offset: 0, index: 21)
+                enc.setBuffer(seedBank.components, offset: 0, index: 22)
+            }
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(geo.edge, offset: 0, index: 1)
             enc.setBuffer(bufStEdgeAdj8, offset: 0, index: 3)

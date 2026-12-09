@@ -40,6 +40,8 @@ BACKEND_MAP = {
     "meshlet-knn": 3,
     "meshlet_knn": 3,
 }
+if sys.platform == "darwin":
+    BACKEND_MAP["bvh-seeded-knn"] = 4
 
 
 def _find_library() -> Path:
@@ -152,7 +154,7 @@ class CollisionDetector:
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "bvh-seeded-knn"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
@@ -211,7 +213,7 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"]) -> None:
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "bvh-seeded-knn"]) -> None:
         self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
 
     def reset(self) -> None:

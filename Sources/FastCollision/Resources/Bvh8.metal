@@ -1078,3 +1078,37 @@ kernel void bvh8_query_both(
         }
     }
 }
+
+// Convert the BVH's ordered slots into ST's working IDs once per refresh.
+kernel void bvh8_seed_candidates(
+    constant uint2& sizes [[buffer(0)]], constant float& farRadiusSq [[buffer(1)]],
+    device const uint* vertices [[buffer(2)]], device const uint* faces [[buffer(3)]],
+    device const float4* edges [[buffer(4)]], device const uint* vtSlots [[buffer(5)]],
+    device const uint* eeSlots [[buffer(6)]], device uint* vtBank [[buffer(7)]],
+    device uint* eeBank [[buffer(8)]], device uchar* eeRemote [[buffer(9)]],
+    uint tid [[thread_position_in_grid]]) {
+    bool vt = tid < sizes.x;
+    uint i = vt ? tid : tid - sizes.x;
+    uint count = vt ? sizes.x : sizes.y;
+    if (i >= count) return;
+    float4 query = vt ? float4(0) : edges[i];
+    uint owner = vt ? vertices[i] : as_type<uint>(query.w);
+    device uint* bank = vt ? vtBank : eeBank;
+    device const uint* slots = vt ? vtSlots : eeSlots;
+    bool remote = false, exhausted = false;
+    for (uint k = 0; k < BVH8_TOP_K; ++k) {
+        uint slot = exhausted ? 0xffffffffu : slots[k * count + i];
+        exhausted = slot == 0xffffffffu;
+        uint id = 0xffffffffu;
+        if (!exhausted) {
+            if (vt) id = faces[slot];
+            else {
+                float4 target = edges[slot];
+                id = as_type<uint>(target.w);
+                remote |= distance_squared(query.xyz, target.xyz) > farRadiusSq;
+            }
+        }
+        bank[k * count + owner] = id;
+    }
+    if (!vt) eeRemote[owner] = remote;
+}

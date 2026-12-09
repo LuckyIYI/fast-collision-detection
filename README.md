@@ -105,6 +105,12 @@ collision.encodeDetect(
 )
 ```
 
+### BVH-seeded Top-4 tracking on Metal
+
+Select `CollisionConfig(backend: .bvhSeededKnn)` in Swift or `backend="bvh-seeded-knn"` in Python. Every 12 steps the detector refits a BVH8 and saves up to eight partners per vertex and edge within 1.25 times the query radius. Each step evaluates candidates against the current pose and emits up to four partners at the requested radius. ST-kNN also follows nearby triangles and edges between refreshes. It uses its full edge search when a cached partner was distant in the rest pose or an endpoint now touches another connected piece.
+
+The default `hashStride: 2` searches for newly arriving contacts between refreshes. Setting it to zero reduces GPU time and can miss more contacts on sliding folds. The first step after a reset, a change of query radius or a return from another backend refreshes the candidate lists. This approximate backend targets repeated self-contact queries on deforming meshes.
+
 ## C99 Interface (`include/fast_collision.h`)
 
 Build `libFastCollisionC.dylib` via `bash scripts/build.sh`:
