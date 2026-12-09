@@ -58,6 +58,8 @@ Four threads cooperate on each query, with one thread in each of four warps. Eac
 
 Explicit register selection avoids dynamic vector indexing spills, and separate candidate loops avoid running hash loops on inactive steps. Device state is double-buffered. Reverse hints persist as candidates and are checked against current geometry; retaining them avoids clearing a large hint array each step. Closest nonlocal vertex hits are prioritized for propagation across creases, and rotating secondary edge probes improve coverage on irregular meshes.
 
+Two setup tables are ordered by rest geometry rather than by the caller's numbering, with the same rules as the shared C++ core (`buildVertFace2` and `buildEdgeAdj8`, PR #76). [`python/warp_rest_topology.py`](../python/warp_rest_topology.py) builds them in NumPy. Each edge's six direct neighbors alternate between its two endpoints (wing edges first, then the straightest), and its two jumps continue straight on; each vertex's two reverse-hint faces are its widest corner and the face most opposed to it. The tables equal the C++ ones entry for entry, and renumbering vertices or reordering faces does not change which neighbors are searched.
+
 The implementation uses the standard Warp wheel; it does not require the optional `intersection-next` branch or a native Warp rebuild.
 
 ## Reproduce the comparison
