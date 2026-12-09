@@ -800,7 +800,8 @@ public final class FastCollisionEngine {
             let qTgSize = 128
             var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
             let eeTgCount = (e + qTgSize - 1) / qTgSize
-            enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
+            let psoQuery = qR < FCD_BVH8_BOX_TEST_RADIUS ? pipelines.psoBvh8QueryBothBox : pipelines.psoBvh8QueryBoth
+            enc.setComputePipelineState(psoQuery)
             enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
             enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
             enc.setBytes(&vtTgCount, length: 4, index: 2)
@@ -882,7 +883,7 @@ public final class FastCollisionEngine {
                     enc.memoryBarrier(scope: .buffers)
                 }
 
-                enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
+                enc.setComputePipelineState(psoQuery)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
                 enc.setBytes(&vtTgCount, length: 4, index: 2)

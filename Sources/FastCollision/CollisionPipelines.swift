@@ -76,6 +76,7 @@ final class CollisionPipelines {
     let psoBvh8RefitBothBottom: MTLComputePipelineState
     let psoBvh8RefitBothUpper: MTLComputePipelineState
     let psoBvh8QueryBoth: MTLComputePipelineState
+    let psoBvh8QueryBothBox: MTLComputePipelineState
     let psoBvh8PrepareCflIndirect: MTLComputePipelineState
     let psoGridClear: MTLComputePipelineState
     let psoGridCountPrims: MTLComputePipelineState
@@ -153,9 +154,18 @@ final class CollisionPipelines {
         psoStEeTable = eePsos
         psoStEeLongTable = eeLongPsos
 
+        func makeBvh8QueryPso(boxTest: Bool) throws -> MTLComputePipelineState {
+            let fcv = MTLFunctionConstantValues()
+            var bt = boxTest
+            fcv.setConstantValue(&bt, type: .bool, index: 0)
+            let fn = try bvhLib.makeFunction(name: "bvh8_query_both", constantValues: fcv)
+            return try device.makeComputePipelineState(function: fn)
+        }
+
         psoBvh8RefitBothBottom   = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_bottom")!)
         psoBvh8RefitBothUpper    = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_upper")!)
-        psoBvh8QueryBoth         = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_query_both")!)
+        psoBvh8QueryBoth         = try makeBvh8QueryPso(boxTest: false)
+        psoBvh8QueryBothBox      = try makeBvh8QueryPso(boxTest: true)
         psoBvh8PrepareCflIndirect = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_prepare_cfl_indirect")!)
 
         psoGridClear         = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_clear")!)
