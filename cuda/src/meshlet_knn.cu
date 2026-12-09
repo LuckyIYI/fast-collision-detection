@@ -1449,11 +1449,21 @@ __global__ void ms_reuse_ee_kernel(
                         const uint32_t sv = vBase + (qi - 2u);
                         if (sv >= u.totalQueryCount) break;
                         const uint4 rvs = __ldg(vtTop4Slot + sv);
-                        vts = make_uint4(rvs.x & MS_ID_MASK, rvs.y & MS_ID_MASK, 0u, 0u);
+                        vts = make_uint4(
+            rvs.x & MS_ID_MASK,
+            rvs.y & MS_ID_MASK,
+            HIGH_RECALL ? 0u : (rvs.z & MS_ID_MASK),
+            HIGH_RECALL ? 0u : (rvs.w & MS_ID_MASK));
                     }
-                    const uint32_t fLim = (HIGH_RECALL && qi < 2u) ? 3u : 2u;
+                    const uint32_t fLim = HIGH_RECALL
+            ? ((qi < 2u) ? 3u : 2u)
+            : 4u;
                     for (uint32_t fj = 0u; fj < fLim; ++fj) {
-                        const uint32_t fSlot = (fj == 0u) ? vts.x : ((fj == 1u) ? vts.y : (evenStep ? vts.z : vts.w));
+                        const uint32_t fSlot = HIGH_RECALL
+            ? ((fj == 0u) ? vts.x :
+                ((fj == 1u) ? vts.y :
+                    (evenStep ? vts.z : vts.w)))
+            : msLane4(vts, fj);
                         if (fSlot >= maxSlot) continue;
                         if (fSlot == prevF || (qi >= 1u && fSlot == vt0x) || (qi >= 2u && fSlot == vt1x)) continue;
                         prevF = fSlot;
