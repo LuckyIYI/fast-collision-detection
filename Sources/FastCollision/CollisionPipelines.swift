@@ -103,7 +103,9 @@ final class CollisionPipelines {
         let bvhSrc = try Self.inlineCommonHeader(
             try String(contentsOf: bvhUrl, encoding: .utf8), shaderName: "Bvh8.metal", commonSrc: commonSrc
         )
-        let gridSrc = try String(contentsOf: gridUrl, encoding: .utf8)
+        let gridSrc = try Self.inlineCommonHeader(
+            try String(contentsOf: gridUrl, encoding: .utf8), shaderName: "GridHash.metal", commonSrc: commonSrc
+        )
 
         let opts = MTLCompileOptions()
         opts.languageVersion = .version3_0

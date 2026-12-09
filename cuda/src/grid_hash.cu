@@ -64,41 +64,14 @@ static __device__ __forceinline__ float gridTriangleDistSq(
 static __device__ __forceinline__ float gridSegmentDistSq(
     float3 p1, float3 q1, float3 p2, float3 q2
 ) {
+    // Shared scale-relative form: an absolute parallel threshold on `a*e - b*b` treats every
+    // pair of sub-centimetre edges as parallel and returns the wrong closest points.
     const float3 d1 = f3_sub(q1, p1);
     const float3 d2 = f3_sub(q2, p2);
-    const float3 r  = f3_sub(p1, p2);
     const float a = f3_dot(d1, d1);
     const float e = f3_dot(d2, d2);
-    const float f = f3_dot(d2, r);
-    float s = 0.0f;
-    float t = 0.0f;
-    if (a <= 1e-12f && e <= 1e-12f) {
-        return f3_dot(r, r);
-    }
-    if (a <= 1e-12f) {
-        t = clamp01(f / e);
-    } else {
-        const float c = f3_dot(d1, r);
-        if (e <= 1e-12f) {
-            s = clamp01(-c / a);
-        } else {
-            const float b = f3_dot(d1, d2);
-            const float denom = a * e - b * b;
-            if (denom > 1e-12f) {
-                s = clamp01((b * f - c * e) / denom);
-            }
-            t = (b * s + f) / e;
-            if (t < 0.0f) {
-                t = 0.0f;
-                s = clamp01(-c / a);
-            } else if (t > 1.0f) {
-                t = 1.0f;
-                s = clamp01((b - c) / a);
-            }
-        }
-    }
-    const float3 diff = f3_sub(f3_add(p1, f3_mul(d1, s)), f3_add(p2, f3_mul(d2, t)));
-    return f3_dot(diff, diff);
+    return fcd_edge_dist_sq_st(p1, d1, a, (a > 1e-12f) ? 1.0f / a : 0.0f,
+                               p2, d2, e, (e > 1e-12f) ? 1.0f / e : 0.0f);
 }
 
 static __device__ __forceinline__ bool gridIsInAdj8(uint32_t vid, uint4 adj0, uint4 adj1) {
