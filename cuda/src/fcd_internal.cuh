@@ -50,6 +50,14 @@ __device__ __forceinline__ float3 readV3(const float* __restrict__ arr, uint32_t
     return make_float3(__ldg(arr + o), __ldg(arr + o + 1u), __ldg(arr + o + 2u));
 }
 
+// True if any component is NaN or Inf. Apply it to loaded values: fast math may assume
+// that computed values are finite.
+__device__ __forceinline__ bool f3_non_finite(float3 a) {
+    const uint32_t e = 0x7f800000u;
+    return ((__float_as_uint(a.x) & e) == e) | ((__float_as_uint(a.y) & e) == e) |
+           ((__float_as_uint(a.z) & e) == e);
+}
+
 // Warp-level prefix-sum compaction (requires full 32-lane warp arrival; blockDim.x must be a multiple of 32).
 __device__ __forceinline__ void warpReserveSlots(
     uint32_t count,

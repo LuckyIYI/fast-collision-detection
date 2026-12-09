@@ -403,6 +403,49 @@ __device__ __forceinline__ uint32_t bvh8WorstIdx(const float* d, float& worst) {
     }
 }
 
+__device__ __forceinline__ float3 bvh8BoxPad(float3 lo, float3 hi, float radius) {
+    const float mx = fmaxf(fmaxf(fabsf(lo.x), fabsf(hi.x)), radius);
+    const float my = fmaxf(fmaxf(fabsf(lo.y), fabsf(hi.y)), radius);
+    const float mz = fmaxf(fmaxf(fabsf(lo.z), fabsf(hi.z)), radius);
+    return make_float3(
+        radius + fmaxf(mx * 1.0e-6f, 1.0e-12f),
+        radius + fmaxf(my * 1.0e-6f, 1.0e-12f),
+        radius + fmaxf(mz * 1.0e-6f, 1.0e-12f)
+    );
+}
+
+__device__ __forceinline__ void bvh8SetBoxBounds(
+    float3 lo, float3 hi, float radius,
+    __half2& loX, __half2& loY, __half2& loZ,
+    __half2& hiX, __half2& hiY, __half2& hiZ
+) {
+    const float3 pad = bvh8BoxPad(lo, hi, radius);
+    loX = __half2half2(roundDownHalf(lo.x - pad.x));
+    loY = __half2half2(roundDownHalf(lo.y - pad.y));
+    loZ = __half2half2(roundDownHalf(lo.z - pad.z));
+    hiX = __half2half2(roundUpHalf(hi.x + pad.x));
+    hiY = __half2half2(roundUpHalf(hi.y + pad.y));
+    hiZ = __half2half2(roundUpHalf(hi.z + pad.z));
+}
+
+__device__ __forceinline__ uint32_t bvh8TestChildrenBoxStream(
+    const Bvh8Node* __restrict__ nd,
+    __half2 loX, __half2 loY, __half2 loZ,
+    __half2 hiX, __half2 hiY, __half2 hiZ
+) {
+    const __half zeroH = __float2half_rn(0.0f);
+    uint32_t mask = 0u;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        __half2 ok = __hmul2(__hle2(__ldg(&nd->minX[i]), hiX), __hge2(__ldg(&nd->maxX[i]), loX));
+        ok = __hmul2(ok, __hmul2(__hle2(__ldg(&nd->minY[i]), hiY), __hge2(__ldg(&nd->maxY[i]), loY)));
+        ok = __hmul2(ok, __hmul2(__hle2(__ldg(&nd->minZ[i]), hiZ), __hge2(__ldg(&nd->maxZ[i]), loZ)));
+        if (__hgt(__low2half(ok), zeroH))  mask |= (1u << (i * 2));
+        if (__hgt(__high2half(ok), zeroH)) mask |= (1u << (i * 2 + 1));
+    }
+    return mask;
+}
+
 // Stream FP16 child bounds directly via __ldg instead of holding a 96-byte Bvh8Node live in registers (PR #20).
 __device__ __forceinline__ uint32_t bvh8TestChildrenStream(
     const Bvh8Node* __restrict__ nd,
@@ -494,7 +537,7 @@ __device__ __forceinline__ void bvh8PopTrail(
 }
 
 // ---------- Kernel 3: Fused 8-wide FP16 BVH8 VT + EE Traversal ----------
-template <int TOP_K>
+template <int TOP_K, bool boxTest>
 __global__ void bvh8_query_both_kernel(
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams faceU,
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams edgeU,
@@ -539,13 +582,19 @@ __global__ void bvh8_query_both_kernel(
         const float3 p = make_float3(p4.x, p4.y, p4.z);
         float r2 = faceU.queryRadiusSq;
 
-        const __half2 loX = __half2half2(roundDownHalf(p.x));
-        const __half2 loY = __half2half2(roundDownHalf(p.y));
-        const __half2 loZ = __half2half2(roundDownHalf(p.z));
-        const __half2 hiX = __half2half2(roundUpHalf(p.x));
-        const __half2 hiY = __half2half2(roundUpHalf(p.y));
-        const __half2 hiZ = __half2half2(roundUpHalf(p.z));
-        __half r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+        __half2 loX, loY, loZ, hiX, hiY, hiZ;
+        __half r2H = __float2half_rn(0.0f);
+        if constexpr (boxTest) {
+            bvh8SetBoxBounds(p, p, faceU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
+        } else {
+            loX = __half2half2(roundDownHalf(p.x));
+            loY = __half2half2(roundDownHalf(p.y));
+            loZ = __half2half2(roundDownHalf(p.z));
+            hiX = __half2half2(roundUpHalf(p.x));
+            hiY = __half2half2(roundUpHalf(p.y));
+            hiZ = __half2half2(roundUpHalf(p.z));
+            r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+        }
 
         uint32_t curLvl = faceU.numLevels - 1u;
         uint32_t curIdx = 0u;
@@ -591,13 +640,22 @@ __global__ void bvh8_query_both_kernel(
                 if (r2 == 0.0f) {
                     hasNode = false;
                 } else {
-                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                    if constexpr (boxTest) {
+                        bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                    } else {
+                        r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                    }
                 }
             }
         }
 
         while (hasNode) {
-            uint32_t mask = bvh8TestChildrenStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ, r2H);
+            uint32_t mask;
+            if constexpr (boxTest) {
+                mask = bvh8TestChildrenBoxStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ);
+            } else {
+                mask = bvh8TestChildrenStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ, r2H);
+            }
 
             if (curLvl == 0u) {
                 const uint32_t pBase = curIdx << 3u;
@@ -640,14 +698,22 @@ __global__ void bvh8_query_both_kernel(
                                 ++topCnt;
                                 if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                     worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
-                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                    if constexpr (boxTest) {
+                                        bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                                    } else {
+                                        r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                    }
                                 }
                             } else {
                                 topId[worstIdx] = fv.w;
                                 topSlot[worstIdx] = pBase + c;
                                 topD2[worstIdx] = d2;
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
-                                r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                if constexpr (boxTest) {
+                                    bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                                } else {
+                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                }
                             }
                         }
                     }
@@ -736,15 +802,27 @@ __global__ void bvh8_query_both_kernel(
             const bool isFar = mx * k >= R || my * k >= R || mz * k >= R;
             localEdges = __all_sync(0xFFFFFFFFu, fits) && __any_sync(0xFFFFFFFFu, isFar);
         }
-        const __half2 loX = __half2half2(roundDownHalf(localEdges ? __fsub_rd(loE.x, frame.x) : loE.x));
-        const __half2 loY = __half2half2(roundDownHalf(localEdges ? __fsub_rd(loE.y, frame.y) : loE.y));
-        const __half2 loZ = __half2half2(roundDownHalf(localEdges ? __fsub_rd(loE.z, frame.z) : loE.z));
-        const __half2 hiX = __half2half2(roundUpHalf(localEdges ? __fsub_ru(hiE.x, frame.x) : hiE.x));
-        const __half2 hiY = __half2half2(roundUpHalf(localEdges ? __fsub_ru(hiE.y, frame.y) : hiE.y));
-        const __half2 hiZ = __half2half2(roundUpHalf(localEdges ? __fsub_ru(hiE.z, frame.z) : hiE.z));
+        const float3 qLo = localEdges
+            ? make_float3(__fsub_rd(loE.x, frame.x), __fsub_rd(loE.y, frame.y), __fsub_rd(loE.z, frame.z))
+            : loE;
+        const float3 qHi = localEdges
+            ? make_float3(__fsub_ru(hiE.x, frame.x), __fsub_ru(hiE.y, frame.y), __fsub_ru(hiE.z, frame.z))
+            : hiE;
+        __half2 loX, loY, loZ, hiX, hiY, hiZ;
         const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
         float r2 = edgeU.queryRadiusSq;
-        __half r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+        __half r2H = __float2half_rn(0.0f);
+        if constexpr (boxTest) {
+            bvh8SetBoxBounds(qLo, qHi, edgeU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
+        } else {
+            loX = __half2half2(roundDownHalf(qLo.x));
+            loY = __half2half2(roundDownHalf(qLo.y));
+            loZ = __half2half2(roundDownHalf(qLo.z));
+            hiX = __half2half2(roundUpHalf(qHi.x));
+            hiY = __half2half2(roundUpHalf(qHi.y));
+            hiZ = __half2half2(roundUpHalf(qHi.z));
+            r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+        }
 
         uint32_t curLvl = edgeU.numLevels - 1u;
         uint32_t curIdx = 0u;
@@ -788,7 +866,11 @@ __global__ void bvh8_query_both_kernel(
                 if (r2 == 0.0f) {
                     hasNode = false;
                 } else {
-                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                    if constexpr (boxTest) {
+                        bvh8SetBoxBounds(qLo, qHi, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                    } else {
+                        r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                    }
                 }
             }
         }
@@ -799,7 +881,12 @@ __global__ void bvh8_query_both_kernel(
             while (__any_sync(0xFFFFFFFFu, hasNode && curLvl != 0u)) {
                 if (hasNode && curLvl != 0u) {
                     const uint32_t nodeIdx = edgeU.levelOffset[curLvl] + curIdx;
-                    uint32_t mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                    uint32_t mask;
+                    if constexpr (boxTest) {
+                        mask = bvh8TestChildrenBoxStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ);
+                    } else {
+                        mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                    }
                     const uint32_t cBase = curIdx << 3u;
                     const uint32_t minChild = firstCandidate >> (3u * curLvl);
                     if (minChild > cBase) {
@@ -813,9 +900,15 @@ __global__ void bvh8_query_both_kernel(
                         const float4 w1 = __ldg(pos4 + u1);
                         const float3 wLo = f3_min(p0, make_float3(w1.x, w1.y, w1.z));
                         const float3 wHi = f3_max(p0, make_float3(w1.x, w1.y, w1.z));
-                        original = bvh8TestChildrenStream(edgeNodes + nodeIdx,
-                            __half2half2(roundDownHalf(wLo.x)), __half2half2(roundDownHalf(wLo.y)), __half2half2(roundDownHalf(wLo.z)),
-                            __half2half2(roundUpHalf(wHi.x)), __half2half2(roundUpHalf(wHi.y)), __half2half2(roundUpHalf(wHi.z)), r2H);
+                        if constexpr (boxTest) {
+                            __half2 wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ;
+                            bvh8SetBoxBounds(wLo, wHi, sqrtf(r2), wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
+                            original = bvh8TestChildrenBoxStream(edgeNodes + nodeIdx, wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
+                        } else {
+                            original = bvh8TestChildrenStream(edgeNodes + nodeIdx,
+                                __half2half2(roundDownHalf(wLo.x)), __half2half2(roundDownHalf(wLo.y)), __half2half2(roundDownHalf(wLo.z)),
+                                __half2half2(roundUpHalf(wHi.x)), __half2half2(roundUpHalf(wHi.y)), __half2half2(roundUpHalf(wHi.z)), r2H);
+                        }
                         if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
                         mask &= original;
                     }
@@ -842,7 +935,12 @@ __global__ void bvh8_query_both_kernel(
             }
             if (hasNode) {
                 const uint32_t nodeIdx = edgeU.levelOffset[curLvl] + curIdx;
-                uint32_t mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                uint32_t mask;
+                if constexpr (boxTest) {
+                    mask = bvh8TestChildrenBoxStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ);
+                } else {
+                    mask = bvh8TestChildrenStream(queryNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ, r2H);
+                }
                 const uint32_t pBase = curIdx << 3u;
                 if (firstCandidate > pBase) {
                     const uint32_t skip = min(8u, firstCandidate - pBase);
@@ -888,16 +986,26 @@ __global__ void bvh8_query_both_kernel(
                                 topSlot[topCnt] = pBase + c;
                                 topD2[topCnt] = d2;
                                 ++topCnt;
-                                if (topCnt == static_cast<uint32_t>(TOP_K)) {
-                                    worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
-                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
-                                }
                             } else {
                                 topId[worstIdx] = ov.z;
                                 topSlot[worstIdx] = pBase + c;
                                 topD2[worstIdx] = d2;
+                            }
+                            if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
-                                r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                if constexpr (boxTest) {
+                                    const float4 w1 = __ldg(pos4 + u1);
+                                    float3 uLo = f3_min(p0, make_float3(w1.x, w1.y, w1.z));
+                                    float3 uHi = f3_max(p0, make_float3(w1.x, w1.y, w1.z));
+                                    if (localEdges) {
+                                        const float4 fr = __ldg(edgeFrame);
+                                        uLo = make_float3(__fsub_rd(uLo.x, fr.x), __fsub_rd(uLo.y, fr.y), __fsub_rd(uLo.z, fr.z));
+                                        uHi = make_float3(__fsub_ru(uHi.x, fr.x), __fsub_ru(uHi.y, fr.y), __fsub_ru(uHi.z, fr.z));
+                                    }
+                                    bvh8SetBoxBounds(uLo, uHi, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                                } else {
+                                    r2H = roundUpHalf(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
+                                }
                             }
                         }
                     }
@@ -1016,11 +1124,21 @@ cudaError_t launchBvh8(
     const float4* queryPos4 = swept ? d_predPos4 : d_pos4;
     const uint32_t* midFastFlag = swept ? d_fastFlag : nullptr;
     uint2* midRanges = swept ? d_sweptRanges : nullptr;
+    const bool boxTest = (faceU.queryRadius < FCD_BVH8_BOX_TEST_RADIUS);
     #define LAUNCH_BVH8_Q(K, FU, EU, QP, FF, PVT, PEE, SR) \
-        bvh8_query_both_kernel<K><<<totalBlocks, qTgSize, 0, stream>>>( \
-            FU, EU, vtTgCount, QP, d_vertOrder, \
-            d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
-            d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR)
+        do { \
+            if (boxTest) { \
+                bvh8_query_both_kernel<K, true><<<totalBlocks, qTgSize, 0, stream>>>( \
+                    FU, EU, vtTgCount, QP, d_vertOrder, \
+                    d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
+                    d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR); \
+            } else { \
+                bvh8_query_both_kernel<K, false><<<totalBlocks, qTgSize, 0, stream>>>( \
+                    FU, EU, vtTgCount, QP, d_vertOrder, \
+                    d_faceVertsOrdered, d_edgeVertsOrdered, d_edgeChildMaxIDs, d_faceNodes, d_edgeNodes, \
+                    d_pairCounts, d_vtPairV, d_vtPairF, d_eePair0, d_eePair1, d_vertAdj8, FF, PVT, PEE, SR); \
+            } \
+        } while (0)
 
     switch (bvhTopK) {
         case 4:  LAUNCH_BVH8_Q(4, faceU, edgeU, queryPos4, midFastFlag, d_prevVt, d_prevEe, midRanges);  break;

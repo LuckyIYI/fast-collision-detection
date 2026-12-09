@@ -168,6 +168,27 @@ static void testConfigAndScheduling() {
     fcd_core_prepare_st_step(&step, 0, 100, 180, 270, 16384, 0.0075f, 0.01f, 400, 1080, &st, &ping, &cflCheck);
     EXPECT_TRUE(step == 4u && st.doHash == 0u && ping == 1u && cflCheck == 0);
 
+    // Radius growth can reveal new contacts on a stationary mesh. A shrink on a
+    // reuse step must be remembered even when the next radius matches the last build.
+    float lastRadius = 0.0f;
+    step = 0;
+    auto schedule = [&](uint32_t stride, float radius) {
+        fcd_core_prepare_st_step(&step, stride, 100, 180, 270, 16384, radius, 0.01f, 400, 1080, &st, &ping, &cflCheck);
+        fcd_core_track_st_radius(&lastRadius, &st, &cflCheck);
+    };
+    schedule(4, 0.007f);
+    EXPECT_TRUE(st.doHash == 2u && cflCheck == 0);
+    schedule(4, 0.005f);
+    EXPECT_TRUE(st.doHash == 0u && cflCheck == 1);
+    schedule(4, 0.007f);
+    EXPECT_TRUE(st.doHash == 2u && cflCheck == 0 && st.detectCount == 2u && ping == 0u);
+    schedule(4, 0.007f);
+    EXPECT_TRUE(st.doHash == 0u && cflCheck == 1);
+    schedule(0, 0.009f);
+    EXPECT_TRUE(st.doHash == 0u && cflCheck == 0);
+    schedule(1, 0.010f);
+    EXPECT_TRUE(st.doHash == 1u && cflCheck == 0);
+
     // BVH8 amortized step skipping, ping-pong, and midpoint extrapolation (PR #25)
     uint32_t bvhStep = 0;
     uint32_t bvhDetect = 0;

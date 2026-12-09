@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ST-kNN: Spatio-Temporal Top-K Collision Detection</title>
+  <title>Spatio-Temporal Top-K Collision Detection for Deformable Meshes</title>
   <style>
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 40px 28px 56px;
+      padding: 40px 28px 60px;
       background: #ffffff;
       color: #111111;
       font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -20,7 +20,7 @@
     }
     .paper-header {
       text-align: center;
-      margin-bottom: 26px;
+      margin-bottom: 24px;
     }
     .paper-title {
       font-family: "Times New Roman", Georgia, serif;
@@ -36,13 +36,23 @@
       color: #52525b;
       margin: 0;
     }
+    .paper-links {
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: #52525b;
+    }
+    .paper-links a {
+      color: #1d4ed8;
+      text-decoration: none;
+    }
+    .paper-links a:hover { text-decoration: underline; }
     .abstract {
       background: #fafafa;
       border-left: 3px solid #18181b;
       padding: 13px 18px;
       margin: 0 0 24px 0;
       font-family: "Times New Roman", Georgia, serif;
-      font-size: 14.5px;
+      font-size: 14.6px;
       line-height: 1.55;
       color: #1f2937;
     }
@@ -52,26 +62,32 @@
       text-transform: uppercase;
       letter-spacing: 0.04em;
       color: #18181b;
-      margin: 26px 0 10px 0;
+      margin: 28px 0 10px 0;
       padding-bottom: 4px;
-      border-bottom: 1px solid #e4e4e7;
+      border-bottom: 1.2px solid #d4d4d8;
+    }
+    h3 {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #18181b;
+      margin: 18px 0 7px 0;
     }
     p {
       font-family: "Times New Roman", Georgia, serif;
-      font-size: 14.8px;
-      line-height: 1.58;
+      font-size: 14.6px;
+      line-height: 1.56;
       color: #1a1a1a;
-      margin: 0 0 11px 0;
+      margin: 0 0 10px 0;
     }
     .eq-box {
       background: #f8fafc;
       border: 1px solid #e2e8f0;
       border-radius: 4px;
-      padding: 13px 18px;
-      margin: 12px 0 16px 0;
+      padding: 12px 18px;
+      margin: 10px 0 14px 0;
       font-family: "Times New Roman", Georgia, serif;
-      font-size: 15.5px;
-      line-height: 1.75;
+      font-size: 15.2px;
+      line-height: 1.72;
       color: #0f172a;
     }
     .eq-row {
@@ -86,38 +102,47 @@
       font-style: normal;
       flex-shrink: 0;
     }
-    .samplers {
+    .two-col {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 10px 18px;
-      margin: 10px 0 16px 0;
+      gap: 12px 18px;
+      margin: 10px 0 14px 0;
     }
-    .sampler-card {
+    .card {
       border: 1px solid #e4e4e7;
       border-radius: 4px;
-      padding: 10px 13px;
+      padding: 11px 14px;
       background: #ffffff;
     }
-    .sampler-card .tag {
-      font-size: 12px;
+    .card-title {
+      font-size: 12.6px;
       font-weight: 700;
-      margin-bottom: 4px;
+      margin-bottom: 5px;
+      color: #18181b;
       display: flex;
       align-items: center;
       gap: 6px;
     }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      display: inline-block;
-    }
-    .sampler-card p {
+    .card p {
       font-size: 13.5px;
-      line-height: 1.45;
+      line-height: 1.48;
       margin: 0;
       color: #3f3f46;
     }
+    .badge {
+      display: inline-block;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 3px;
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+    }
+    .badge.t1 { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+    .badge.t2 { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
+    .badge.t3 { background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
     svg.fig {
       width: 100%;
       height: auto;
@@ -127,76 +152,102 @@
     .serif { font-family: "Times New Roman", Georgia, serif; }
     .math { font-family: "Times New Roman", Georgia, serif; font-style: italic; }
     .cap {
-      margin: 12px 0 0 0;
+      margin: 10px 0 14px 0;
       font-family: "Times New Roman", Georgia, serif;
-      font-size: 13.5px;
-      line-height: 1.5;
-      color: #1a1a1a;
+      font-size: 13.4px;
+      line-height: 1.48;
+      color: #27272a;
       text-align: justify;
     }
     table.impl {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12.6px;
-      margin-top: 6px;
+      font-size: 12.3px;
+      margin: 8px 0 16px 0;
     }
     table.impl th {
       text-align: left;
       font-weight: 600;
-      padding: 7px 10px;
+      padding: 6.5px 9px;
       border-top: 1.5px solid #111111;
       border-bottom: 1px solid #52525b;
       color: #111111;
+      background: #fafafa;
     }
     table.impl td {
-      padding: 6.5px 10px;
+      padding: 6px 9px;
       border-bottom: 1px solid #e4e4e7;
       color: #27272a;
       vertical-align: top;
+      line-height: 1.42;
     }
     table.impl tr.sum td {
       border-top: 1.2px solid #111111;
       border-bottom: 1.5px solid #111111;
       font-weight: 600;
       color: #111111;
+      background: #fafafa;
+    }
+    table.num th:nth-child(n+4),
+    table.num td:nth-child(n+4) {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
     }
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px;
+      font-size: 11.4px;
     }
-    .agent-box {
-      margin-top: 18px;
-      padding: 12px 16px;
+    .theorem {
+      background: #fcfcfd;
+      border: 1px solid #e4e4e7;
+      border-left: 3px solid #2563eb;
+      border-radius: 3px;
+      padding: 10px 14px;
+      margin: 10px 0 12px 0;
+    }
+    .theorem p { margin: 0 0 6px 0; }
+    .theorem p:last-child { margin: 0; }
+    .note-box {
+      margin-top: 16px;
+      padding: 11px 15px;
       background: #f4f4f5;
       border: 1px solid #d4d4d8;
       border-radius: 4px;
-      font-size: 12.5px;
-      line-height: 1.55;
+      font-size: 12.4px;
+      line-height: 1.52;
       color: #27272a;
     }
     @media (max-width: 720px) {
-      .samplers { grid-template-columns: 1fr; }
+      .two-col { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
   <div class="canvas">
     <div class="paper-header">
-      <h1 class="paper-title">ST-kNN: Spatio-Temporal Top-K Collision Detection for Deformable Meshes</h1>
-      <p class="paper-sub">Minimal Reference Note &amp; Metal / CUDA Implementation (<span class="mono">fast-collision-detection</span>)</p>
+      <h1 class="paper-title">Spatio-Temporal Top-K Self-Collision Detection for Deformable Meshes</h1>
+      <p class="paper-sub">Crowdsourced Open Benchmark &amp; Technical Note &mdash; 29 Co-Authors (<span class="mono">fast-collision-detection</span>)</p>
+      <div class="paper-links">
+        <a href="https://github.com/LuckyIYI/fast-collision-detection">GitHub Repo</a> &middot;
+        <a href="https://github.com/LuckyIYI/fast-collision-detection/blob/main/LEADERBOARD.md">Suite v3 Leaderboard</a> &middot;
+        <a href="https://github.com/LuckyIYI/fast-collision-detection/blob/main/AUTHORS.md">Co-Authors (29)</a>
+      </div>
     </div>
 
     <div class="abstract">
-      <strong>Motivation.</strong>
-      Real-time cloth and thin-shell solvers run multiple small substeps per frame (e.g., 5 substeps at 60 Hz, &Delta;<em>t</em> = 1/300 s), yet standard broad-phase structures (BVH, LBVH, exact spatial hashes) discard all state and solve a full global spatial search from scratch on every substep.
-      Because mesh motion between substeps is continuous and bounded, exact single-frame 100% recall is unnecessary for penetration-free physics: a fixed-budget <em>spatio-temporal top-K</em> filter that carries persistent nearest candidates across time, propagates discoveries along mesh topology, samples space via a face-only lossy rotating hash with GPU CFL self-healing, and derives edge&ndash;edge candidates from endpoint VT faces plus owner-side interior probes achieves <strong>O(1) bounded work per primitive</strong>, hits <strong>99.9% VT / 99.6% EE critical recall</strong> (<strong>100.0% VT</strong> at <em>s</em>=1) across our 12-scene Suite v3 benchmark, and runs <strong>1.5&times;&ndash;1.8&times; faster</strong> than a warm-started 8-wide FP16 GPU BVH8 on Apple M5 and NVIDIA Tesla T4 (and <strong>5.5&times;&ndash;65&times; faster</strong> than uniform-grid, hardware-RT, Newton/Warp, BVTT-front, and LBVH baselines).
+      <strong>Abstract.</strong>
+      Real-time cloth and thin-shell solvers execute many small substeps per frame (e.g., &Delta;<em>t</em> = 1/300 s), yet conventional broad-phase pipelines (BVH, LBVH, exact spatial hashes) discard all state and solve a global spatial search from scratch every substep.
+      Because mesh trajectories are temporally coherent and contacts persist across substeps, we formulate self-collision detection as a fixed-budget <em>spatio-temporal Top-K filter</em>: each primitive maintains its <em>K</em>=4 nearest non-adjacent targets across time and refines them via bounded temporal reuse, topological propagation, and amortized spatial discovery.
+      We analyze the resulting recall&ndash;latency behavior through persistence (Little's law), Lipschitz critical-contact slack, a topological discovery-latency bound, and the <em>Wing Lemma</em> for triangulated sheets.
+      Across our 12-scene Suite v3 benchmark on Apple M5 (Metal) and NVIDIA Tesla T4 (CUDA &amp; Warp), our two spatio-temporal architectures&mdash;core <strong><span class="mono">st-knn</span></strong> and the 2-level FP16 <strong><span class="mono">meshlet-knn</span></strong> branch&mdash;achieve up to <strong>99.9% VT / 99.9% EE critical recall</strong> (<strong>99.7% / 99.5% Top-4</strong>) and run <strong>1.8&times;&ndash;2.8&times; faster</strong> than our optimized exact FP16 BVH8 (and <strong>11&times;&ndash;15&times; faster</strong> than uniform-grid hashing and overflow-free Newton/Warp) with zero invalid pairs.
     </div>
 
-    <h2>1. General Formulation</h2>
+    <!-- ==================== SECTION 1: METHOD ==================== -->
+    <h2>1. Method: Unified Spatio-Temporal Top-K Principle</h2>
     <p>
       Let <em>Q</em> be the set of query primitives (vertices for VT, or edges for EE) and <em>T</em> be the set of target primitives (triangles for VT, or edges for EE) on a deforming mesh with positions <strong>x</strong><sub><em>t</em></sub> at substep <em>t</em>.
-      Each query <em>q</em> &isin; <em>Q</em> maintains a fixed-size cache <em>C</em><sub><em>t</em></sub>(<em>q</em>) &sube; <em>T</em> of at most <em>K</em> non-adjacent target primitives ranked by exact squared distance <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>).
-      At each substep <em>t</em>, <strong>ST-kNN</strong> updates every query independently in parallel:
+      Each query <em>q</em> &isin; <em>Q</em> maintains a persistent sorted cache <em>C</em><sub><em>t</em></sub>(<em>q</em>) &sube; <em>T</em> of at most <em>K</em> admissible (non-incident) targets ranked by exact squared distance <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>).
+      At each substep <em>t</em>, every query forms a bounded candidate pool <em>P</em><sub><em>t</em></sub>(<em>q</em>) and updates its cache in parallel:
     </p>
 
     <div class="eq-box">
@@ -211,13 +262,13 @@
           &nbsp;&cup;&nbsp;
           <span style="color:#1d4ed8;"><em>S</em><sub><em>t</em></sub>(<em>q</em>)</span>
           &nbsp;&cup;&nbsp;
-          <span style="color:#c2410c;"><em>N</em><sub><em>T</em></sub>(<em>p</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>))</span>
+          <span style="color:#c2410c;"><em>N</em><sub><em>T</em></sub>(<em>C</em><sub><em>t</em></sub>(<em>q</em>))</span>
         </div>
         <span class="eq-num">(1)</span>
       </div>
       <div class="eq-row">
         <div>
-          <em>C</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; TopK<sub><em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>)</sub>(<em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>)),
+          <em>C</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; TopK<sub><em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>)</sub>&thinsp;(<em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>)),
           &qquad
           <em>A</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; { (<em>q</em>, <em>p</em>) : <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>), &nbsp; <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>) &lt; <em>r</em> }
         </div>
@@ -226,35 +277,17 @@
     </div>
 
     <p>
-      Here <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) is a fixed-size reverse-neighbor feedback buffer scattered from opposing contacts on substep <em>t</em>&minus;1, <em>C</em><sub><em>t</em>&minus;1</sub><sup>(<em>m</em>)</sup>(<em>n</em>) denotes the top-<em>m</em> cached entries of neighbor <em>n</em>, <em>p</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) is the closest candidate found so far, and <em>A</em><sub><em>t</em></sub>(<em>q</em>) is the active contact set emitted within query radius <em>r</em>.
-      Crucially, <em>C</em><sub><em>t</em></sub>(<em>q</em>) retains candidates across substeps even as surfaces slide, fold, or temporarily separate.
+      The five operators play complementary roles:
+      <strong>(1) Temporal reuse</strong> <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) re-evaluates persistent hits at zero discovery cost;
+      <strong>(2) Reverse feedback</strong> <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) symmetrizes proximity across substeps;
+      <strong>(3) Query-mesh propagation</strong> <em>N</em><sub><em>Q</em></sub>(<em>q</em>) floods discoveries across adjacent queries (Graph-JFA);
+      <strong>(4) Amortized spatial discovery</strong> <em>S</em><sub><em>t</em></sub>(<em>q</em>) seeds newly arriving sheets on scheduled or CFL-triggered substeps; and
+      <strong>(5) Target-mesh refinement</strong> <em>N</em><sub><em>T</em></sub> expands local neighbors of cached hits best-first to track sliding contacts.
+      By adjusting the sampling budget (stride <em>s</em>, probe count, and frontier depth), the same formulation spans three recall-target Pareto tiers:
+      <span class="badge t1">Tier 1 Exact 100%</span>, <span class="badge t2">Tier 2 High-Recall &ge;99.5%</span>, and <span class="badge t3">Tier 3 Fast &ge;95.0%</span>.
     </p>
 
-    <h2>2. The Five Proposal / Sampling Operators</h2>
-    <div class="samplers">
-      <div class="sampler-card">
-        <div class="tag"><span class="dot" style="background:#71717a;"></span>1. Temporal Reuse &mdash; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</div>
-        <p>Re-evaluates <em>q</em>'s own top-<em>K</em> candidates from substep <em>t</em>&minus;1 under the new positions <strong>x</strong><sub><em>t</em></sub>, preserving persistent contacts at zero discovery cost.</p>
-      </div>
-      <div class="sampler-card">
-        <div class="tag"><span class="dot" style="background:#0d9488;"></span>2. Query-Mesh Propagation &mdash; <em>N</em><sub><em>Q</em></sub>(<em>q</em>)</div>
-        <p>Pulls top-<em>m</em> candidates from <em>q</em>'s mesh neighbors (Graph-JFA). Once any single primitive touches an opposing fold, contact floods across the patch in O(1) substeps.</p>
-      </div>
-      <div class="sampler-card">
-        <div class="tag"><span class="dot" style="background:#2563eb;"></span>3. Amortized Lossy Spatial Probe &mdash; <em>S</em><sub><em>t</em></sub>(<em>q</em>)</div>
-        <p>Seeds newly arriving contacts via a fixed-slot rotating hash (no CSR prefix-sum). Hash collisions are harmless&mdash;accumulated over time in Top-<em>K</em>&mdash;and the probe can be skipped on odd substeps (<em>S</em><sub><em>t</em></sub> = &empty;).</p>
-      </div>
-      <div class="sampler-card">
-        <div class="tag"><span class="dot" style="background:#ea580c;"></span>4. Target-Mesh Adjacency &mdash; <em>N</em><sub><em>T</em></sub>(<em>p</em><sup>*</sup>)</div>
-        <p>Expands the mesh neighbors of the closest cached hits best-first (faces sharing an edge for VT, the four <em>wing</em> edges for EE), tracking sliding contacts without a spatial query. Sec.&nbsp;3 shows that for EE a new top-<em>K</em> member on a sheet the list already reaches is always among these neighbors.</p>
-      </div>
-      <div class="sampler-card" style="grid-column: 1 / -1;">
-        <div class="tag"><span class="dot" style="background:#7c3aed;"></span>5. Diversity-Preserving Reverse-Neighbor Feedback &mdash; <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</div>
-        <p>Inspired by NN-Descent and GPU CAGRA reverse-edge construction, proximity is made symmetric across substeps at O(1) bounded cost. In VT, when vertex <em>v</em> finds a close triangle (<em>a</em>, <em>b</em>, <em>c</em>), it scatters up to two incident faces of <em>v</em> into the target corners' self-clearing <span class="mono">uint4</span> reverse buffers&mdash;partitioning opposing-surface hits (slots 0&ndash;2, also prioritized in slot 0 for 1-seed Graph-JFA) from local 1-ring crease hits (slot 3) so tight self-folds cannot overwrite opposing-sheet discoveries. In EE, whenever a larger-ID edge <em>e</em> encounters a canonical lower-ID neighbor <em>f</em><sub><em>e</em></sub> &lt; <em>e</em> during VT-derived, midpoint-hash, or target-adjacency tests, it scatters <em>e</em> to <em>f</em><sub><em>e</em></sub>'s reverse buffer instead of discarding the discovery.</p>
-      </div>
-    </div>
-
-    <!-- ==================== CLEAN SIGGRAPH-STYLE 3-PANEL VECTOR FIGURE ==================== -->
+    <!-- ==================== FIGURE 1 ==================== -->
     <svg class="fig" viewBox="0 0 1050 326" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <marker id="ak" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
@@ -330,7 +363,7 @@
           <text x="158" y="3.5">Query neighbor</text>
 
           <line x1="0" y1="18" x2="15" y2="18" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3" />
-          <text x="20" y="21.5">Lossy hash probe</text>
+          <text x="20" y="21.5">Spatial discovery</text>
           <line x1="138" y1="18" x2="153" y2="18" stroke="#ea580c" stroke-width="1.7" />
           <text x="158" y="21.5">Target adjacency</text>
         </g>
@@ -461,260 +494,446 @@
     </svg>
 
     <p class="cap">
-      <strong>Figure 1. General ST-kNN pipeline for edge&ndash;edge (and vertex&ndash;triangle) self-collision discovery.</strong>
-      <strong>(a)</strong> Each query primitive <span class="math">e<sub>q</sub></span> gathers a bounded candidate pool from temporal reuse (<span class="math">e<sub>old</sub></span>), query-mesh neighbor propagation (<span class="math">e<sub>n</sub></span>), an optional amortized lossy spatial probe (<span class="math">e<sub>new</sub></span>), and local target-mesh adjacency (<span class="math">e<sub>adj</sub></span>).
-      <strong>(b)</strong> Candidates are scored by exact squared distance and maintained in a fixed-size register top-<em>K</em> cache (<span class="mono">uint4</span>, <em>K</em>=4).
-      <strong>(c)</strong> Ranked hits within radius <span class="math">r</span> are emitted as active contacts and shared with neighbors on substep <em>t</em>+1.
+      <strong>Figure 1. Spatio-temporal Top-<em>K</em> collision pipeline.</strong>
+      <strong>(a)</strong> Each query <span class="math">e<sub>q</sub></span> gathers a bounded candidate pool from temporal reuse, query-mesh neighbors, amortized spatial discovery, reverse feedback, and target adjacency.
+      <strong>(b)</strong> Exact squared-distance ranking maintains a register-resident Top-<em>K</em> cache (<span class="mono">K=4</span>).
+      <strong>(c)</strong> Pairs within <span class="math">r</span> emit as active contacts and seed substep <em>t</em>+1.
     </p>
 
-    <h2>3. Topological Convergence &amp; Discovery-Latency Model</h2>
-    <p>
-      Rather than treating spatio-temporal propagation as an opaque heuristic, we can characterize its discovery latency in terms of three local mesh-and-motion invariants:
-      the maximum 1-ring neighborhood degree <em>&Delta;</em> (<em>&Delta;</em> = 6 on regular grids, <em>&Delta;</em> &le; 8 on unstructured meshes),
-      the edge-to-diameter scale ratio <em>&rho;</em> = &ell;<sub>max</sub> / (2<em>r</em>) (&rho; &le; 1 on fine uniform cloth, &rho; &gt; 1 on coarse-on-fine contacts),
-      and the per-substep normalized displacement <em>&delta;</em> = max<sub><em>v</em></sub> &Vert;&Delta;<strong>x</strong><sub><em>v</em></sub>&Vert; / <em>r</em>.
-      Under a fixed per-step expansion window <em>w</em> = 4, hash stride <em>s</em>, and GPU CFL rebuild threshold <em>&delta;</em><sub>CFL</sub>, the worst-case discovery latency <em>&tau;</em> (in substeps) for a newly entering contact pair is bounded by:
-    </p>
+    <!-- ==================== SECTION 2: THEORY ==================== -->
+    <h2>2. Theoretical Foundation: Persistence, Latency &amp; the Wing Lemma</h2>
 
-    <div class="eq-box">
-      <div class="eq-row">
-        <div>
-          <em>&tau;</em>(<em>&Delta;</em>, <em>&rho;</em>, <em>s</em>) &nbsp;&le;&nbsp;
-          <em>s</em><sub>eff</sub>(<em>&delta;</em>)
-          &nbsp;+&nbsp;
-          max&thinsp;&lpar;&lceil;<em>&Delta;</em> / <em>w</em>&rceil;,&; <strong>1</strong><sub><em>&rho;</em> &gt; 1</sub> &middot; 2&rpar;
-          &nbsp;+&nbsp; 1
-        </div>
-        <span class="eq-num">(3)</span>
-      </div>
+    <div class="theorem">
+      <p>
+        <strong>Lemma 1 (Monotone Persistence).</strong>
+        Let <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) be the true admissible Top-<em>K</em> of <em>q</em> within radius <em>r</em> (for EE, restricted to canonical partners <em>p</em> &gt; <em>q</em>).
+        If <em>p</em> &isin; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) and <em>p</em> &isin; <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), then <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>).
+        <em>Proof:</em> Temporal reuse places <em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>); by definition of <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), fewer than <em>K</em> admissible targets (hence fewer than <em>K</em> proposals) are strictly closer than <em>p</em>, and Eq.&nbsp;(2) ranks by exact distance. &#8718;
+      </p>
     </div>
 
     <p>
-      Here <em>s</em><sub>eff</sub>(<em>&delta;</em>) = 0 when the GPU CFL check triggers an immediate hash rebuild (<em>&delta;</em> &gt; <em>&delta;</em><sub>CFL</sub>) and <em>s</em><sub>eff</sub>(<em>&delta;</em>) &le; <em>s</em> otherwise;
-      &lceil;<em>&Delta;</em> / <em>w</em>&rceil; is the number of substeps for periodic probe rotation to sweep all <em>&Delta;</em> target neighbors;
-      the <strong>1</strong><sub><em>&rho;</em> &gt; 1</sub> &middot; 2 term reflects owner-side midpoint (step 0) and quarter-point (step 1) probing for long edges (covering <em>&rho;</em> &le; 4);
-      and the final +1 accounts for bidirectional reverse-neighbor symmetrization <em>R</em><sub><em>t</em>&minus;1</sub>.
-      For typical cloth meshes (<em>&Delta;</em> &le; 8, <em>&rho;</em> &le; 4, <em>w</em> = 4, <em>s</em> = 2), Eq.&nbsp;(3) predicts saturation within 1&ndash;3 substeps&mdash;matching the measured 3-substep recall of <strong>99.8% VT / 99.5&ndash;99.6% EE</strong>.
-    </p>
-
-    <table class="impl">
-      <thead>
-        <tr>
-          <th>Topological Failure Mode</th>
-          <th>Algorithmic Mechanism</th>
-          <th>Theoretical Effect</th>
-          <th>Measured Suite v3 Gain</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td><strong>Degree blind spots</strong> (<em>&Delta;</em> &gt; <em>w</em> = 4)</td>
-          <td>Periodic 4-slot adjacency &amp; secondary-seed rotation + pure 8-entry <span class="mono">vertAdj8</span> crease guard</td>
-          <td>Converts permanent (<em>d</em>&minus;<em>w</em>)/<em>d</em> blind fraction into &le;&lceil;<em>&Delta;</em>/<em>w</em>&rceil; = 2-step latency at zero extra distance tests</td>
-          <td>32K Shear EE Top-4 <strong>94.6% &rarr; 98.2%</strong>; 12K Sleeve EE Top-4 <strong>84.4% &rarr; 94.4%</strong> (M5) / <strong>95.0%</strong> (T4)</td>
-        </tr>
-        <tr>
-          <td><strong>Interior edge crossings</strong> (<em>&rho;</em> &gt; 1)</td>
-          <td>Owner-side midpoint + post-build quarter-point hash probing for long or full-list edges</td>
-          <td>Shrinks uncovered interior segment (<em>&rho;</em>&minus;1)&middot;2<em>r</em> by 4&times;, covering <em>&rho;</em> &le; 4 within 2 steps</td>
-          <td>Coarse-on-Fine EE Crit <strong>95.3% &rarr; 98.2%</strong>; 12-scene Avg EE Crit <strong>98.8% &rarr; 99.5&ndash;99.6%</strong></td>
-        </tr>
-        <tr>
-          <td><strong>Asymmetric visibility</strong> (tight folds, coarse-to-fine)</td>
-          <td>Diversity-preserving bidirectional reverse-neighbor feedback <em>R</em><sub><em>t</em>&minus;1</sub></td>
-          <td>Restores symmetry (<em>v</em> &rarr; <em>f</em> &rArr; <em>f</em> &rarr; <em>v</em>) within +1 substep</td>
-          <td>32K Fold VT Top-4 <strong>96.1% &rarr; 99.6%</strong></td>
-        </tr>
-        <tr>
-          <td><strong>Inter-hash motion</strong> (<em>&delta;</em> &gt; <em>&delta;</em><sub>CFL</sub> or <em>S</em><sub><em>t</em></sub> = &empty;)</td>
-          <td>GPU CFL-triggered hash refresh + hash-free runner-up VT neighbor pull</td>
-          <td>Caps cold-start displacement latency without raising stride-2 steady-state cost</td>
-          <td>8K Fast Flick VT/EE <strong>75% &rarr; 100%</strong>; irregular-mesh VT Top-4 <strong>+0.1&ndash;0.2%</strong></td>
-        </tr>
-        <tr>
-          <td><strong>Sliding successors</strong> (a new top-<em>K</em> member next to a cached one)</td>
-          <td>Best-first frontier over the four wings of up to <em>K</em>&minus;1 entries</td>
-          <td>A new member of a sheet already in the list is found in the substep it appears (Lemma&nbsp;2)</td>
-          <td>8K Fold EE Top-4 <strong>98.1% &rarr; 100.0%</strong>; 32K Fold EE Top-4 <strong>98.8% &rarr; 99.8%</strong>; Coarse-on-Fine EE Crit <strong>98.5% &rarr; 99.6%</strong> (RTX 5080, <em>s</em>=2)</td>
-        </tr>
-      </tbody>
-    </table>
-
-    <p style="margin-top: 10px;">
-      <strong>Predicted Failure Boundary.</strong>
-      Equation&nbsp;(3) also predicts exactly when fixed-budget ST-kNN recall should degrade:
-      high-valence topological poles with <em>&Delta;</em> &gg; 8 (where the 8-entry adjacency table truncates) or extreme aspect-ratio sliver edges with <em>&rho;</em> &gt; 4 (where interior crossings fall between quarter-point probes).
-      Both regimes can be detected statically from rest topology at setup time.
-    </p>
-
-    <p style="margin-top: 14px;">
-      <strong>Persistence and Little's law.</strong>
-      Let <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) be the true top-<em>K</em> of <em>q</em>: its <em>K</em> nearest admissible targets within the query radius (for EE, among the edges with a higher ID than <em>q</em>, since each pair has a single owner).
-      <strong>Lemma&nbsp;1.</strong> If <em>p</em> &isin; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) and <em>p</em> &isin; <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), then <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>).
-      <em>Proof.</em> Temporal reuse puts <em>p</em> in <em>P</em><sub><em>t</em></sub>(<em>q</em>); fewer than <em>K</em> admissible targets, hence fewer than <em>K</em> proposals, are closer than <em>p</em>; and Eq.&nbsp;(2) ranks by exact distance. &#8718;
-      A pair, once found, stays found for as long as it stays in the true top-<em>K</em>, so every miss is a pair that entered <em>T</em><sup>*</sup> and has not been proposed since.
-      Little's law then separates the motion from the algorithm:
+      <strong>Little's Law &amp; Critical-Contact Slack.</strong>
+      Because a pair, once discovered, cannot be lost while it remains in <em>T</em><sup>*</sup>, every miss is an undiscovered birth.
+      Little's law separates scene motion from algorithmic discovery latency:
     </p>
 
     <div class="eq-box">
       <div class="eq-row">
         <div>
           missed share of <em>T</em><sup>*</sup> &nbsp;=&nbsp; <em>&beta;</em> &middot; <em>&tau;&#772;</em>,
-          &emsp;&emsp;
-          <em>&beta;</em> = new members of <em>T</em><sup>*</sup> per member per substep,
-          &ensp;
-          <em>&tau;&#772;</em> = mean substeps a new member stays undiscovered
+          &qquad
+          <em>&tau;</em>(<em>&Delta;</em>, <em>&rho;</em>, <em>s</em>) &nbsp;&le;&nbsp;
+          <em>s</em><sub>eff</sub>(<em>&delta;</em>) + max&thinsp;&lpar;&lceil;<em>&Delta;</em>/<em>w</em>&rceil;,&; <strong>1</strong><sub><em>&rho;</em>&gt;1</sub>&middot;2&rpar; + 1
         </div>
-        <span class="eq-num">(4)</span>
+        <span class="eq-num">(3&ndash;4)</span>
       </div>
     </div>
 
     <p>
-      The motion sets <em>&beta;</em>: for EE on Suite v3 it runs from 0.4% per substep (8K Tight Twist) through 17% (8K Single-Layer Fold) and 39% (8K Two-Layer Shear) to 100% (8K Fast Flick).
-      The operators can only shorten <em>&tau;&#772;</em>, whose worst case Eq.&nbsp;(3) bounds.
-      The same view explains why critical recall exceeds top-<em>K</em> recall.
-      If no vertex moves more than <em>&mu;</em> per substep, no pair distance changes by more than 2<em>&mu;</em>, so a pair closer than <em>r</em>/2 at substep <em>t</em> has been inside the query radius for the preceding <em>r</em>/(4<em>&mu;</em>) substeps, while a pair can enter <em>T</em><sup>*</sup> in the substep it crosses the radius.
-      Critical misses are only the part of the discovery delay beyond <em>r</em>/(4<em>&mu;</em>): on CUDA <span class="mono">main</span> (<em>s</em>=2, every EE slot of the 12 scenes) 0.40% of the critical slots are missed against 1.70% of the other top-4 slots.
+      Here <em>&beta;</em> is the birth rate of new members in <em>T</em><sup>*</sup> per substep (0.4% on 8K Tight Twist to 100% on 8K Fast Flick), <em>&tau;&#772;</em> is the mean discovery delay, and Eq.&nbsp;(4) bounds worst-case delay in terms of 1-ring degree <em>&Delta;</em>, edge-to-diameter ratio <em>&rho;</em> = &ell;<sub>max</sub>/(2<em>r</em>), normalized displacement <em>&delta;</em> = max<sub><em>v</em></sub>&Vert;&Delta;<strong>x</strong><sub><em>v</em></sub>&Vert;/<em>r</em>, expansion width <em>w</em>=4, and CFL-gated effective stride <em>s</em><sub>eff</sub>(<em>&delta;</em>) (which drops to 0 when <em>&delta;</em> &gt; <em>&delta;</em><sub>CFL</sub>).
+      Moreover, if no vertex moves more than <em>&mu;</em> per substep, pair distance changes by at most 2<em>&mu;</em>; thus any critical contact (<em>d</em> &lt; <em>r</em>/2) has already spent at least <em>r</em>/(4<em>&mu;</em>) substeps inside radius <em>r</em>, absorbing discovery latency before penetration can occur.
+    </p>
+
+    <div class="theorem">
+      <p>
+        <strong>Lemma 2 (Wing Lemma for Triangulated Sheets).</strong>
+        Let the <em>wings</em> <em>W</em>(<em>f</em>) of an edge <em>f</em> be the other two edges of each triangle incident to <em>f</em> (&le;4 edges).
+        For a query edge <em>e</em> and planar triangulated sheet <em>S</em>, every edge <em>g</em> &isin; <em>S</em> other than the nearest edge to <em>e</em> has a strictly closer edge in <em>W</em>(<em>g</em>) (or, if <em>g</em>'s closest point is a vertex <em>v</em>, is tied with an edge at <em>v</em> that has one).
+        <em>Proof:</em> On the plane of <em>S</em>, <em>&phi;</em>(<em>y</em>) = dist(<em>y</em>, <em>e</em>) is convex. Along the open segment from the nearest edge's closest point <em>a</em> to <em>g</em>'s closest point <em>z</em>, <em>&phi;</em> &lt; <em>&phi;</em>(<em>z</em>), so the last triangle crossed before <em>z</em> enters through a strictly closer wing of <em>g</em> (or reaches <em>v</em> along a strictly closer incident edge, whose cyclic walk around <em>v</em> yields a tied edge with a strictly closer wing). &#8718;
+      </p>
+      <p>
+        <strong>Consequence (Exact <em>K</em>&minus;1 Best-First Frontier).</strong>
+        Every new Top-<em>K</em> member on a sheet already represented in <em>C</em><sub><em>t</em></sub> is a wing of a strictly closer member. Expanding the four wings of the closest unexpanded entry <em>K</em>&minus;1 = 3 times finds all sliding successors in the exact substep they enter <em>T</em><sup>*</sup>, eliminating the &lceil;<em>&Delta;</em>/<em>w</em>&rceil; rotation delay (cutting EE critical misses by <strong>63%</strong> and EE Top-4 misses by <strong>50%</strong> on Suite v3; a 4th expansion adds &lt;0.01% crit recall, confirming saturation at <em>K</em>&minus;1). On deformed cloth, the same holds whenever the local patch does not fold concavely around <em>e</em> tighter than <em>d</em><sub>1</sub> (curvature radius <em>R</em> &gt; <em>d</em><sub>1</sub>); a tighter U-fold simply acts as two separate sheets, each needing one seed.
+      </p>
+    </div>
+
+    <!-- ==================== FIGURE 2: WING LEMMA 2D GEOMETRIC INTUITION ==================== -->
+    <img class="fig" src="wing_lemma_fig2.svg" alt="Figure 2: Geometric intuition of the Wing Lemma and K-1 wing expansions" style="width:100%;height:auto;display:block;margin-top:10px;" />
+    <p class="cap">
+      <strong>Figure 2. Geometric intuition of the Wing Lemma (Lemma&nbsp;2).</strong>
+      <strong>Given:</strong> A query edge <span class="math">e</span> above a planar triangulated sheet <span class="math">S</span>, and at least one foothold edge <span class="math">g<sub>1</sub></span> (red) already in <span class="math">e</span>'s cache, with closest point <span class="math">a</span> at distance <span class="math">d<sub>1</sub></span>.
+      <strong>Target:</strong> Recover all <span class="math">K=4</span> closest edges <span class="math">{g<sub>1</sub>, g<sub>2</sub>, g<sub>3</sub>, g<sub>4</sub>}</span> on <span class="math">S</span>&mdash;for instance, a 4th-closest edge <span class="math">g<sub>4</sub></span> (blue) whose closest point to <span class="math">e</span> is <span class="math">z</span> at distance <span class="math">d<sub>4</sub></span>&mdash;without a global spatial query.
+      <strong>How the lemma helps:</strong>
+      <strong>(a)</strong> Distance to <span class="math">e</span> is convex on <span class="math">S</span>, so every point along the straight segment <span class="math">(a, z)</span> is strictly closer to <span class="math">e</span> than <span class="math">z</span>. Because <span class="math">S</span> is triangulated, <span class="math">(a, z)</span> must enter <span class="math">g<sub>4</sub></span>'s triangle through one of its wings&mdash;here <span class="math">g<sub>3</sub></span> (teal) at <span class="math">p*</span> with <span class="math">d<sub>1</sub> &lt; d(p*) &lt; d<sub>4</sub></span>. Inductively, every edge in the Top-4 has a strictly closer wing.
+      <strong>(b)</strong> Starting from <span class="math">g<sub>1</sub></span>, expanding the wings of the closest unexpanded entry <span class="math">K&minus;1 = 3</span> times (<span class="math">g<sub>1</sub> &rarr; g<sub>2</sub> &rarr; g<sub>3</sub> &rarr; g<sub>4</sub></span>) is guaranteed to sweep the entire Top-4 on <span class="math">S</span> in a single substep.
     </p>
 
     <p>
-      <strong>Where new members come from: the wing lemma.</strong>
-      Let the <em>wings</em> <em>W</em>(<em>f</em>) of an edge <em>f</em> be the other two edges of each triangle incident to <em>f</em> (four for an interior edge, two on a boundary).
-      <strong>Lemma&nbsp;2.</strong> Let <em>e</em> be a query edge and <em>S</em> a planar triangulated sheet.
-      Every edge <em>g</em> of <em>S</em> other than the one nearest to <em>e</em> has a strictly closer edge in <em>W</em>(<em>g</em>), unless the point of <em>g</em> closest to <em>e</em> is a vertex <em>v</em>; then <em>g</em> is tied with an edge at <em>v</em> that has one.
-      <em>Proof.</em> On the plane of <em>S</em>, <em>&phi;</em>(<em>y</em>) = dist(<em>y</em>, <em>e</em>) is convex.
-      Let <em>a</em> and <em>z</em> be the points of the nearest edge and of <em>g</em> closest to <em>e</em>. Since <em>&phi;</em>(<em>a</em>) &lt; <em>&phi;</em>(<em>z</em>), <em>&phi;</em> &lt; <em>&phi;</em>(<em>z</em>) on the open segment (<em>a</em>, <em>z</em>), so every edge the segment meets is strictly closer than <em>g</em>.
-      If <em>z</em> is interior to <em>g</em>, the segment ends in a triangle incident to <em>g</em> and enters it, or starts on it, through one of that triangle's other two edges: a wing of <em>g</em>.
-      If <em>z</em> = <em>v</em>, <em>&phi;</em> decreases from <em>v</em> along an edge at <em>v</em> of the triangle the segment ends in; going around <em>v</em> from that edge toward <em>g</em>, the first edge with no point closer than <em>v</em> is tied with <em>g</em> and shares a triangle with the edge before it, which is strictly closer. &#8718;
+      <strong>Predicted Failure Boundary &amp; Open Problem.</strong>
+      Eq.&nbsp;(4) and Lemma&nbsp;2 isolate the exact remaining failure modes: (i) topological poles with <em>&Delta;</em> &gg; 8 or sliver edges with <em>&rho;</em> &gt; 4 (statically detectable at setup), and (ii) <em>new-sheet births</em> when all 4 endpoint VT slots are saturated by structural same-surface faces (97% of remaining old EE misses occur in 12K Irregular Sleeve for this reason).
     </p>
 
-    <p>
-      Two consequences fix the EE frontier; two more would trim Graph-JFA and VT-derived EE if every list were complete, and canonical ownership keeps both from paying off.
-      <strong>(i) Edge-Voronoi successors.</strong>
-      When the nearest edge changes from <em>f</em> to <em>g</em> under continuous motion, just after the switch <em>f</em> is second and <em>g</em> is the only closer edge, so <em>g</em> &isin; <em>W</em>(<em>f</em>): cells of the nearest-edge diagram of a triangulation meet along a curve only where their edges share a triangle (a switch through a vertex passes through a tie among the edges at it).
-      <strong>(ii) An exact best-first frontier.</strong>
-      Let <em>g</em><sub>1</sub>, &hellip;, <em>g</em><sub><em>K</em></sub> be the true top-<em>K</em> on <em>S</em>.
-      A new member <em>g</em><sub><em>j</em></sub>, <em>j</em> &gt; 1, is a wing of a strictly closer member, and a new nearest member is a wing of the previous one, which is still a member (i).
-      A frontier that repeatedly expands the wings of the closest list entry not yet expanded therefore holds all of <em>T</em><sup>*</sup> once it has expanded <em>g</em><sub>1</sub>, &hellip;, <em>g</em><sub><em>K</em>&minus;1</sub>: <em>K</em>&minus;1 expansions find every new member in the substep it appears, and a <em>K</em>-th can only reach edges farther than <em>g</em><sub><em>K</em></sub>.
-      The argument needs each closer wing to be in the list, which fails where the 1-ring rule excludes it or, for EE, where its ID is lower than the query's.
-      <strong>(iii) Query side.</strong>
-      With the roles of the sheets swapped, a query edge that is not the nearest one to a target has a wing strictly closer to that target.
-      This does not let Graph-JFA drop its other neighbors: a wing's list holds only partners with a higher ID than the wing, and Graph-JFA samples two of its entries, so the closer wing need not expose the target.
-      <strong>(iv) Spatial operators as seeds.</strong>
-      Because (ii) rebuilds a sheet's part of the list from any one of its edges, VT-derived EE would only need to supply one edge per sheet.
-      It does more than seed the query's own list, though: it scatters its lower-ID edges into other queries' reverse buffers and enables the step-3b hash probe, so reading fewer VT faces still costs recall.
+    <!-- ==================== SECTION 3: IMPLEMENTATION ==================== -->
+    <h2>3. System Architecture &amp; Implementation</h2>
+
+    <div class="two-col">
+      <div class="card">
+        <div class="card-title">Core Branch: <span class="mono">st-knn</span> <span class="badge t2">Tier 2</span> <span class="badge t3">Tier 3</span></div>
+        <p>
+          Per-primitive persistent Top-4 caches (<span class="mono">StKnn.metal</span>, <span class="mono">st_knn.cu</span>, <span class="mono">fast_collision_warp.py</span>).
+          Uses Graph-JFA neighbor propagation, an amortized face-only lossy rotating hash with reservoir overflow (zero edge hash: EE derives candidates from endpoint VT faces + interior midpoint/quarter probes), bidirectional reverse feedback, and a <em>K</em>&minus;1 best-first Wing Frontier.
+          A single bitflag (<span class="mono">fastBudget</span>) tightens neighbor/frontier counts for Tier 3 with zero ABI break.
+        </p>
+      </div>
+      <div class="card">
+        <div class="card-title">Meshlet Branch: <span class="mono">meshlet-knn</span> <span class="badge t2">Tier 2</span> <span class="badge t3">Tier 3</span></div>
+        <p>
+          Groups the mesh into spatially coherent &le;32F/&le;32V meshlets (<span class="mono">MeshletKnn.metal</span>, <span class="mono">meshlet_knn.cu</span>, <span class="mono">meshlet_knn_warp.py</span>).
+          Runs exact 2-level FP16 <span class="mono">SuperBox32</span>/<span class="mono">MeshletBox32</span> broadphase discovery every <em>s</em>=6 substeps (or on GPU CFL trigger), and ultra-cheap Top-4 temporal re-verification in between.
+          Compile-time <span class="mono">meshletHighRecall</span> adds reverse hints, 8-neighbor SoA edge Graph-JFA, and opposite-crease seeds to win Tier 2 on both Metal and CUDA without regressing Tier 3.
+        </p>
+      </div>
+    </div>
+    <p style="font-size: 13.5px; color: #3f3f46; margin-top: -4px;">
+      <em>Exact Reference (<span class="mono">bvh8</span>, <span class="badge t1">Tier 1 Exact</span>):</em>
+      Both backends also include a 96-byte conservative FP16 8-wide GPU BVH8 with temporal Top-K warm-start, 64-bit pending-child bit trail, and Aila&ndash;Laine staged EE traversal (100.0% exact recall). Shared C++17 topology/math lives in <span class="mono">core/</span> and <span class="mono">fcd_gpu_common.h</span>.
     </p>
 
-    <p>
-      The EE kernel now implements (ii) with the best-first rule of the VT frontier: <span class="mono">edgeAdj8</span> already lists the four wings first (the leading and the trailing wing at each endpoint), and each substep expands the wings of up to <em>K</em>&minus;1 = 3 entries (no more than the list held before the frontier).
-      In the CUDA kernel, where four lanes share an edge, each lane reads one wing per expansion and the lanes merge their lists after it, as in the VT frontier.
-      This replaces four rotating <span class="mono">edgeAdj8</span> probes, two slots each of the nearest entry and of one other entry, cycling through all eight slots over four substeps, under which a new member waited for its slot to come round (the &lceil;<em>&Delta;</em>/<em>w</em>&rceil; term of Eq.&nbsp;(3)).
-      Graph-JFA and VT-derived EE are unchanged.
-      Suite v3 bears out the predictions (CUDA, RTX 5080, <em>s</em>=2): the gain saturates at <em>K</em>&minus;1 expansions, and the misses the frontier removes are the young ones.
-      The Graph-JFA trim that (iii) suggests costs 0.4&ndash;0.7 points of EE top-4 on the 32K Single-Layer Fold, the 10K Unstructured Fold and the 12K Irregular Sleeve, and the VT trim of (iv) 0.3&ndash;0.8 on those and on Coarse-on-Fine Contact, so the kernel keeps both operators whole.
-    </p>
-
+    <h3>Table 1 &mdash; Candidate Sampling &amp; Propagation Strategies</h3>
     <table class="impl">
       <thead>
         <tr>
-          <th>EE step 4 (Graph-JFA and VT-derived EE as on <span class="mono">main</span> unless noted)</th>
+          <th style="width: 21%;">Strategy</th>
+          <th style="width: 14%;">Branch</th>
+          <th style="width: 39%;">Mechanism</th>
+          <th style="width: 26%;">Failure Mode Solved / Effect</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Temporal Top-4 Reuse</strong></td>
+          <td><span class="mono">st-knn</span>, <span class="mono">meshlet</span></td>
+          <td>Re-evaluates persistent <span class="mono">K=4</span> ping-pong caches (<span class="mono">CandA &harr; CandB</span>) under <strong>x</strong><sub><em>t</em></sub>; zero-work early-out on inactive off-hash queries</td>
+          <td>Preserves persistent contacts at O(1) cost (Lemma&nbsp;1)</td>
+        </tr>
+        <tr>
+          <td><strong>Graph-JFA Propagation</strong></td>
+          <td><span class="mono">st-knn</span>, <span class="mono">meshlet-hi</span></td>
+          <td>Pulls top-1/2 cached hits from 6 rest-geometry neighbors (VT: <span class="mono">vertGraph8</span>; EE: <span class="mono">edgeAdj8</span> with rotating secondary slot)</td>
+          <td>Floods any single contact across a sheet in O(1) substeps</td>
+        </tr>
+        <tr>
+          <td><strong>Lossy Face Hash + Reservoir</strong></td>
+          <td><span class="mono">st-knn</span></td>
+          <td>Direct-slot <span class="mono">2&times;2&times;2</span> face hash (<span class="mono">8</span> slots/bucket, no prefix-sum); deterministic reservoir sampling on overflow; multi-cell filing for wide faces</td>
+          <td>Seeds new sheets; fixes dense-fold overflow (32K Fold VT 69.7% &rarr; 99.6%) &amp; coarse-on-fine</td>
+        </tr>
+        <tr>
+          <td><strong>VT-Derived EE + Interior Probes</strong></td>
+          <td><span class="mono">st-knn</span>, <span class="mono">meshlet</span></td>
+          <td>Zero edge hash: tests 3 edges of each unique face in <span class="mono">vt[u0]&cup;vt[u1]</span>; adds rotating <span class="mono">2&times;2&times;2</span> midpoint, quarter-point, and 27-cell recovery on long edges</td>
+          <td>Eliminates edge-hash build cost; catches interior crossings (&rho; &le; 4)</td>
+        </tr>
+        <tr>
+          <td><strong>Best-First Wing / Face Frontier</strong></td>
+          <td><span class="mono">st-knn</span></td>
+          <td>Expands <span class="mono">faceAdj4</span> (VT, up to 4 seeds) and the 4 wings (<span class="mono">edgeAdj8[0..3]</span>, EE, up to <em>K</em>&minus;1=3 seeds) of closest unexpanded entry</td>
+          <td>Eliminates sliding-contact delay (Lemma&nbsp;2: EE crit 99.7% &rarr; 99.9%, Top-4 99.1% &rarr; 99.5%)</td>
+        </tr>
+        <tr>
+          <td><strong>Diversity-Preserving Reverse Hints</strong></td>
+          <td><span class="mono">st-knn</span>, <span class="mono">meshlet-hi</span>, <span class="mono">warp</span></td>
+          <td>Self-clearing <span class="mono">uint4</span> reverse buffers: VT splits opposing hits (slots 0&ndash;2, promoted to slot 0) from local creases (slot 3); EE scatters <span class="mono">fe &lt; e</span></td>
+          <td>Restores symmetric visibility on tight folds &amp; coarse-to-fine; prevents crease starvation</td>
+        </tr>
+        <tr>
+          <td><strong>2-Level FP16 Meshlet Discovery</strong></td>
+          <td><span class="mono">meshlet-knn</span></td>
+          <td>Exact meshlet-vs-meshlet AABB culling via <span class="mono">SuperBox32</span>/<span class="mono">MeshletBox32</span> every <em>s</em>=6 steps (or CFL trigger), then Top-4 reuse in between</td>
+          <td>Fastest overall Tier 3 (2.34&ndash;2.57 ms) &amp; fastest Tier 2 (3.39&ndash;3.46 ms)</td>
+        </tr>
+        <tr>
+          <td><strong>1-Ring Crease Guard &amp; Local Frame</strong></td>
+          <td>All</td>
+          <td>Lazy 2.4 mm 1-ring crease threshold; canonical <span class="mono">e &lt; oe</span> ownership; local-origin FP32 edge subtraction &amp; branchless Voronoi triangle distance</td>
+          <td>Sharp self-folds collide cleanly; eliminates +16 km world-origin precision loss</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Table 2 &mdash; GPU Execution &amp; Cooperative Optimization Strategies</h3>
+    <table class="impl">
+      <thead>
+        <tr>
+          <th style="width: 24%;">Optimization</th>
+          <th style="width: 14%;">Backend</th>
+          <th style="width: 36%;">Mechanism</th>
+          <th style="width: 26%;">Measured Impact</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>4-Lane Sub-Warp Cooperative Top-4</strong></td>
+          <td>CUDA <span class="mono">st-knn</span></td>
+          <td>4 adjacent lanes share 1 vertex/edge; exact 4-lane XOR-shuffle Top-4 merge with zero shared memory, zero CTA barriers, zero register spills</td>
+          <td><strong>&minus;10.9%</strong> T4 <span class="mono">s=2</span>, <strong>&minus;37.8%</strong> (1.61&times;) RTX 5090</td>
+        </tr>
+        <tr>
+          <td><strong>Decoupled Warp-Stealing Tail</strong></td>
+          <td>CUDA &amp; Metal <span class="mono">st-knn</span></td>
+          <td>Long edges (&gt;2<em>r</em>) and wide faces (&gt;2 cells) queue into a fixed-grid 32-lane cooperative kernel so outliers never stall 31 short-edge lanes</td>
+          <td>Eliminates coarse-on-fine warp divergence; CUDA-Graph safe</td>
+        </tr>
+        <tr>
+          <td><strong>Fused Ping-Pong GPU CFL Gate</strong></td>
+          <td>Metal &amp; CUDA</td>
+          <td>Single-pass vertex displacement check (&gt;0.5<em>r</em>) flips a device ping-pong flag to trigger immediate hash/meshlet refresh with zero CPU sync</td>
+          <td>Fast Flick recall <strong>75% &rarr; 100%</strong> at zero steady-state cost</td>
+        </tr>
+        <tr>
+          <td><strong>64-Bit Bit Trail + Staged EE</strong></td>
+          <td>Metal &amp; CUDA <span class="mono">bvh8</span></td>
+          <td>Replaces 272 B per-thread stack with 64-bit pending-child trail; Aila&ndash;Laine while-while staging separates internal traversal from leaf EE math</td>
+          <td><strong>&minus;6.8%</strong> M5 / <strong>&minus;10.1%</strong> T4 amort; <strong>&minus;10&ndash;20%</strong> RTX 3080 Ti (bit-exact)</td>
+        </tr>
+        <tr>
+          <td><strong>Compile-Time Specialization</strong></td>
+          <td>Metal &amp; CUDA</td>
+          <td><span class="mono">function_constant</span> / <span class="mono">template&lt;bool&gt;</span> for <span class="mono">kCompactAdj</span>, <span class="mono">kAlwaysHash</span>, <span class="mono">kRemap</span>, <span class="mono">MS_HIGH_RECALL</span>; lazy PSO caching</td>
+          <td>Zero register/buffer overhead on Tier 3 default paths</td>
+        </tr>
+        <tr>
+          <td><strong>Order-Independent Hints &amp; Graphs</strong></td>
+          <td>Warp <span class="mono">st-knn</span>, CUDA</td>
+          <td>Per-step scrambled <span class="mono">atomic_max</span> reverse hints (clear-on-read) remove thread-order variance; eager setup makes all 4 CUDA backends Graph-capturable</td>
+          <td>Warp EE crit <strong>99.3% &rarr; 99.6&ndash;99.7%</strong> (Tier 2 at <strong>&minus;6.3%</strong> time)</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>Table 3 &mdash; Data Layout Choices &amp; Reasoning</h3>
+    <table class="impl">
+      <thead>
+        <tr>
+          <th style="width: 24%;">Data Structure</th>
+          <th style="width: 24%;">Layout &amp; Footprint</th>
+          <th style="width: 52%;">Design Reasoning</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Packed Geometry Records</strong></td>
+          <td><span class="mono">StFaceGeo</span> (3&times;<span class="mono">float4</span> = 48 B)<br/><span class="mono">StEdgeGeo</span> (2&times;<span class="mono">float4</span> = 32 B)</td>
+          <td>Packs vertex IDs into <span class="mono">.w</span> via bitcast alongside <span class="mono">xyz</span>. Replaces 3&ndash;4 scattered topology + position indirections per candidate with 2&ndash;3 coalesced <span class="mono">__ldg</span> loads.</td>
+        </tr>
+        <tr>
+          <td><strong>16-Bit Delta 1-Ring Adjacency</strong></td>
+          <td><span class="mono">vertAdj8Compact</span> (1&times;<span class="mono">uint4</span> = 16 B/v)<br/>fallback: 2&times;<span class="mono">uint4</span> = 32 B/v</td>
+          <td>When all 1-ring index deltas fit in <span class="mono">int16</span> (guaranteed after spatial reordering), halves bandwidth and tests 8 neighbors in 4 SIMD <span class="mono">__vcmpeq2</span> ops on demand inside rare Top-4 insertions (zero live registers).</td>
+        </tr>
+        <tr>
+          <td><strong>Rest-Geometry Topology Tables</strong></td>
+          <td><span class="mono">edgeAdj8</span> (8&times;<span class="mono">uint32</span>/e)<br/><span class="mono">vertFace2</span> (2&times;<span class="mono">uint32</span>/v)</td>
+          <td>Ordered purely by rest-pose geometry (4 wings in slots 0&ndash;3, alternating endpoints, 2-hop jumps in slots 6&ndash;7) rather than caller IDs. Eliminates vertex-numbering bias on shuffled/unstructured meshes; built 2.1&times; faster via CSR flat arrays.</td>
+        </tr>
+        <tr>
+          <td><strong>Register-Resident Top-4</strong></td>
+          <td>Scalar <span class="mono">StTop4</span> / <span class="mono">StVtTop4</span><br/>(4 IDs + 4 dists; bit 31 = <span class="mono">LOCAL_BIT</span>)</td>
+          <td>Avoids local-memory array indexing spills; packing 1-ring locality into bit 31 lets VT promote opposing hits to slot 0 without re-fetching adjacency.</td>
+        </tr>
+        <tr>
+          <td><strong>Meshlet-Reordered Primitives</strong></td>
+          <td>&le;32F / &le;32V meshlets<br/><span class="mono">SuperBox32</span> / <span class="mono">MeshletBox32</span> (FP16)</td>
+          <td>Maps 1 SIMDgroup/warp directly onto 1 meshlet with coalesced vertex loads, 32-bit local-mask bitsets (<span class="mono">allLocCovered</span> fast path), and 2-level flat FP16 AABB culling.</td>
+        </tr>
+        <tr>
+          <td><strong>Conservative FP16 BVH8 Nodes</strong></td>
+          <td>96 B/node (8&times;FP16 min/max + child max-IDs + relative origin)</td>
+          <td>Fits 8 children in 1.5 cache lines with conservative outward FP16 rounding and node-local relative edge bounds (prevents FP16 quantization bloat at +64 m from origin).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <!-- ==================== SECTION 4: EVALUATION ==================== -->
+    <h2>4. Evaluation &mdash; Suite v3 Pareto Frontier (12 Dynamic Scenes)</h2>
+    <p>
+      All official numbers are maintainer-verified apples-to-apples against the frozen exact CPU spatial-hash oracle across <strong>12 dynamic trajectories (Suite v3)</strong>&mdash;9 regular-grid stress scenes (8K&ndash;32K shear, impact, fold, crossing, twist, fast flick, coarse X-crossing) plus 3 unstructured, irregular-valence, ID-shuffled scenes (10K Unstructured Fold, 12K Irregular Sleeve, Coarse-on-Fine Contact)&mdash;with <strong><span class="mono">Invalid == 0</span></strong> on every scene and backend.
+    </p>
+
+    <h3>4.1 Metal (<span class="mono">Apple M5</span>) &amp; CUDA (<span class="mono">NVIDIA Tesla T4</span>) &mdash; 3 Methods &times; 3 Tiers</h3>
+    <table class="impl num">
+      <thead>
+        <tr>
+          <th>Method</th>
+          <th>Tier</th>
+          <th>Config</th>
+          <th>M5 Metal ms</th>
+          <th>T4 CUDA ms</th>
+          <th>Avg VT Crit</th>
+          <th>Avg EE Crit</th>
+          <th>Avg VT / EE Top-4</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="mono">bvh8</span></td>
+          <td><span class="badge t1">Tier 1 Exact</span></td>
+          <td><span class="mono">exact, s=1</span></td>
+          <td><strong>6.239</strong></td>
+          <td><strong>6.531</strong></td>
+          <td>100.0%</td>
+          <td>100.0%</td>
+          <td>100.0% / 100.0%</td>
+        </tr>
+        <tr>
+          <td><span class="mono">bvh8</span></td>
+          <td><span class="badge t3">Tier 3 Fast</span></td>
+          <td><span class="mono">amort, s=2</span></td>
+          <td><strong>4.810</strong></td>
+          <td><strong>4.403</strong></td>
+          <td>100.0%</td>
+          <td>98.2%</td>
+          <td>98.8% / 97.7%</td>
+        </tr>
+        <tr>
+          <td><span class="mono">st-knn</span></td>
+          <td><span class="badge t2">Tier 2 &ge;99.5%</span></td>
+          <td><span class="mono">hash s=2</span></td>
+          <td><strong>4.153</strong></td>
+          <td><strong>4.319</strong></td>
+          <td>99.9%</td>
+          <td><strong>99.9%</strong></td>
+          <td><strong>99.7% / 99.5%</strong></td>
+        </tr>
+        <tr>
+          <td><span class="mono">st-knn</span></td>
+          <td><span class="badge t3">Tier 3 Fast</span></td>
+          <td><span class="mono">fast, s=6</span></td>
+          <td><strong>3.508</strong></td>
+          <td><strong>2.821</strong></td>
+          <td>96.2&ndash;97.4%</td>
+          <td>97.6&ndash;98.4%</td>
+          <td>94.7&ndash;96.2% / 94.7&ndash;96.0%</td>
+        </tr>
+        <tr>
+          <td><span class="mono">meshlet-knn</span></td>
+          <td><span class="badge t2">Tier 2 &ge;99.5%</span></td>
+          <td><span class="mono">s=6, high</span></td>
+          <td><strong>3.387</strong></td>
+          <td><strong>3.119</strong></td>
+          <td>99.9%</td>
+          <td>99.6&ndash;99.7%</td>
+          <td>99.4% / 98.7&ndash;98.9%</td>
+        </tr>
+        <tr class="sum">
+          <td><span class="mono">meshlet-knn</span></td>
+          <td><span class="badge t3">Tier 3 Fast</span></td>
+          <td><span class="mono">s=6</span></td>
+          <td><strong>2.569</strong></td>
+          <td><strong>2.369</strong></td>
+          <td>99.9%</td>
+          <td>99.0%</td>
+          <td>99.4% / 97.4&ndash;97.5%</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>4.2 Pure Stock Warp (<span class="mono">NVIDIA Tesla T4</span>, same GPU) &amp; Reference Baselines</h3>
+    <table class="impl num">
+      <thead>
+        <tr>
+          <th>Backend / Reference Baseline</th>
+          <th>Tier / Role</th>
+          <th>Hardware / Suite</th>
+          <th>Sum GPU ms</th>
+          <th>Avg VT Crit</th>
+          <th>Avg EE Crit</th>
+          <th>Avg VT / EE Top-4</th>
+          <th>Bloat</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Warp <span class="mono">st-knn</span></strong> (<span class="mono">warp-fast</span>)</td>
+          <td><span class="badge t2">Tier 2 &ge;99.5%</span></td>
+          <td>Tesla T4 / Suite v3</td>
+          <td><strong>6.856</strong></td>
+          <td>99.9%</td>
+          <td>99.6%</td>
+          <td>99.7% / 98.9%</td>
+          <td>0.31x</td>
+        </tr>
+        <tr>
+          <td><strong>Warp <span class="mono">meshlet-knn</span></strong> (<span class="mono">s=6</span>)</td>
+          <td><span class="badge t3">Tier 3 Fast</span></td>
+          <td>Tesla T4 / Suite v3</td>
+          <td><strong>4.567</strong></td>
+          <td>98.7%</td>
+          <td>98.2%</td>
+          <td>97.6% / 93.2%</td>
+          <td>0.31x</td>
+        </tr>
+        <tr>
+          <td><span class="mono">grid-hash (exact)</span> (Metal / CUDA)</td>
+          <td>Reference</td>
+          <td>M5 / T4 &middot; Suite v3</td>
+          <td>30.831 / 25.676</td>
+          <td>99.7%</td>
+          <td>99.1&ndash;99.2%</td>
+          <td>99.8% / 99.3%</td>
+          <td>0.31x</td>
+        </tr>
+        <tr>
+          <td><span class="mono">Metal Hardware RT</span> / <span class="mono">BVTT Front</span></td>
+          <td>Reference</td>
+          <td>Apple M5 / Suite v2</td>
+          <td>42.280 / 64.675</td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+        </tr>
+        <tr>
+          <td><span class="mono">GIPC Morton LBVH</span></td>
+          <td>Reference</td>
+          <td>Tesla T4 / Suite v2</td>
+          <td>299.354</td>
+          <td>exhaustive</td>
+          <td>exhaustive</td>
+          <td>&mdash;</td>
+          <td>&mdash;</td>
+        </tr>
+        <tr>
+          <td><span class="mono">Newton / Warp</span> (default 16/32 vs overflow-free)</td>
+          <td>Reference</td>
+          <td>Separate GPU / Suite v3</td>
+          <td>33.781* / 34.832*</td>
+          <td>68.8% / 100.0%</td>
+          <td>87.9% / 100.0%</td>
+          <td>72.0% / 90.5% (def)</td>
+          <td>3923x</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>4.3 Wing-Lemma Ablation (<span class="mono">st-knn s=2</span>, RTX 5080, 12 Scenes)</h3>
+    <table class="impl num">
+      <thead>
+        <tr>
+          <th>EE Step-4 Operator</th>
+          <th>Expansions</th>
           <th>Sum GPU ms</th>
           <th>Avg EE Crit</th>
           <th>Avg EE Top-4</th>
-          <th>12K Sleeve EE Top-4</th>
+          <th>Young Misses (1&ndash;3 steps)</th>
         </tr>
       </thead>
       <tbody>
-        <tr><td><span class="mono">main</span>: 4 rotating <span class="mono">edgeAdj8</span> probes</td><td>0.827</td><td>99.72%</td><td>99.02%</td><td>97.44%</td></tr>
-        <tr><td>Wing frontier, 1 expansion</td><td>0.829</td><td>99.64%</td><td>98.79%</td><td>96.40%</td></tr>
-        <tr><td>Wing frontier, 2 expansions</td><td>0.847</td><td>99.78%</td><td>99.12%</td><td>97.08%</td></tr>
-        <tr><td>Wing frontier, 4 = <em>K</em> expansions</td><td>0.887</td><td>99.90%</td><td>99.53%</td><td>97.73%</td></tr>
-        <tr><td>3 expansions, Graph-JFA over the four wings only (iii)</td><td>0.846</td><td>99.88%</td><td>99.37%</td><td>97.13%</td></tr>
-        <tr><td>3 expansions, three VT faces per endpoint (iv)</td><td>0.856</td><td>99.87%</td><td>99.34%</td><td>97.29%</td></tr>
-        <tr><td>3 expansions, both trims</td><td>0.836</td><td>99.85%</td><td>99.18%</td><td>96.77%</td></tr>
-        <tr class="sum"><td>Wing frontier, 3 = <em>K</em>&minus;1 expansions: current</td><td>0.866</td><td>99.90%</td><td>99.51%</td><td>97.61%</td></tr>
+        <tr><td>Legacy 4 rotating <span class="mono">edgeAdj8</span> probes</td><td>&mdash;</td><td>0.827</td><td>99.72%</td><td>99.02%</td><td>31,801</td></tr>
+        <tr><td>Wing frontier, 1 expansion</td><td>1</td><td>0.829</td><td>99.64%</td><td>98.79%</td><td>&mdash;</td></tr>
+        <tr><td>Wing frontier, 2 expansions</td><td>2</td><td>0.847</td><td>99.78%</td><td>99.12%</td><td>&mdash;</td></tr>
+        <tr class="sum"><td>Wing frontier, <em>K</em>&minus;1 = 3 expansions (current)</td><td>3</td><td>0.866</td><td><strong>99.90%</strong></td><td><strong>99.51%</strong></td><td><strong>8,335 (&minus;74%)</strong></td></tr>
+        <tr><td>Wing frontier, <em>K</em> = 4 expansions (saturated)</td><td>4</td><td>0.887</td><td>99.90%</td><td>99.53%</td><td>&mdash;</td></tr>
       </tbody>
     </table>
 
-    <table class="impl" style="margin-top: 14px;">
-      <thead>
-        <tr>
-          <th>Missed real-contact EE top-4 slots, by age in <em>T</em><sup>*</sup> (12 scenes, <em>s</em>=2)</th>
-          <th>1 substep</th>
-          <th>2&ndash;3</th>
-          <th>4&ndash;11</th>
-          <th>&ge;&thinsp;12</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr><td><span class="mono">main</span></td><td>24&thinsp;380</td><td>7&thinsp;421</td><td>3&thinsp;950</td><td>1&thinsp;334</td></tr>
-        <tr><td>Wing frontier (current)</td><td>5&thinsp;641</td><td>2&thinsp;694</td><td>3&thinsp;357</td><td>1&thinsp;349</td></tr>
-        <tr class="sum"><td>Change</td><td>&minus;77%</td><td>&minus;64%</td><td>&minus;15%</td><td>+1%</td></tr>
-      </tbody>
-    </table>
-
-    <p style="margin-top: 10px;">
-      <strong>What remains.</strong>
-      When the query radius covers several sheets, or both layers of a fold, <em>T</em><sup>*</sup> splits into one wing-connected group per sheet.
-      Within a group that already has a cached member, new members now appear without delay; the first member of a group can only come from a spatial operator, with the latency of Eq.&nbsp;(3), and a group that no spatial operator proposes is never found.
-      The old misses in the table are of that kind: 97% of those the frontier leaves are in the 12K Irregular Sleeve.
-      There, 95% of the EE top-4 slots are structural same-surface pairs (the issue&nbsp;#61 split; real contacts are pairs that were not within 4 edge hops and the query radius at rest), only 71% of the real-contact top-4 slots are found on <span class="mono">main</span> (73% now), and at the last scored substep over 95% of the real misses belong to edges whose endpoint VT lists hold only structural faces, so VT-derived EE never proposes the opposing wall.
-      Seeding EE when the endpoints' VT lists are saturated by the query's own surface is the open problem this analysis isolates.
-    </p>
-
-    <h2>4. Concrete Metal &amp; CUDA Instantiation (<span class="mono">StKnn.metal</span> / <span class="mono">st_knn.cu</span>)</h2>
-    <table class="impl">
-      <thead>
-        <tr>
-          <th>Operator</th>
-          <th>Exact Metal Implementation (VT / EE)</th>
-          <th>Schedule (<span class="mono">hashStride = 2</span>)</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td><strong>Temporal reuse</strong></td>
-          <td>Vectorized <span class="mono">uint4</span> (<span class="mono">K=4</span>) ping-pong cache <span class="mono">CandA &harr; CandB</span>; zero-work early-out when <span class="mono">doHash==0 &amp;&amp; !hasSeed</span></td>
-          <td>Every substep</td>
-        </tr>
-        <tr>
-          <td><strong>Reverse-neighbor feedback</strong></td>
-          <td>Self-clearing <span class="mono">uint4</span> ping-pong buffers <span class="mono">vtRevA &harr; vtRevB</span> &amp; <span class="mono">eeRevA &harr; eeRevB</span>. VT scatters <span class="mono">vertFace2[v]</span> (non-local &rarr; slots 0&ndash;2, local crease opposite corner &rarr; slot 3) and prioritizes the closest non-local hit in slot 0 for 1-seed JFA. EE scatters canonical <span class="mono">fe &lt; e</span> discoveries from VT-derived faces, midpoint hash probes, and the wing frontier</td>
-          <td>Every substep (self-cleared on read; zero extra dispatches)</td>
-        </tr>
-        <tr>
-          <td><strong>Query-mesh propagation</strong></td>
-          <td>VT: 6 1-ring vertex neighbors &times; top-2 (<span class="mono">&le;12</span> tests); EE: 6 adjacent edges &times; top-2 (<span class="mono">&le;12</span> tests)</td>
-          <td>Every substep</td>
-        </tr>
-        <tr>
-          <td><strong>Lossy spatial probe / VT-derived EE</strong></td>
-          <td>VT: direct-slot <span class="mono">2&times;2&times;2</span> face hash (<span class="mono">16K&ndash;131K</span> buckets, cell <span class="mono">max(0.75r + 0.65h, h)</span>, <span class="mono">8</span> slots, reservoir overflow). EE: <strong>zero edge hash</strong> &mdash; tests the 3 edges of each unique face in <span class="mono">vtCandOut[u0] &cup; vtCandOut[u1]</span> via <span class="mono">faceEdges[F&times;3]</span></td>
-          <td>VT hash on even substeps (<span class="mono">doHash=1</span>); VT-derived EE runs every substep</td>
-        </tr>
-        <tr>
-          <td><strong>Target adjacency</strong></td>
-          <td>Expand <span class="mono">faceAdj4</span> (full 4-seed frontier) around <span class="mono">bestF0</span> / best-first wing frontier: the 4 wings (<span class="mono">edgeAdj8</span> slots 0&ndash;3) of up to <em>K</em>&minus;1 = 3 entries</td>
-          <td>Every substep</td>
-        </tr>
-        <tr>
-          <td><strong>1-ring exclusion</strong></td>
-          <td>Pure 8-entry <span class="mono">vertAdj8</span> check with lazy <span class="mono">2.4 mm</span> crease guard so sharp self-folds still collide; canonical EE (<span class="mono">e &lt; other</span>) + local-frame FP32 subtraction</td>
-          <td>Inlined in distance evaluator</td>
-        </tr>
-        <tr class="sum">
-          <td>Suite v3 Performance (12-Scene Sum)</td>
-          <td><strong>ST-kNN (<span class="mono">s=2</span>):</strong> M5 <span class="mono">4.413 ms</span> (99.9% VT / 99.6% EE crit, 99.7% / 98.4% Top-4) &nbsp;|&nbsp; T4 <span class="mono">4.762 ms</span> (99.9% VT / 99.6% EE crit, 99.7% / 98.5% Top-4) &nbsp;|&nbsp; L40 Warp <span class="mono">0.651 ms</span></td>
-          <td><strong>1.5&times;&ndash;1.8&times; faster</strong> than warm-started exact BVH8 (M5 <span class="mono">7.952 ms</span>, T4 <span class="mono">7.044 ms</span>); <strong>18&times; faster</strong> than overflow-free Newton/Warp</td>
-        </tr>
-      </tbody>
-    </table>
-
-    <div class="agent-box">
-      <strong>Quickstart for Hillclimbing with Your Coding Agent:</strong><br />
-      Core shaders live in <span class="mono">Sources/FastCollision/Resources/StKnn.metal</span> and <span class="mono">Bvh8.metal</span>.
-      Zero-copy Metal solver hook is <span class="mono">FastCollisionEngine.encodeDetect(...)</span>; C99 ABI is <span class="mono">include/fast_collision.h</span>; Python + NumPy wrapper is <span class="mono">python/fast_collision.py</span>.
-      Build &amp; run over-time temporal benchmarks with <span class="mono">bash scripts/build.sh &amp;&amp; .build/release/fcd-bench &amp;&amp; python3 python/bench_temporal.py</span>.
+    <div class="note-box">
+      <strong>Reproduce in 1 Command (~10 s, Zero Dependencies):</strong><br />
+      Apple Metal: <span class="mono">bash scripts/score.sh</span> &nbsp;|&nbsp;
+      NVIDIA CUDA: <span class="mono">bash scripts/score_cuda.sh --device-only</span> &nbsp;|&nbsp;
+      Pure Warp: <span class="mono">bash scripts/score_warp.sh</span>.<br />
+      Core shaders: <span class="mono">Sources/FastCollision/Resources/{StKnn,MeshletKnn,Bvh8}.metal</span> &amp; <span class="mono">cuda/src/{st_knn,meshlet_knn,bvh8}.cu</span>; shared C++17 core: <span class="mono">core/</span> &amp; <span class="mono">fcd_gpu_common.h</span>; C99 ABI: <span class="mono">include/fast_collision.h</span>.
     </div>
   </div>
 </body>

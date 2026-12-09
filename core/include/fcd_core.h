@@ -326,6 +326,19 @@ static inline void fcd_core_prepare_st_step(
     if (out_cfl_check) *out_cfl_check = cfl_check;
 }
 
+/* A wider query can admit new pairs even when the motion check sees a still mesh.
+ * Compare against the last query, including reuse steps that can evict candidates
+ * on a shrink. Only promote a scheduled motion check, so stride zero stays hash-free. */
+static inline void fcd_core_track_st_radius(
+    float* io_last_radius, FcdStParams* io_params, int32_t* io_cfl_check
+) {
+    if (*io_cfl_check && io_params->queryRadius > *io_last_radius) {
+        io_params->doHash = 2u;  /* Refresh the hash and save positions for the next motion check. */
+        *io_cfl_check = 0;
+    }
+    *io_last_radius = io_params->queryRadius;
+}
+
 #ifdef __cplusplus
 }
 #endif

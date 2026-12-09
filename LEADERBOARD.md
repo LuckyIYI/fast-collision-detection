@@ -38,17 +38,17 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
 |---|---|---|---:|---:|---:|---:|---:|---|
-| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.531 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **6.711 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.403 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.567 ms** | 100.0% | 98.2% | 98.8% | 97.7% | PASS |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.319 ms** | 99.9% | 99.9% | 99.7% | 99.5% | PASS |
-| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **2.821 ms** | 97.4% | 98.4% | 96.2% | 96.0% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.448 ms** | 99.9% | 99.9% | 99.7% | 99.5% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **2.999 ms** | 97.5% | 98.4% | 96.2% | 96.0% | PASS |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.462 ms** | 99.9% | 99.7% | 99.4% | 98.9% | PASS |
-| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.337 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.119 ms** | 99.9% | 99.7% | 99.4% | 98.9% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **2.369 ms** | 99.9% | 99.0% | 99.4% | 97.5% | PASS |
 
-*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `5.110 ms`, `100.0% VT / 99.9% EE` Crit, `99.9% / 99.6%` Top-4.)*
+*(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `5.270 ms`, `100.0% VT / 99.9% EE` Crit, `99.9% / 99.6%` Top-4.)*
 
 ---
 
@@ -60,13 +60,13 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 | `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `bvh8` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
-| `st-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
-| `st-knn` | Tier 3 (`≥95%`) | `4-lane tile` | **7.319 ms** | 99.9% | 99.4% | 99.7% | 98.8% | PASS |
+| `st-knn` | Tier 2 (`≥99.5%`) | `warp-fast` | **6.856 ms** | 99.9% | 99.6% | 99.7% | 98.9% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **4.567 ms** | 98.7% | 98.2% | 97.6% | 93.2% | PASS |
 
-*(For contributor-reported NVIDIA L40 Warp numbers at PR #56 — `0.651 ms` — see [docs/warp.md](docs/warp.md).)*
+*(Also tracked in `bench_warp.py`: default `warp` Tier 2 with step-4 expansion = `7.753 ms`, `99.9% VT / 99.7% EE` Crit, `99.7% / 99.1%` Top-4. For contributor-reported NVIDIA L40 Warp numbers at PR #56 — `0.651 ms` — see [docs/warp.md](docs/warp.md).)*
 
 ---
 
@@ -74,8 +74,8 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 | Baseline | Hardware / Suite | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (12) | **30.831 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
-| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (12) | **25.676 ms** | 99.7% | 99.1% | 99.8% | 99.3% | 0.31x | PASS |
+| `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (12) | **30.831 ms** | 99.7% | 99.9% | 99.8% | 99.9% | 0.31x | PASS |
+| `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (12) | **26.656 ms** | 99.7% | 99.9% | 99.8% | 99.9% | 0.31x | PASS |
 | `Metal Hardware RT` (`baselines/metal_rt/`) | Apple M5 / Suite v2 (9) | **42.280 ms** | — | — | — | — | — | REF |
 | `BVTT Front Tracking` (`baselines/bvtt_front/`) | Apple M5 / Suite v2 (9) | **64.675 ms** | — | — | — | — | — | REF |
 | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`) | Tesla T4 / Suite v2 (9) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |

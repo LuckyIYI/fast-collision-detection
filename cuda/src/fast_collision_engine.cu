@@ -97,6 +97,7 @@ public:
     uint32_t maxEePairs = 0;
     uint32_t hashBuckets = 16384;
     uint32_t stepCounter = 0;
+    uint32_t stDetectCount = 0;
     uint32_t bvhDetectCount = 0;
     uint32_t lastBvhDetectStep = 0;
 
@@ -130,6 +131,7 @@ public:
     uint32_t* d_stLongState = nullptr;
     uint32_t* d_stLongEdgeQueue = nullptr;
     bool      stHashStateMayBeSet = false;
+    float     lastStRadius = 0.0f;
 
     // BVH8 state buffers
     Bvh8CudaParams bvh8FaceU{};
@@ -540,6 +542,7 @@ public:
         ok = cudaOk(cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_bvh8FastFlag, 0, sizeof(uint32_t), stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_stDoHashFlag, 0, 4 * sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_stLongState, 0, 2 * sizeof(uint32_t), stream)) && ok;
         if (d_bvh8PrevVt && d_bvh8PrevEe) {
             ok = cudaOk(cudaMemsetAsync(d_bvh8PrevVt, 0xFF, static_cast<size_t>(mesh.vertexCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
             ok = cudaOk(cudaMemsetAsync(d_bvh8PrevEe, 0xFF, static_cast<size_t>(mesh.edgeCount) * bvhTopK * sizeof(uint32_t), stream)) && ok;
@@ -549,9 +552,11 @@ public:
         }
         ok = cudaOk(cudaStreamSynchronize(stream)) && ok;
         stHashStateMayBeSet = false;
+        lastStRadius = 0.0f;
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
         stepCounter = 0u;
+        stDetectCount = 0u;
         bvhDetectCount = 0u;
         return ok;
     }
@@ -674,15 +679,17 @@ public:
         }
 
         // ST-kNN backend
+        ++stepCounter;
         StCudaParams stU{};
         uint32_t pingIdx = 0u;
         int32_t cflCheckInt = 0;
         fcd_core_prepare_st_step(
-            &stepCounter, config.hash_stride,
+            &stDetectCount, config.hash_stride,
             mesh.vertexCount, mesh.faceCount, mesh.edgeCount, hashBuckets,
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         );
+        fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt);
         const bool doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0u;
         const bool cflCheck = (cflCheckInt != 0);
         bool forgetBuild = false;

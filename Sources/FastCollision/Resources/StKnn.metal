@@ -28,6 +28,10 @@ inline float3 readV3(device const float* arr, uint idx) {
     return float3(arr[o], arr[o + 1u], arr[o + 2u]);
 }
 
+// True if any component is NaN or Inf. Apply it to loaded values: fast math may assume
+// that computed values are finite.
+inline bool stNonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
+
 inline void writeV3(device float* arr, uint idx, float3 p) {
     uint o = idx * 3u;
     arr[o] = p.x;
@@ -68,6 +72,7 @@ kernel void st_cfl_check(
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
         atomic_store_explicit(&doHashFlag[next], 0u, memory_order_relaxed);
         atomic_store_explicit(&indirectArgs[next * 4u], 0u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[(2u + slot) * 4u], 0u, memory_order_relaxed);
         atomic_store_explicit(&indirectArgs[(2u + next) * 4u], 0u, memory_order_relaxed);
     }
     bool moved = false;
@@ -77,8 +82,12 @@ kernel void st_cfl_check(
         if (kRemap) {
             writeV3(stPos, v, p);
         }
-        float3 dp = p - prevPos4[v].xyz;
-        moved = (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius);
+        float3 prev = prevPos4[v].xyz;
+        float3 dp = p - prev;
+        // A non-finite position, in this frame or stored from an earlier one, also counts as moved.
+        // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
+        moved = (dot(dp, dp) > 0.25f * u.queryRadius * u.queryRadius) ||
+                stNonFinite3(p) || stNonFinite3(prev);
     }
     if (simd_any(moved) && lane == 0u) {
         uint clearTg = (((u.hashBuckets + 3u) >> 2u) + 255u) >> 8u;
@@ -107,6 +116,7 @@ kernel void st_clear_hash(
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
         atomic_store_explicit(&doHashFlag[next], 0u, memory_order_relaxed);
         atomic_store_explicit(&indirectArgs[next * 4u], 0u, memory_order_relaxed);
+        atomic_store_explicit(&indirectArgs[(2u + slot) * 4u], 0u, memory_order_relaxed);
         atomic_store_explicit(&indirectArgs[(2u + next) * 4u], 0u, memory_order_relaxed);
         if (forgetBuild != 0u) {
             atomic_store_explicit(&doHashFlag[slot], 0u, memory_order_relaxed);
@@ -193,8 +203,10 @@ kernel void st_pack_insert_hash(
         }
         base = simd_broadcast_first(base);
         if (isLong) {
-            uint ofs = popcount(mask & ((1u << lane) - 1u));
-            longEdgeQueue[base + ofs] = gid;
+            uint qIdx = base + popcount(mask & ((1u << lane) - 1u));
+            if (qIdx < u.edgeCount) {
+                longEdgeQueue[qIdx] = gid;
+            }
         }
     }
 
@@ -804,6 +816,7 @@ kernel void st_prop_ee_long(
     uint tgId [[threadgroup_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
+    if (tgId >= u.edgeCount) return;
     uint e = longEdgeQueue[tgId];
     uint extE = kRemap ? edgePerm[e] : e;
     uint effDoHash = kAlwaysHash ? 1u : doHashFlag[u.detectCount & 1u];

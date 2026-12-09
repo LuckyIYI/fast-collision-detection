@@ -1,6 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#include "fcd_gpu_common.h"
+
 struct GridHashParams {
     uint  vertexCount;
     uint  faceCount;
@@ -78,41 +80,14 @@ inline float gridTriangleDistSq(float3 p, float3 a, float3 b, float3 c) {
 }
 
 inline float gridSegmentDistSq(float3 p1, float3 q1, float3 p2, float3 q2) {
+    // Shared scale-relative form: an absolute parallel threshold on `a*e - b*b` treats every
+    // pair of sub-centimetre edges as parallel and returns the wrong closest points.
     float3 d1 = q1 - p1;
     float3 d2 = q2 - p2;
-    float3 r  = p1 - p2;
     float a = dot(d1, d1);
     float e = dot(d2, d2);
-    float f = dot(d2, r);
-    float s = 0.0f;
-    float t = 0.0f;
-    if (a <= 1e-12f && e <= 1e-12f) {
-        return dot(r, r);
-    }
-    if (a <= 1e-12f) {
-        t = clamp(f / e, 0.0f, 1.0f);
-    } else {
-        float c = dot(d1, r);
-        if (e <= 1e-12f) {
-            s = clamp(-c / a, 0.0f, 1.0f);
-        } else {
-            float b = dot(d1, d2);
-            float denom = a * e - b * b;
-            if (denom > 1e-12f) {
-                s = clamp((b * f - c * e) / denom, 0.0f, 1.0f);
-            }
-            t = (b * s + f) / e;
-            if (t < 0.0f) {
-                t = 0.0f;
-                s = clamp(-c / a, 0.0f, 1.0f);
-            } else if (t > 1.0f) {
-                t = 1.0f;
-                s = clamp((b - c) / a, 0.0f, 1.0f);
-            }
-        }
-    }
-    float3 diff = (p1 + d1 * s) - (p2 + d2 * t);
-    return dot(diff, diff);
+    return fcd_edge_dist_sq_st(p1, d1, a, (a > 1e-12f) ? 1.0f / a : 0.0f,
+                               p2, d2, e, (e > 1e-12f) ? 1.0f / e : 0.0f);
 }
 
 inline bool gridIsInAdj8(uint vid, uint4 adj0, uint4 adj1) {

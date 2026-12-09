@@ -154,6 +154,7 @@ public final class FastCollisionEngine {
     /// `bufStDoHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
     /// from an earlier step.
     private var stHashStateMayBeSet = false
+    private var lastStRadius: Float = 0
     private let bufVtCandA: MTLBuffer
     private let bufVtCandB: MTLBuffer
     private let bufEeCandA: MTLBuffer
@@ -211,6 +212,7 @@ public final class FastCollisionEngine {
     private let bufStandaloneCounters: MTLBuffer
 
     public private(set) var stepCounter: UInt32 = 0
+    private var stDetectCount: UInt32 = 0
     private var bvhDetectCount: UInt32 = 0
     private var lastBvhDetectStep: UInt32 = 0
 
@@ -680,8 +682,10 @@ public final class FastCollisionEngine {
             indPtr[slot * 4 + 3] = 0
         }
         stHashStateMayBeSet = false
+        lastStRadius = 0
         meshletKnn?.reset()
         stepCounter = 0
+        stDetectCount = 0
         bvhDetectCount = 0
     }
 
@@ -800,7 +804,8 @@ public final class FastCollisionEngine {
             let qTgSize = 128
             var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
             let eeTgCount = (e + qTgSize - 1) / qTgSize
-            enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
+            let psoQuery = qR < FCD_BVH8_BOX_TEST_RADIUS ? pipelines.psoBvh8QueryBothBox : pipelines.psoBvh8QueryBoth
+            enc.setComputePipelineState(psoQuery)
             enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
             enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
             enc.setBytes(&vtTgCount, length: 4, index: 2)
@@ -882,7 +887,7 @@ public final class FastCollisionEngine {
                     enc.memoryBarrier(scope: .buffers)
                 }
 
-                enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
+                enc.setComputePipelineState(psoQuery)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
                 enc.setBytes(&vtTgCount, length: 4, index: 2)
@@ -1021,14 +1026,16 @@ public final class FastCollisionEngine {
         }
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
+        stepCounter &+= 1
         var pingIdx: UInt32 = 0
         var cflCheckInt: Int32 = 0
         fcd_core_prepare_st_step(
-            &stepCounter, UInt32(max(0, config.hashStride)),
+            &stDetectCount, UInt32(max(0, config.hashStride)),
             UInt32(v), UInt32(f), UInt32(e), hashBuckets,
             qR, mesh.avgEdgeLen, maxVt, maxEe,
             &stU, &pingIdx, &cflCheckInt
         )
+        fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt)
         let doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
         if config.fastBudget {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
@@ -1081,7 +1088,7 @@ public final class FastCollisionEngine {
                 enc.setBuffer(stPos, offset: 0, index: 6)
                 enc.setBuffer(vertPerm, offset: 0, index: 7)
             }
-            enc.dispatchThreadgroups(MTLSize(width: (v + 255) / 256, height: 1, depth: 1),
+            enc.dispatchThreadgroups(MTLSize(width: max(1, (v + 255) / 256), height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
             stHashStateMayBeSet = true

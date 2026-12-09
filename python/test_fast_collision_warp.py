@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import warp as wp
 
-from fast_collision_warp import WarpCollisionDetector, group_minimum
+from fast_collision_warp import SerialWarpCollisionDetector, WarpCollisionDetector, group_minimum
 from test_warp_geometry import edge_reference, triangle_reference
 from warp_collision_base import build_topology
 
@@ -198,3 +198,27 @@ def test_invalid_inputs():
     invalid[0, 0] = np.nan
     with pytest.raises(ValueError, match="finite"):
         detector.detect(invalid)
+
+
+@pytest.mark.parametrize("merged_expansion", [True, False])
+def test_serial_reference(merged_expansion):
+    """Run the serial CPU reference of the same kernels through the contact checks."""
+    positions, faces = layered_grid()
+    detector = SerialWarpCollisionDetector(positions, faces, merged_expansion=merged_expansion)
+    for _ in range(4):
+        detector.encode(detector.positions)
+        vertex_pairs, edge_pairs = validate_pairs(detector, positions, faces)
+    np.testing.assert_array_less(0, len(vertex_pairs))
+    np.testing.assert_array_less(0, len(edge_pairs))
+    positions = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0)]
+    faces = [(0, 1, 2)]
+    for layer in range(1, 9):
+        first = len(positions)
+        positions.extend([(-0.02, -0.02, layer * 0.001), (0.02, -0.02, layer * 0.001), (0, 0.02, layer * 0.001)])
+        faces.append((first, first + 1, first + 2))
+    positions, faces = np.asarray(positions, np.float32), np.asarray(faces, np.int32)
+    detector = SerialWarpCollisionDetector(positions, faces, query_radius=0.01, merged_expansion=merged_expansion)
+    for _ in range(12):
+        detector.encode(detector.positions)
+    vertex_pairs, _ = validate_pairs(detector, positions, faces)
+    np.testing.assert_array_equal(np.sort(vertex_pairs[vertex_pairs[:, 0] == 0, 1]), [1, 2, 3, 4])

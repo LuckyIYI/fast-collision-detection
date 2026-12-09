@@ -43,7 +43,7 @@ Topology and query radius are fixed at construction. Device input must be a cont
 - Apply the benchmark's capped one-ring rule: the first eight neighbors in edge order define adjacency, and adjacent nonincident pairs are accepted only below distance `0.0024` in input coordinate units.
 - Recompute distances against the current positions before emitting any cached contact.
 
-The candidate search is approximate. It does not enumerate every pair within the radius, guarantee exact top-four recall, or perform continuous collision detection. Cold starts, new contacts, rapid deformation, and dense or irregular folds can miss contacts. The report includes both the benchmark's three-frame temporal recall and single-frame recall; these are different guarantees. Results can vary slightly because hash reservoirs and reverse hints use atomics.
+The candidate search is approximate. It does not enumerate every pair within the radius, guarantee exact top-four recall, or perform continuous collision detection. Cold starts, new contacts, rapid deformation, and dense or irregular folds can miss contacts. The report includes both the benchmark's three-frame temporal recall and single-frame recall; these are different guarantees. Results can vary slightly because hash reservoirs use atomics; reverse hints do not depend on thread order (see below).
 
 ## Implementation
 
@@ -52,13 +52,17 @@ Each step launches four kernels:
 1. Clear output/hash counters, advance GPU temporal state, and check displacement since the most recent hash refresh.
 2. Refresh an eight-slot rotating face hash every second step, or sooner when displacement exceeds half the query radius.
 3. Propagate vertex-triangle candidates from temporal contacts, neighboring vertices, face adjacency, the hash, and reverse hints. Expand the selected frontier and compact the final top four.
-4. Derive edge candidates from current vertex contacts, temporal edge contacts, graph neighbors, and reverse hints; apply canonical ownership and compact the final top four.
+4. Derive edge candidates from current vertex contacts, temporal edge contacts, graph neighbors, and reverse hints; apply canonical ownership. After the four threads merge their lists, two of them expand the nearest partner and two a rotating runner-up by one edge-adjacency ring (CUDA ST-kNN's step 4), then compact the final top four.
 
 Four threads cooperate on each query, with one thread in each of four warps. Each warp visits 32 neighboring queries along the same candidate path. Rechecked temporal candidates supply a shared distance bound before new candidates are tested. A small struct carries distance and integer ID together through selection, replacing separate general axis reductions. Fixed-length candidate loops unroll, triangle-frontier expansion uses bounding-box rejection, and a zero fourth-nearest distance skips further distance evaluations because no candidate can improve that bound. Edge reverse hints still scatter before this rejection.
 
-Explicit register selection avoids dynamic vector indexing spills, and separate candidate loops avoid running hash loops on inactive steps. Device state is double-buffered. Reverse hints persist as candidates and are checked against current geometry; retaining them avoids clearing a large hint array each step. Closest nonlocal vertex hits are prioritized for propagation across creases, and rotating secondary edge probes improve coverage on irregular meshes.
+Explicit register selection avoids dynamic vector indexing spills, and separate candidate loops avoid running hash loops on inactive steps. Device state is double-buffered. Reverse hints are checked against current geometry and cleared when read, so each lives one step. Writers store a key with `atomic_max`, so the surviving hint is the same whatever order threads run in; the key is a per-step scramble of the writer's edge ID or hint face ID, so no writer is always preferred. With `atomic_exch` the last writer won, and in the serial CPU reference EE critical recall moved by up to 0.3 points between query orders. Closest nonlocal vertex hits are prioritized for propagation across creases, and rotating secondary edge probes improve coverage on irregular meshes.
 
 Two setup tables are ordered by rest geometry rather than by the caller's numbering, with the same rules as the shared C++ core (`buildVertFace2` and `buildEdgeAdj8`, PR #76). [`python/warp_rest_topology.py`](../python/warp_rest_topology.py) builds them in NumPy. Each edge's six direct neighbors alternate between its two endpoints (wing edges first, then the straightest), and its two jumps continue straight on; each vertex's two reverse-hint faces are its widest corner and the face most opposed to it. The tables equal the C++ ones entry for entry, and renumbering vertices or reordering faces does not change which neighbors are searched.
+
+`WarpCollisionDetector(..., merged_expansion=False)` skips the step-4 expansion: fewer edge evaluations and one less cross-thread exchange, with lower EE recall. `bench_warp.py --backends warp-fast` measures that configuration.
+
+`SerialWarpCollisionDetector` runs the same kernel source on Warp's CPU device. Each query's four lanes keep separate lists in one thread and merge in the same order as the four CUDA threads, so recall can be checked without a GPU. It is slow and is not a CPU detector.
 
 The implementation uses the standard Warp wheel; it does not require the optional `intersection-next` branch or a native Warp rebuild.
 
@@ -85,7 +89,7 @@ Timing is the median of three samples, each averaging five complete steady-state
 
 ## Validation
 
-The test suite checks random, parallel, and degenerate distance primitives against independent double-precision geometry, exact top-four selection on an unambiguous case, all eight adjacency slots, partial thread blocks, canonical and unique outputs, graph replay, reset, input validation, and teleporting previously contacting surfaces apart. It also proves that the off-stride hash path is skipped without motion and forced after motion. A direct cooperative-selection test covers warp boundaries, padded queries, absent contacts, ties, duplicates, and IDs too large for exact float32 representation. The existing CUDA topology and ownership regressions pass alongside these tests.
+The test suite checks random, parallel, and degenerate distance primitives against independent double-precision geometry, exact top-four selection on an unambiguous case, all eight adjacency slots, partial thread blocks, canonical and unique outputs, graph replay, reset, input validation, and teleporting previously contacting surfaces apart. It also proves that the off-stride hash path is skipped without motion and forced after motion. A direct cooperative-selection test covers warp boundaries, padded queries, absent contacts, ties, duplicates, and IDs too large for exact float32 representation. The existing CUDA topology and ownership regressions pass alongside these tests. Two sets of tests run without a GPU: `test_serial_reference` passes the serial CPU reference through the contact checks in both configurations, and `test_warp_rest_topology.py` checks the rest-geometry tables.
 
 ## Measurements
 

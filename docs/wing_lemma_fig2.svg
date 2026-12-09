@@ -1,0 +1,159 @@
+<svg viewBox="0 0 1050 320" xmlns="http://www.w3.org/2000/svg" style="background:#ffffff;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;">
+  <defs>
+    <marker id="v3-ak" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#475569" />
+    </marker>
+    <marker id="v3-ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#dc2626" />
+    </marker>
+    <marker id="v3-ao" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#ea580c" />
+    </marker>
+    <marker id="v3-at" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0d9488" />
+    </marker>
+    <marker id="v3-ab" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#2563eb" />
+    </marker>
+  </defs>
+
+  <!-- Vertical divider -->
+  <line x1="525" y1="30" x2="525" y2="306" stroke="#e4e4e7" stroke-width="1" />
+
+  <!-- Panel headers -->
+  <text x="262" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(a) Convexity Along Sheet <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">S</tspan></text>
+  <text x="788" y="20" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111111">(b) <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">K</tspan>−1 Wing Expansions (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">K</tspan>=4)</text>
+
+  <!-- ==================== PANEL (a): 3D PERSPECTIVE PROOF ==================== -->
+  <g>
+    <!-- Tilted cloth sheet S -->
+    <polygon points="58,154 486,154 446,282 18,282" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2" />
+    <text x="34" y="272" font-family="Times New Roman,Georgia,serif" font-size="12.5" font-style="italic" fill="#64748b">S</text>
+
+    <!-- 3-triangle strip on sheet S: T1=(V0,V1,V2), T2=(V1,V2,V3), T3=(V2,V3,V4) -->
+    <polygon points="116,184 94,254 220,184" fill="#fef2f2" fill-opacity="0.7" />
+    <polygon points="94,254 220,184 266,254" fill="#fff7ed" fill-opacity="0.75" />
+    <polygon points="220,184 266,254 392,184" fill="#f0fdfa" fill-opacity="0.85" />
+
+    <!-- Outer boundary edges of the 3-triangle strip -->
+    <g stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round">
+      <line x1="116" y1="184" x2="220" y2="184" />
+      <line x1="94" y1="254" x2="266" y2="254" />
+      <line x1="220" y1="184" x2="392" y2="184" />
+    </g>
+
+    <!-- The 4 ranked edges (EXACT SAME COLOR & NAMING AS PANEL b) -->
+    <line x1="116" y1="184" x2="94" y2="254" stroke="#dc2626" stroke-width="4.4" stroke-linecap="round" />
+    <line x1="94" y1="254" x2="220" y2="184" stroke="#ea580c" stroke-width="3.6" stroke-linecap="round" />
+    <line x1="220" y1="184" x2="266" y2="254" stroke="#0d9488" stroke-width="4.2" stroke-linecap="round" />
+    <line x1="266" y1="254" x2="392" y2="184" stroke="#2563eb" stroke-width="4.4" stroke-linecap="round" />
+
+    <!-- Straight segment (a, z) on the sheet -->
+    <line x1="105" y1="219" x2="321" y2="219" stroke="#475569" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#v3-ak)" />
+
+    <!-- Hovering query edge e above g1 -->
+    <line x1="116" y1="62" x2="94" y2="96" stroke="#18181b" stroke-width="4.8" stroke-linecap="round" />
+    <circle cx="116" cy="62" r="3.6" fill="#ffffff" stroke="#18181b" stroke-width="1.7" />
+    <circle cx="94" cy="96" r="3.6" fill="#ffffff" stroke="#18181b" stroke-width="1.7" />
+    <text x="105" y="52" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="14" font-weight="700" font-style="italic" fill="#18181b">e</text>
+
+    <!-- 3D distance rays from e to a (red), p* (teal), z (blue) -->
+    <line x1="105" y1="79" x2="105" y2="212" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#v3-ar)" />
+    <line x1="105" y1="79" x2="239" y2="214" stroke="#0d9488" stroke-width="1.4" stroke-dasharray="3 3" opacity="0.85" />
+    <line x1="105" y1="79" x2="325" y2="216" stroke="#2563eb" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.7" />
+
+    <!-- Distance labels on rays -->
+    <text x="95" y="138" text-anchor="end" font-family="Times New Roman,Georgia,serif" font-size="12" font-style="italic" font-weight="700" fill="#dc2626">d<tspan dy="2.5" font-size="8.5" font-style="normal">1</tspan></text>
+    <text x="162" y="148" text-anchor="end" font-family="Times New Roman,Georgia,serif" font-size="12" font-style="italic" font-weight="700" fill="#0f766e">d(p*)</text>
+    <text x="242" y="128" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="12" font-style="italic" font-weight="700" fill="#1d4ed8">d<tspan dy="2.5" font-size="8.5" font-style="normal">4</tspan></text>
+
+    <!-- Vertices -->
+    <g fill="#ffffff" stroke="#475569" stroke-width="1.4">
+      <circle cx="116" cy="184" r="3.4" stroke="#dc2626" />
+      <circle cx="94" cy="254" r="3.4" stroke="#dc2626" />
+      <circle cx="220" cy="184" r="3.4" stroke="#0d9488" />
+      <circle cx="266" cy="254" r="3.4" stroke="#2563eb" />
+      <circle cx="392" cy="184" r="3.4" stroke="#2563eb" />
+    </g>
+
+    <!-- Key points a (on g1), p* (on wing g3), z (on target g4) -->
+    <circle cx="105" cy="219" r="4.2" fill="#dc2626" stroke="#ffffff" stroke-width="1.3" />
+    <circle cx="243" cy="219" r="4.2" fill="#0d9488" stroke="#ffffff" stroke-width="1.3" />
+    <circle cx="329" cy="219" r="4.2" fill="#2563eb" stroke="#ffffff" stroke-width="1.3" />
+
+    <!-- Crisp short point & edge labels -->
+    <text x="86" y="223" text-anchor="end" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#dc2626">a</text>
+    <text x="255" y="211" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="12.5" font-weight="700" font-style="italic" fill="#0f766e">p*</text>
+    <text x="342" y="224" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#1d4ed8">z</text>
+
+    <text x="90" y="271" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#dc2626">g<tspan dy="2.5" font-size="9" font-style="normal">1</tspan></text>
+    <text x="172" y="199" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="12.5" font-weight="700" font-style="italic" fill="#c2410c">g<tspan dy="2.5" font-size="9" font-style="normal">2</tspan></text>
+    <text x="266" y="271" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#0f766e">g<tspan dy="2.5" font-size="9" font-style="normal">3</tspan></text>
+    <text x="398" y="176" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="13" font-weight="700" font-style="italic" fill="#1d4ed8">g<tspan dy="2.5" font-size="9" font-style="normal">4</tspan></text>
+
+    <!-- Compact legend (a) -->
+    <g transform="translate(40, 303)" font-size="10.8" fill="#3f3f46">
+      <line x1="0" y1="0" x2="16" y2="0" stroke="#475569" stroke-width="1.8" stroke-dasharray="4 2.5" />
+      <text x="21" y="3.5">Segment (<tspan font-family="Times New Roman,Georgia,serif" font-style="italic">a</tspan>, <tspan font-family="Times New Roman,Georgia,serif" font-style="italic">z</tspan>)</text>
+      <text x="160" y="3.5" font-family="Times New Roman,Georgia,serif" font-style="italic" fill="#111111">d<tspan dy="2" font-size="8" font-style="normal">1</tspan><tspan dy="-2"> &lt; d(p*) &lt; d</tspan><tspan dy="2" font-size="8" font-style="normal">4</tspan></text>
+    </g>
+  </g>
+
+  <!-- ==================== PANEL (b): EXACT SAME 3 TRIANGLES, TOP-DOWN WING HOPS ==================== -->
+  <g>
+    <!-- Same 3-triangle strip (top-down view, matching colors & labels) -->
+    <polygon points="602,102 580,234 736,102" fill="#fef2f2" fill-opacity="0.7" />
+    <polygon points="580,234 736,102 802,234" fill="#fff7ed" fill-opacity="0.75" />
+    <polygon points="736,102 802,234 958,102" fill="#f0fdfa" fill-opacity="0.85" />
+
+    <!-- Outer boundary edges -->
+    <g stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round">
+      <line x1="602" y1="102" x2="736" y2="102" />
+      <line x1="580" y1="234" x2="802" y2="234" />
+      <line x1="736" y1="102" x2="958" y2="102" />
+    </g>
+
+    <!-- The exact same 4 edges g1, g2, g3, g4 -->
+    <line x1="602" y1="102" x2="580" y2="234" stroke="#dc2626" stroke-width="4.8" stroke-linecap="round" />
+    <line x1="580" y1="234" x2="736" y2="102" stroke="#ea580c" stroke-width="4.4" stroke-linecap="round" />
+    <line x1="736" y1="102" x2="802" y2="234" stroke="#0d9488" stroke-width="4.2" stroke-linecap="round" />
+    <line x1="802" y1="234" x2="958" y2="102" stroke="#2563eb" stroke-width="4.0" stroke-linecap="round" />
+
+    <!-- 3 wing-expansion hop arrows across each shared triangle -->
+    <path d="M 604 150 Q 636 124 654 156" fill="none" stroke="#ea580c" stroke-width="2.1" marker-end="url(#v3-ao)" />
+    <path d="M 678 176 Q 718 198 754 176" fill="none" stroke="#0d9488" stroke-width="2.1" marker-end="url(#v3-at)" />
+    <path d="M 786 154 Q 828 124 866 154" fill="none" stroke="#2563eb" stroke-width="2.1" marker-end="url(#v3-ab)" />
+
+    <!-- Short hop numbers -->
+    <text x="634" y="130" text-anchor="middle" font-size="11" font-weight="700" fill="#c2410c">1</text>
+    <text x="716" y="204" text-anchor="middle" font-size="11" font-weight="700" fill="#0f766e">2</text>
+    <text x="828" y="130" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">3</text>
+
+    <!-- Vertices -->
+    <g fill="#ffffff" stroke="#475569" stroke-width="1.5">
+      <circle cx="602" cy="102" r="3.8" stroke="#dc2626" />
+      <circle cx="580" cy="234" r="3.8" stroke="#dc2626" />
+      <circle cx="736" cy="102" r="3.8" stroke="#0d9488" />
+      <circle cx="802" cy="234" r="3.8" stroke="#2563eb" />
+      <circle cx="958" cy="102" r="3.8" stroke="#2563eb" />
+    </g>
+
+    <!-- Matching edge labels -->
+    <text x="574" y="172" text-anchor="end" font-family="Times New Roman,Georgia,serif" font-size="14" font-weight="700" font-style="italic" fill="#dc2626">g<tspan dy="3" font-size="9.5" font-style="normal">1</tspan></text>
+    <text x="684" y="146" text-anchor="middle" font-family="Times New Roman,Georgia,serif" font-size="14" font-weight="700" font-style="italic" fill="#c2410c">g<tspan dy="3" font-size="9.5" font-style="normal">2</tspan></text>
+    <text x="758" y="198" text-anchor="end" font-family="Times New Roman,Georgia,serif" font-size="14" font-weight="700" font-style="italic" fill="#0f766e">g<tspan dy="3" font-size="9.5" font-style="normal">3</tspan></text>
+    <text x="908" y="172" text-anchor="start" font-family="Times New Roman,Georgia,serif" font-size="14" font-weight="700" font-style="italic" fill="#1d4ed8">g<tspan dy="3" font-size="9.5" font-style="normal">4</tspan></text>
+
+    <!-- Compact legend (b) -->
+    <g transform="translate(566, 303)" font-size="10.8" fill="#3f3f46">
+      <line x1="0" y1="0" x2="15" y2="0" stroke="#dc2626" stroke-width="3.2" />
+      <text x="20" y="3.5"><tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">1</tspan><tspan dy="-2"> (1st)</tspan></text>
+      <line x1="94" y1="0" x2="109" y2="0" stroke="#ea580c" stroke-width="3.0" />
+      <text x="114" y="3.5"><tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">2</tspan><tspan dy="-2"> (2nd)</tspan></text>
+      <line x1="194" y1="0" x2="209" y2="0" stroke="#0d9488" stroke-width="3.0" />
+      <text x="214" y="3.5"><tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">3</tspan><tspan dy="-2"> (3rd)</tspan></text>
+      <line x1="292" y1="0" x2="307" y2="0" stroke="#2563eb" stroke-width="3.0" />
+      <text x="312" y="3.5"><tspan font-family="Times New Roman,Georgia,serif" font-style="italic">g</tspan><tspan dy="2" font-size="8">4</tspan><tspan dy="-2"> (4th)</tspan></text>
+    </g>
+  </g>
+</svg>

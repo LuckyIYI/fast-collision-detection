@@ -98,7 +98,7 @@ def check_pairs(vt, ee, faces, edges, vertex_count):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenes", nargs="*", type=int, default=list(range(12)))
-    parser.add_argument("--backends", nargs="+", choices=("warp", "meshlet-warp", "st-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
+    parser.add_argument("--backends", nargs="+", choices=("warp", "warp-fast", "meshlet-warp", "st-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
     parser.add_argument("--skip-quality", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--json", type=Path)
@@ -110,7 +110,7 @@ def main():
     wp.init()
     suite = ReferenceSuite()
     root = Path(__file__).resolve().parents[1]
-    sources = ["python/fast_collision_warp.py", "python/warp_collision_base.py", "python/warp_geometry.py",
+    sources = ["python/fast_collision_warp.py", "python/warp_collision_base.py", "python/warp_geometry.py", "python/warp_rest_topology.py",
                "cuda/bench/main.cpp", "cuda/bench/oracle.hpp", "bench/scenes.hpp", ".build/cuda/libFastCollisionCUDA.so"]
     report = {"device": wp.get_device("cuda").name, "warp": wp.__version__, "cpu_before": cpu_state(),
               "python": platform.python_version(), "measured_at": datetime.now(timezone.utc).isoformat(),
@@ -128,6 +128,8 @@ def main():
         for backend in arguments.backends:
             if backend == "warp":
                 detectors[backend] = WarpCollisionDetector(rest, faces, radius)
+            elif backend == "warp-fast":
+                detectors[backend] = WarpCollisionDetector(rest, faces, radius, merged_expansion=False)
             elif backend == "meshlet-warp":
                 detectors[backend] = WarpMeshletCollisionDetector(rest, faces, radius)
             else:
