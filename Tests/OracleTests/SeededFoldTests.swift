@@ -5,17 +5,25 @@ import XCTest
 
 final class SeededFoldTests: XCTestCase {
     func testMotionTriggeredSearchFollowsSlidingFold() throws {
+        try checkSlidingFold(hashStride: 2)
+    }
+
+    func testEveryStepSearchFollowsSlidingFold() throws {
+        try checkSlidingFold(hashStride: 1)
+    }
+
+    private func checkSlidingFold(hashStride: Int) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let radius: Float = 0.0075
         let (rest, faces) = makeSingleLayerCloth(gridN: 20, size: 0.0637)
         let mesh = CollisionMesh(restPositions: rest, faces: faces)
         let config = CollisionConfig(backend: .bvhSeededKnn, queryRadius: radius,
-                                     hashStride: 2, seedRefreshInterval: 4)
+                                     hashStride: hashStride, seedRefreshInterval: 4)
         let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
         var pose = rest
         var pairs = Set<UInt64>()
         // One side slides 4 mm per step, just over the half-radius motion threshold.
-        // The last step has neither a scheduled hash nor a BVH refresh.
+        // The last step is between BVH refreshes for both hash schedules.
         for step in 0...11 {
             let slide = 0.01 + Float(step - 11) * 0.004
             for v in 0..<mesh.vertexCount {
