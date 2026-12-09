@@ -10,6 +10,9 @@
 //   4. Periodic front reset (every 10 steps) prevents unbounded front growth after sheets separate (standard Tang et al.).
 // Runs the canonical Suite v3 (12 scenes) cloth trajectories from Sources/fcd-bench/SuiteScenes.swift,
 // compiled alongside this file by run_bvtt_front.sh.
+// Optional `--pairs-out <path>` also writes the pairs of the first timed run as FCD-PR01
+// (Sources/fcd-bench/BenchInterchange.swift) for `fcd-bench --score-pairs`, which grades them with the
+// frozen oracle. A scene whose front or pair buffer needs more than its cap gets a warning on stderr.
 
 import Foundation
 import Metal
@@ -88,6 +91,21 @@ func buildBinaryBvh(centroids: [SIMD3<Float>]) -> BinaryBvhLayout {
     }
     // Reverse so level 0 is deepest (leaves first), up to root
     return BinaryBvhLayout(nodes: nodes, levelNodes: byDepth.reversed(), rootIdx: root)
+}
+
+/// The first `count` UInt32s of a private buffer, copied in a command buffer of their own (not timed).
+/// The pool frees the staging buffer, which the autoreleased command buffer would otherwise keep alive.
+func readBack(_ queue: MTLCommandQueue, _ src: MTLBuffer, count: Int) -> [UInt32] {
+    guard count > 0 else { return [] }
+    return autoreleasepool {
+        let dst = queue.device.makeBuffer(length: count * 4, options: .storageModeShared)!
+        let cmd = queue.makeCommandBuffer()!
+        let blit = cmd.makeBlitCommandEncoder()!
+        blit.copy(from: src, sourceOffset: 0, to: dst, destinationOffset: 0, size: count * 4)
+        blit.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
+        return Array(UnsafeBufferPointer(start: dst.contents().bindMemory(to: UInt32.self, capacity: count), count: count))
+    }
 }
 
 let metalSource = """
@@ -356,6 +374,14 @@ struct BvttFrontBaseline {
         let psoFront = try device.makeComputePipelineState(function: lib.makeFunction(name: "bvtt_update_front")!)
 
         let scenarios = makeScenarios()
+        // EE pairs need no remapping: extractEdges and CollisionMesh both number edges in order of first appearance.
+        let pairStream = interchangeOption("--pairs-out").map { path -> InterchangeWriter in
+            guard let out = InterchangeWriter(path: path, magic: "FCD-PR01") else {
+                fputs("Error: cannot write pairs to \(path).\n", stderr)
+                exit(2)
+            }
+            return out
+        }
 
         print("# GPU Temporal BVTT Front Tracking Reference Baseline (`\(device.name)`)")
         print("Method: Tang et al. / I-Cloth style binary BVH refit + temporal `(nodeA, nodeB)` BVTT front tracking | Suite v3 (\(scenarios.count) scenes)\n")
@@ -414,6 +440,13 @@ struct BvttFrontBaseline {
             let bufEeCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
             let bufVtOut = device.makeBuffer(length: maxPairs * 8, options: .storageModePrivate)!
             let bufEeOut = device.makeBuffer(length: maxPairs * 8, options: .storageModePrivate)!
+
+            // Counts each kernel asked to write (the counters are shared buffers), against what fits.
+            let capNames = ["face front", "edge front", "VT pair", "EE pair"]
+            let caps = [maxFront, maxFront, maxPairs, maxPairs]
+            var overSteps = [[Int]](repeating: [0, 0, 0], count: 4)
+            var firstOver = [(step: Int, count: UInt32)?](repeating: nil, count: 4)
+            var peak = [UInt32](repeating: 0, count: 4)
 
             let frames = (0..<sc.steps).map { sc.makeFrame($0) }
 
@@ -548,8 +581,23 @@ struct BvttFrontBaseline {
                     cmdF.commit(); cmdF.waitUntilCompleted()
                     fSum += (cmdF.gpuEndTime - cmdF.gpuStartTime) * 1000.0
 
-                    fFrontCnt = min(UInt32(maxFront), bufFCnt.contents().load(as: UInt32.self))
-                    eFrontCnt = min(UInt32(maxFront), bufECnt.contents().load(as: UInt32.self))
+                    let raw = [bufFCnt, bufECnt, bufVtCnt, bufEeCnt].map { $0.contents().load(as: UInt32.self) }
+                    for k in 0..<4 where Int(raw[k]) > caps[k] {
+                        overSteps[k][run] += 1
+                        if run == 0 && firstOver[k] == nil { firstOver[k] = (s, raw[k]) }
+                        peak[k] = max(peak[k], raw[k])
+                    }
+                    if run == 0, let out = pairStream {
+                        for (count, buf) in [(raw[2], bufVtOut), (raw[3], bufEeOut)] {
+                            let n = min(Int(count), maxPairs)
+                            let flat = readBack(queue, buf, count: 2 * n)
+                            out.appendPairs(stride(from: 0, to: 2 * n, by: 2).map { flat[$0] },
+                                            stride(from: 1, to: 2 * n, by: 2).map { flat[$0] })
+                        }
+                    }
+
+                    fFrontCnt = min(UInt32(maxFront), raw[0])
+                    eFrontCnt = min(UInt32(maxFront), raw[1])
                     ping.toggle()
 
                     if run == 2 && s == sc.steps - 1 {
@@ -562,13 +610,24 @@ struct BvttFrontBaseline {
                 medF.append(fSum / Double(sc.steps))
                 medT.append((rSum + fSum) / Double(sc.steps))
             }
+            for k in 0..<4 where overSteps[k] != [0, 0, 0] {
+                let first = firstOver[k].map { "first at step \($0.step) of run 1, needing \($0.count) entries" } ?? "none in run 1"
+                fputs("Warning: \(sc.name): \(capNames[k]) buffer (cap \(caps[k])) overflowed on " +
+                      "\(overSteps[k].map(String.init).joined(separator: "/")) of \(sc.steps) steps in runs 1/2/3 " +
+                      "(\(first); at most \(peak[k]) seen); the excess was dropped.\n", stderr)
+            }
             medR.sort(); medF.sort(); medT.sort()
             sumRefit += medR[1]; sumFront += medF[1]; sumTotal += medT[1]
+            pairStream?.append(medT[1])
             print(String(format: "| %-21s | %dV / %dF / %dE | %8.3f | %14.3f | **%8.3f** | %u / %u | %u / %u |",
                          (sc.name as NSString).utf8String!, vCount, fCount, eCount,
                          medR[1], medF[1], medT[1], lastFFront, lastEFront, lastVt, lastEe))
         }
         print(String(format: "\n**Sum GPU ms (%d scenes):** Refit = `%.3f ms`, Front+Query = `%.3f ms`, **Total = `%.3f ms`**",
                      scenarios.count, sumRefit, sumFront, sumTotal))
+        if let out = pairStream, !out.close() {
+            fputs("Error: writing the pair stream failed.\n", stderr)
+            exit(2)
+        }
     }
 }

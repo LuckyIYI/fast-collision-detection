@@ -4,6 +4,9 @@
 //   - EE: segment ray along p0->p1 against qR-inflated edge AABBs
 // Zero modifications to FastCollision core; runs the canonical Suite v3 (12 scenes) trajectories from
 // Sources/fcd-bench/SuiteScenes.swift, compiled alongside this file by run_metal_rt.sh.
+// Optional `--pairs-out <path>` also writes the pairs of the first timed run as FCD-PR01
+// (Sources/fcd-bench/BenchInterchange.swift) for `fcd-bench --score-pairs`, which grades them with the
+// frozen oracle.
 
 import Foundation
 import Metal
@@ -25,6 +28,21 @@ func extractEdges(_ faces: [UInt32]) -> [UInt32] {
         }
     }
     return edges
+}
+
+/// The first `count` UInt32s of a private buffer, copied in a command buffer of their own (not timed).
+/// The pool frees the staging buffer, which the autoreleased command buffer would otherwise keep alive.
+func readBack(_ queue: MTLCommandQueue, _ src: MTLBuffer, count: Int) -> [UInt32] {
+    guard count > 0 else { return [] }
+    return autoreleasepool {
+        let dst = queue.device.makeBuffer(length: count * 4, options: .storageModeShared)!
+        let cmd = queue.makeCommandBuffer()!
+        let blit = cmd.makeBlitCommandEncoder()!
+        blit.copy(from: src, sourceOffset: 0, to: dst, destinationOffset: 0, size: count * 4)
+        blit.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
+        return Array(UnsafeBufferPointer(start: dst.contents().bindMemory(to: UInt32.self, capacity: count), count: count))
+    }
 }
 
 let metalSource = """
@@ -296,6 +314,14 @@ struct MetalRtBaseline {
         let psoEe = try device.makeComputePipelineState(function: lib.makeFunction(name: "rt_query_ee")!)
 
         let scenarios = makeScenarios()
+        // EE pairs need no remapping: extractEdges and CollisionMesh both number edges in order of first appearance.
+        let pairStream = interchangeOption("--pairs-out").map { path -> InterchangeWriter in
+            guard let out = InterchangeWriter(path: path, magic: "FCD-PR01") else {
+                fputs("Error: cannot write pairs to \(path).\n", stderr)
+                exit(2)
+            }
+            return out
+        }
 
         print("# Apple Metal Hardware RT BVH Reference Baseline (`\(device.name)`)")
         print("Method: Native `MTLAccelerationStructure` refit + `intersection_query<>` | Suite v3 (\(scenarios.count) scenes)\n")
@@ -435,6 +461,13 @@ struct MetalRtBaseline {
                     cmdQ.commit(); cmdQ.waitUntilCompleted()
                     qSum += (cmdQ.gpuEndTime - cmdQ.gpuStartTime) * 1000.0
 
+                    if run == 0, let out = pairStream {
+                        let cnt = bufCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
+                        let nVt = min(Int(cnt[0]), maxVt), nEe = min(Int(cnt[1]), maxEe)
+                        out.appendPairs(readBack(queue, bufVtV, count: nVt), readBack(queue, bufVtF, count: nVt))
+                        out.appendPairs(readBack(queue, bufEe0, count: nEe), readBack(queue, bufEe1, count: nEe))
+                    }
+
                     if run == 2 && s == sc.steps - 1 {
                         let ptr = bufCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
                         lastVt = ptr[0]; lastEe = ptr[1]
@@ -446,11 +479,16 @@ struct MetalRtBaseline {
             }
             medR.sort(); medQ.sort(); medT.sort()
             sumRefit += medR[1]; sumQuery += medQ[1]; sumTotal += medT[1]
+            pairStream?.append(medT[1])
             print(String(format: "| %-21s | %dV / %dF / %dE | %8.3f | %8.3f | **%8.3f** | %u / %u |",
                          (sc.name as NSString).utf8String!, vCount, fCount, eCount,
                          medR[1], medQ[1], medT[1], lastVt, lastEe))
         }
         print(String(format: "\n**Sum GPU ms (%d scenes):** Refit = `%.3f ms`, Query = `%.3f ms`, **Total = `%.3f ms`**",
                      scenarios.count, sumRefit, sumQuery, sumTotal))
+        if let out = pairStream, !out.close() {
+            fputs("Error: writing the pair stream failed.\n", stderr)
+            exit(2)
+        }
     }
 }

@@ -20,17 +20,38 @@ let args = CommandLine.arguments
 if let idx = args.firstIndex(of: "--json"), idx + 1 < args.count {
     jsonOutPath = args[idx + 1]
 }
+// External-detector options shared with fcd-bench-cuda (formats in BenchInterchange.swift): `--export-frames <path>`
+// writes the suite as FCD-FRM1 and exits; `--score-pairs <path>` grades an FCD-PR01 stream under `--label <name>`.
+let pairsPath = interchangeOption("--score-pairs")
+let externalLabel = interchangeOption("--label") ?? "external"
+if let path = interchangeOption("--export-frames") {
+    let exported = pairsPath == nil && exportFrames(makeScenarios(), to: path) {
+        CollisionMesh(restPositions: $0.restPos, faces: $0.faces).edges
+    }
+    if !exported { fputs("ERROR: Frame export failed.\n", stderr) }
+    exit(exported ? 0 : 2)
+}
+var pairInput: PairStreamReader? = nil
+if let path = pairsPath {
+    guard let input = PairStreamReader(path: path) else {
+        fputs("ERROR: Invalid pair stream header.\n", stderr)
+        exit(2)
+    }
+    pairInput = input
+}
+let external = pairInput != nil
 
 guard let device = MTLCreateSystemDefaultDevice() else {
     fputs("ERROR: No Metal device available.\n", stderr)
     exit(2)
 }
 
-print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
-print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n")
+let deviceName = external ? "External detector" : device.name
+print("# FastCollision Benchmark Scoreboard (`\(deviceName)`)")
+print("Independent frozen CPU spatial-hash oracle | \(external ? "External" : "Median-of-3 GPU") timing | 3-substep temporal recall | VT + EE\n")
 
 let scenarios = makeScenarios()
-let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int, meshletHighRecall: Bool, fastBudget: Bool)] = [
+var algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int, meshletHighRecall: Bool, fastBudget: Bool)] = [
     ("bvh8 (exact, s=1)",       .bvh8,       2, 1, false, false),
     ("bvh8 (amort, s=2)",       .bvh8,       2, 2, false, false),
     ("st-knn (hash s=2)",       .stKnn,      2, 1, false, false),
@@ -40,6 +61,7 @@ let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhS
     ("meshlet-knn (s=6)",       .meshletKnn, 1, 1, false, false),
     ("meshlet-knn (s=6, high)", .meshletKnn, 1, 1, true,  false),
 ]
+if external { algoSpecs = [(externalLabel, .stKnn, 1, 1, false, false)] }
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()
 
@@ -67,7 +89,7 @@ for sc in scenarios {
             meshletHighRecall: spec.meshletHighRecall,
             fastBudget: spec.fastBudget
         )
-        let eng = try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
+        let eng = external ? nil : try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
 
         // Median-of-3 runs for stable GPU timing (quality measured on run 0)
         var runAvgMs = [Double]()
@@ -75,14 +97,21 @@ for sc in scenarios {
         var evalN = 0
         var invalidCnt = 0
 
-        for runIdx in 0..<3 {
-            eng.reset()
+        for runIdx in 0..<(external ? 1 : 3) {
+            eng?.reset()
             var msSum = 0.0, msCount = 0
             var recentVt = [Set<UInt64>]()
             var recentEe = [Set<UInt64>]()
 
             for s in 0..<sc.steps {
-                let r = eng.detect(positions: frames[s], queryRadius: sc.queryRadius)
+                let r: (vtV: [UInt32], vtF: [UInt32], ee0: [UInt32], ee1: [UInt32], gpuMs: Double)
+                if let eng = eng {
+                    let d = eng.detect(positions: frames[s], queryRadius: sc.queryRadius)
+                    r = (d.vtV, d.vtF, d.ee0, d.ee1, d.gpuMs)
+                } else {
+                    let p = pairInput!.step(sc.name, s)
+                    r = (p.vtV, p.vtF, p.ee0, p.ee1, 0)
+                }
                 if s >= 5 {
                     msSum += r.gpuMs
                     msCount += 1
@@ -149,7 +178,7 @@ for sc in scenarios {
         }
 
         runAvgMs.sort()
-        let medianMs = runAvgMs[1]
+        let medianMs = external ? pairInput!.sceneMs(sc.name) : runAvgMs[1]
         let vtCrit = 100.0 * vtCritSum / Double(max(1, evalN))
         let eeCrit = 100.0 * eeCritSum / Double(max(1, evalN))
         let vtRec  = 100.0 * vtRecSum  / Double(max(1, evalN))
@@ -181,6 +210,11 @@ for sc in scenarios {
     }
     jsonScenes.append(["name": sc.name, "results": sceneRows])
     print("")
+}
+
+if let input = pairInput, !input.atEnd {
+    fputs("ERROR: Trailing data in pair stream.\n", stderr)
+    exit(3)
 }
 
 print("### Overall PR Summary (Copy-Paste into Your PR)")
@@ -215,7 +249,7 @@ for t in totals {
 
 if let path = jsonOutPath {
     let payload: [String: Any] = [
-        "device": device.name,
+        "device": deviceName,
         "scenes": jsonScenes,
         "summary": jsonSummary,
     ]
