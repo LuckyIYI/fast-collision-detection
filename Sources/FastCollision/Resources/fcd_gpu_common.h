@@ -494,21 +494,40 @@ struct FcdStVtTop4 {
 
 /* ---------- Shared BVH8 Top-K Helper ---------- */
 
-FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_4(FCD_THREAD const float* d) {
-    const uint32_t w0 = (d[1] > d[0]) ? 1u : 0u;
-    const uint32_t w1 = (d[3] > d[2]) ? 3u : 2u;
-    return (d[w1] > d[w0]) ? w1 : w0;
+// Return the selected distance with its slot, preserving the existing tie order.
+// This avoids a dynamic array read after the reduction in both GPU backends.
+FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_4(FCD_THREAD const float* d, FCD_THREAD float& worst) {
+    const bool right0 = d[1] > d[0];
+    const bool right1 = d[3] > d[2];
+    const uint32_t w0 = right0 ? 1u : 0u;
+    const uint32_t w1 = right1 ? 3u : 2u;
+    const float v0 = right0 ? d[1] : d[0];
+    const float v1 = right1 ? d[3] : d[2];
+    const bool right = v1 > v0;
+    worst = right ? v1 : v0;
+    return right ? w1 : w0;
 }
 
-FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_k(FCD_THREAD const float* d, uint32_t k) {
+FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_k(FCD_THREAD const float* d, uint32_t k, FCD_THREAD float& worst) {
     uint32_t w = 0u;
+    worst = d[0];
 #if defined(__CUDACC__)
     #pragma unroll
 #endif
     for (uint32_t i = 1u; i < k; ++i) {
-        if (d[i] > d[w]) w = i;
+        if (d[i] > worst) { w = i; worst = d[i]; }
     }
     return w;
+}
+
+FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_4(FCD_THREAD const float* d) {
+    float worst;
+    return fcd_bvh8_worst_idx_4(d, worst);
+}
+
+FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_k(FCD_THREAD const float* d, uint32_t k) {
+    float worst;
+    return fcd_bvh8_worst_idx_k(d, k, worst);
 }
 
 #endif /* FCD_GPU_COMMON_H */

@@ -1,8 +1,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -426,10 +428,52 @@ static void testGpuMathPrimitives() {
     EXPECT_TRUE(fcd_bvh8_worst_idx_k(bestD2, 4) == 1u);
 }
 
+static void testBvhWorstDistanceSelection() {
+    using namespace metal_mirror;
+    auto check = [](const float* d, uint32_t k) {
+        // Previous index-only reduction: retain its exact tie and NaN behavior.
+        uint32_t expected = 0u;
+        if (k == 4u) {
+            const uint32_t w0 = d[1] > d[0] ? 1u : 0u;
+            const uint32_t w1 = d[3] > d[2] ? 3u : 2u;
+            expected = d[w1] > d[w0] ? w1 : w0;
+        } else {
+            for (uint32_t i = 1u; i < k; ++i) {
+                if (d[i] > d[expected]) expected = i;
+            }
+        }
+        float worst = -1.0f;
+        const uint32_t actual = k == 4u ? fcd_bvh8_worst_idx_4(d, worst)
+                                         : fcd_bvh8_worst_idx_k(d, k, worst);
+        EXPECT_TRUE(actual == expected);
+        EXPECT_TRUE(std::memcmp(&worst, d + expected, sizeof(float)) == 0);
+    };
+    const float values[] = {0.0f, -0.0f, 0.25f, 1.0f,
+        std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()};
+    float d[16];
+    for (float a : values) for (float b : values)
+        for (float c : values) for (float e : values) {
+            d[0] = a; d[1] = b; d[2] = c; d[3] = e;
+            check(d, 4u);
+        }
+    uint32_t seed = 16943u;
+    for (uint32_t k : {8u, 12u, 16u}) {
+        for (uint32_t sample = 0u; sample < 2048u; ++sample) {
+            for (uint32_t i = 0u; i < k; ++i) {
+                seed = seed * 1664525u + 1013904223u;
+                d[i] = sample & 1u ? float((seed >> 16u) & 31u) * 0.125f
+                                   : values[(seed >> 16u) % 6u];
+            }
+            check(d, k);
+        }
+    }
+}
+
 int main() {
     testConfigAndScheduling();
     testMeshAndBvh8Geometry();
     testGpuMathPrimitives();
+    testBvhWorstDistanceSelection();
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d errors\n", g_failures);
         return 1;
