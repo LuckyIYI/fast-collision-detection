@@ -678,7 +678,11 @@ kernel void st_prop_ee(
                         evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, id, edgeGeo, edgePerm, top);
                     }
                 }
-                bool discover = !kBvhSeeds || remote[e];
+                // An unscheduled, motion-triggered hash means the pose outgrew the
+                // last spatial sample. A local BVH shortlist can then miss the
+                // other side of a fold, so search the full short-edge neighborhood.
+                const bool motionTriggered = !alwaysHash && effDoHash != 0u;
+                bool discover = !kBvhSeeds || motionTriggered || remote[e];
                 if (kBvhSeeds && !discover && (u.doHash & FCD_ST_FLAG_COMPONENTS) != 0u) {
                     device const uint* faceComponents = components + u.vertexCount;
                     discover = touchesOtherPiece(vt0, faceComponents, components[u0]) ||
