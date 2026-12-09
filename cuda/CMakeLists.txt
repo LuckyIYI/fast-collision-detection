@@ -112,4 +112,23 @@ if(BUILD_TESTING)
         $<$<CXX_COMPILER_ID:MSVC>:/O2 /W4>
     )
     add_test(NAME fcd-test-core COMMAND fcd-test-core)
+
+    add_executable(fcd-test-cuda
+        ../tests/test_cuda.cpp
+    )
+    target_include_directories(fcd-test-cuda PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(fcd-test-cuda PRIVATE FastCollisionCUDA CUDA::cudart)
+    target_compile_options(fcd-test-cuda PRIVATE
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2 -Wall -Wextra -Werror>
+        $<$<CXX_COMPILER_ID:MSVC>:/O2 /W4>
+    )
+    add_test(NAME fcd-test-cuda COMMAND fcd-test-cuda)
+    set_tests_properties(fcd-test-cuda PROPERTIES
+        RUN_SERIAL TRUE
+        TIMEOUT 120
+        SKIP_RETURN_CODE 77
+    )
 endif()

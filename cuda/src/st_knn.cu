@@ -1092,26 +1092,51 @@ __global__ void __launch_bounds__(128) st_prop_ee_kernel(
         mergeQuadEeTop4(top, trackR2);
     }
 
-    // 4) Post-JFA split-wing 1-ring edge expansion (1 neighbor per lane in parallel)
-    dirty = false;
-    if (active && top.id0 != INVALID_ID && (!fastBudget || sub < 2u)) {
-        const uint32_t seedA = top.id0;
-        const uint32_t rotB = u.edgeProbePhase % 3u;
-        uint32_t seedB = (rotB == 0u) ? top.id1 : ((rotB == 1u) ? top.id2 : top.id3);
-        if (seedB == INVALID_ID) seedB = seedA;
-        const uint32_t seed = (sub < 2u) ? seedA : seedB;
-        const uint32_t slot = (sub + 2u * u.edgeProbePhase) & 7u;
-        const uint32_t ne = __ldg(edgeAdj8 + seed * 8u + slot);
-        if (ne != INVALID_ID) {
-            if (ne < e) {
-                atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + sub) & 3u)], e);
-            } else {
-                dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
+    // 4) Wing frontier (with canonical reverse scatter for ne < e). On a triangulated sheet every
+    //    Top-K edge except the nearest shares a triangle with a strictly closer one (paper Sec. 3),
+    //    so an edge entering the Top-4 is a wing (edgeAdj8 slots 0..3) of an entry closer than it.
+    //    Expand the wings of the closest entry not yet expanded, one wing per lane, once for each of
+    //    the first three entries the list holds here: K-1 expansions find such an edge in the step it
+    //    enters. An entry the frontier itself inserts closer than the remaining ones is expanded first.
+    //    In Tier-3 fastBudget mode, do a single 1-expansion pass on top.id0 (4 wings across 4 lanes).
+    const uint32_t rawExp = active
+        ? ((top.id0 != INVALID_ID ? 1u : 0u) + (top.id1 != INVALID_ID ? 1u : 0u) + (top.id2 != INVALID_ID ? 1u : 0u))
+        : 0u;
+    const uint32_t expansions = fastBudget ? (rawExp > 0u ? 1u : 0u) : rawExp;
+    const uint32_t maxExp = warpMaxU32(expansions);
+    // The second and third entries are the next seeds unless an expansion inserts a closer entry:
+    // read their wings now, so that the later expansions do not wait for the load.
+    const uint32_t seed1 = (expansions > 1u) ? top.id1 : INVALID_ID;
+    const uint32_t seed2 = (expansions > 2u) ? top.id2 : INVALID_ID;
+    const uint32_t wing1 = (seed1 != INVALID_ID) ? __ldg(edgeAdj8 + seed1 * 8u + sub) : INVALID_ID;
+    const uint32_t wing2 = (seed2 != INVALID_ID) ? __ldg(edgeAdj8 + seed2 * 8u + sub) : INVALID_ID;
+    uint32_t exp0 = INVALID_ID, exp1 = INVALID_ID;
+    for (uint32_t j = 0u; j < maxExp; ++j) {
+        dirty = false;
+        if (j < expansions) {
+            // The list is sorted by distance: take its first entry not expanded yet.
+            uint32_t seed = INVALID_ID;
+            if (top.id0 != INVALID_ID && top.id0 != exp0 && top.id0 != exp1) seed = top.id0;
+            else if (top.id1 != INVALID_ID && top.id1 != exp0 && top.id1 != exp1) seed = top.id1;
+            else if (top.id2 != INVALID_ID && top.id2 != exp0 && top.id2 != exp1) seed = top.id2;
+            else if (top.id3 != INVALID_ID && top.id3 != exp0 && top.id3 != exp1) seed = top.id3;
+            if (seed != INVALID_ID) {
+                if (j == 0u) exp0 = seed;
+                else if (j == 1u) exp1 = seed;
+                const uint32_t ne = (seed == seed1) ? wing1
+                                  : ((seed == seed2) ? wing2 : __ldg(edgeAdj8 + seed * 8u + sub));
+                if (ne != INVALID_ID) {
+                    if (ne < e) {
+                        atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + j + sub) & 3u)], e);
+                    } else {
+                        dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
+                    }
+                }
             }
         }
-    }
-    if (__any_sync(0xFFFFFFFFu, dirty)) {
-        mergeQuadEeTop4(top, trackR2);
+        if (__any_sync(0xFFFFFFFFu, dirty)) {
+            mergeQuadEeTop4(top, trackR2);
+        }
     }
 
     // 5) Write eeCandOut and coalesced 1-pair-per-lane emit
@@ -1381,20 +1406,26 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
             }
         }
 
-        // 4) Post-JFA 1-ring edge expansion across lanes 0..3
-        if (top.id0 != INVALID_ID) {
+        // 4) Wing frontier (see st_prop_ee_kernel), one wing per lane 0..3. The list is the same in
+        //    every lane, so the warp runs the expansions in step.
+        const uint32_t expansions = (top.id0 != INVALID_ID ? 1u : 0u) + (top.id1 != INVALID_ID ? 1u : 0u)
+                                  + (top.id2 != INVALID_ID ? 1u : 0u);
+        uint32_t exp0 = INVALID_ID, exp1 = INVALID_ID;
+        for (uint32_t j = 0u; j < expansions; ++j) {
+            uint32_t seed = INVALID_ID;
+            if (top.id0 != INVALID_ID && top.id0 != exp0 && top.id0 != exp1) seed = top.id0;
+            else if (top.id1 != INVALID_ID && top.id1 != exp0 && top.id1 != exp1) seed = top.id1;
+            else if (top.id2 != INVALID_ID && top.id2 != exp0 && top.id2 != exp1) seed = top.id2;
+            else if (top.id3 != INVALID_ID && top.id3 != exp0 && top.id3 != exp1) seed = top.id3;
+            if (seed == INVALID_ID) break;
+            if (j == 0u) exp0 = seed;
+            else if (j == 1u) exp1 = seed;
             dirty = false;
             if (lane < 4u) {
-                const uint32_t seedA = top.id0;
-                const uint32_t rotB = u.edgeProbePhase % 3u;
-                uint32_t seedB = (rotB == 0u) ? top.id1 : ((rotB == 1u) ? top.id2 : top.id3);
-                if (seedB == INVALID_ID) seedB = seedA;
-                const uint32_t seed = (lane < 2u) ? seedA : seedB;
-                const uint32_t slot = (lane + 2u * u.edgeProbePhase) & 7u;
-                const uint32_t ne = __ldg(edgeAdj8 + seed * 8u + slot);
+                const uint32_t ne = __ldg(edgeAdj8 + seed * 8u + lane);
                 if (ne != INVALID_ID) {
                     if (ne < e) {
-                        atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + lane) & 3u)], e);
+                        atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + j + lane) & 3u)], e);
                     } else {
                         dirty = evalEdgeCand<kCompactAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                     }

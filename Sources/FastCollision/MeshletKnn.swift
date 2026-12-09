@@ -35,26 +35,35 @@ private final class MeshletPipelines {
         return created
     }
 
-    let gatherPosCfl, buildBoxes, queryVt, reuseVt, queryEe, reuseEe: MTLComputePipelineState
+    let gatherPosCfl, buildBoxes, queryVt, reuseVt: MTLComputePipelineState
+    let queryEeFast, reuseEeFast, queryEeHigh, reuseEeHigh: MTLComputePipelineState
 
     private init(device: MTLDevice) throws {
         guard let url = Bundle.module.url(forResource: "MeshletKnn", withExtension: "metal") else {
             throw NSError(domain: "FastCollision", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Missing bundled MeshletKnn.metal"])
         }
-        let opts = MTLCompileOptions()
-        opts.languageVersion = .version3_0
-        if #available(macOS 15.0, *) { opts.mathMode = .fast } else { opts.fastMathEnabled = true }
-        let lib = try device.makeLibrary(source: try String(contentsOf: url, encoding: .utf8), options: opts)
-        func pso(_ name: String) throws -> MTLComputePipelineState {
+        let src = try String(contentsOf: url, encoding: .utf8)
+        func makeLib(highRecall: Bool) throws -> MTLLibrary {
+            let opts = MTLCompileOptions()
+            opts.languageVersion = .version3_0
+            if #available(macOS 15.0, *) { opts.mathMode = .fast } else { opts.fastMathEnabled = true }
+            opts.preprocessorMacros = ["MS_HIGH_RECALL": NSNumber(value: highRecall ? 1 : 0)]
+            return try device.makeLibrary(source: src, options: opts)
+        }
+        let fastLib = try makeLib(highRecall: false)
+        let highLib = try makeLib(highRecall: true)
+        func pso(_ lib: MTLLibrary, _ name: String) throws -> MTLComputePipelineState {
             try device.makeComputePipelineState(function: lib.makeFunction(name: name)!)
         }
-        gatherPosCfl = try pso("ms_gather_pos_cfl")
-        buildBoxes   = try pso("ms_build_boxes")
-        queryVt      = try pso("ms_query_vt")
-        reuseVt      = try pso("ms_reuse_vt")
-        queryEe      = try pso("ms_query_ee")
-        reuseEe      = try pso("ms_reuse_ee")
+        gatherPosCfl = try pso(fastLib, "ms_gather_pos_cfl")
+        buildBoxes   = try pso(fastLib, "ms_build_boxes")
+        queryVt      = try pso(fastLib, "ms_query_vt")
+        reuseVt      = try pso(fastLib, "ms_reuse_vt")
+        queryEeFast  = try pso(fastLib, "ms_query_ee")
+        reuseEeFast  = try pso(fastLib, "ms_reuse_ee")
+        queryEeHigh  = try pso(highLib, "ms_query_ee")
+        reuseEeHigh  = try pso(highLib, "ms_reuse_ee")
     }
 }
 
@@ -83,6 +92,7 @@ private struct MeshletVertLocalMask {
 /// with interior virtual query samples on long edges.
 final class MeshletKnn {
     let builtRadius: Float
+    let builtHighRecall: Bool
     private(set) var lastRadius: Float
 
     private let pipelines: MeshletPipelines
@@ -93,10 +103,10 @@ final class MeshletKnn {
     private var stepIdx: UInt32 = 0
 
     // Static topology & meshlet buffers
-    private let bufReordToOrigV, bufMeshletOrigVerts, bufMeshletFaceCount: MTLBuffer
+    private let bufReordToOrigV, bufMeshletReordVerts, bufMeshletFaceCount: MTLBuffer
     private let bufMeshletFacesLocal, bufMeshletFaceReordVerts, bufMeshletFaceReordEdges: MTLBuffer
     private let bufClusterSpan, bufReordVertAdj8, bufFaceAdj4: MTLBuffer
-    private let bufReordEdgeInfo, bufReordEdgeAdj4, bufReordEdgeHop4: MTLBuffer
+    private let bufReordEdgeInfo, bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufReordEdgeHop4, bufReordEdgeCrease4: MTLBuffer
     private let bufVertLocalMask, bufVirtSampleInfo: MTLBuffer
 
     // Per-frame & temporal ping-pong buffers
@@ -162,8 +172,9 @@ final class MeshletKnn {
         }
     }
 
-    init(device: MTLDevice, mesh: CollisionMesh, queryRadius: Float) throws {
+    init(device: MTLDevice, mesh: CollisionMesh, queryRadius: Float, highRecall: Bool = false) throws {
         self.builtRadius = queryRadius
+        self.builtHighRecall = highRecall
         self.lastRadius = queryRadius
         self.pipelines = try MeshletPipelines.load(device: device)
 
@@ -390,28 +401,41 @@ final class MeshletKnn {
             }
         }
 
-        // 5) Reordered edge-wing adjacency (triangle wings first, padded with vertex-adjacent edges)
+        // 5) Reordered edge-wing adjacency (triangle wings first, padded with vertex-adjacent edges;
+        //    high-recall mode also fills a cold SoA second 4-entry array with radiating vertex-adjacent edges)
         var reordEdgeAdj4 = [SIMD4<UInt32>](repeating: SIMD4<UInt32>(repeating: UInt32.max), count: max(1, e))
+        var reordEdgeAdjExtra4 = highRecall ? [SIMD4<UInt32>](repeating: SIMD4<UInt32>(repeating: UInt32.max), count: max(1, e)) : []
         for re in 0..<e {
             let origE = Int(reordEdgeInfo[re].z)
-            var out = SIMD4<UInt32>(repeating: UInt32.max), cnt = 0
+            var a0 = SIMD4<UInt32>(repeating: UInt32.max)
+            var a1 = SIMD4<UInt32>(repeating: UInt32.max)
+            var cnt = 0
+            let cap = highRecall ? 8 : 4
+            func pushUnique(_ val: UInt32) {
+                if cnt >= cap || val == UInt32(re) { return }
+                for j in 0..<min(cnt, 4) where a0[j] == val { return }
+                if cnt > 4 { for j in 0..<(cnt - 4) where a1[j] == val { return } }
+                if cnt < 4 { a0[cnt] = val } else { a1[cnt - 4] = val }
+                cnt += 1
+            }
             for origF in edgeOrigFaces[origE] {
                 for k in 0..<3 {
                     let fe = mesh.faceEdges[origF * 3 + k]
                     if fe != UInt32.max && Int(fe) < e && Int(fe) != origE {
-                        Self.pushUnique4(&out, &cnt, origToReordE[Int(fe)])
+                        pushUnique(origToReordE[Int(fe)])
                     }
                 }
             }
-            if cnt < 4 {
+            if cnt < cap {
                 for k in 0..<8 {
                     let ne = mesh.edgeAdj8[origE * 8 + k]
                     if ne == UInt32.max || Int(ne) >= e { break }
-                    let cand = origToReordE[Int(ne)]
-                    if cand != UInt32(re) { Self.pushUnique4(&out, &cnt, cand) }
+                    pushUnique(origToReordE[Int(ne)])
+                    if cnt >= cap { break }
                 }
             }
-            reordEdgeAdj4[re] = out
+            reordEdgeAdj4[re] = a0
+            if highRecall { reordEdgeAdjExtra4[re] = a1 }
         }
 
         // 6) Virtual interior query samples on long edges (spaced <= 2r up to 32 per edge, ordered per component)
@@ -462,7 +486,7 @@ final class MeshletKnn {
 
         // 7) Pack meshlets in spatial order at stride 32 + build edge-adjacent face slots
         let slotCount = max(1, mCount) * 32
-        var meshletOrigVerts = [UInt32](repeating: 0, count: slotCount)
+        var meshletReordVerts = [UInt32](repeating: 0, count: slotCount)
         var meshletFaceCount = [UInt32](repeating: 0, count: max(1, mCount))
         var meshletFacesLocal = [UInt32](repeating: 0, count: slotCount)
         var meshletFaceReordVerts = [SIMD4<UInt32>](repeating: SIMD4<UInt32>(0, 0, 0, UInt32.max), count: slotCount)
@@ -472,8 +496,8 @@ final class MeshletKnn {
         for m in 0..<mCount {
             let rm = rawMeshlets[Int(mOrder[m])]
             meshletFaceCount[m] = UInt32(rm.faces.count)
-            let base = m * 32, padV = rm.verts.first ?? 0
-            for i in 0..<32 { meshletOrigVerts[base + i] = i < rm.verts.count ? rm.verts[i] : padV }
+            let base = m * 32, padRv = rm.verts.first.map { origToReordV[Int($0)] } ?? 0
+            for i in 0..<32 { meshletReordVerts[base + i] = i < rm.verts.count ? origToReordV[Int(rm.verts[i])] : padRv }
             for fi in 0..<rm.faces.count {
                 let slot = base + fi, origF = rm.faces[fi], packed = rm.localFaces[fi]
                 origToSlot[origF] = UInt32(slot)
@@ -510,20 +534,36 @@ final class MeshletKnn {
                         if nSlot != UInt32.max { Self.pushUnique4(&out, &cnt, nSlot) }
                     }
                 }
+                if cnt < 4 {
+                    let directCnt = cnt
+                    for d in 0..<directCnt where cnt < 4 {
+                        let dOrigF = Int(meshletFaceReordVerts[Int(out[d])].w)
+                        for nf2 in faceEdgeNbrs[dOrigF] where nf2 != origF {
+                            let nSlot = origToSlot[nf2]
+                            if nSlot != UInt32.max {
+                                Self.pushUnique4(&out, &cnt, nSlot)
+                                if cnt >= 4 { break }
+                            }
+                        }
+                    }
+                }
                 faceAdj4[slot] = out
             }
         }
 
-        // 8) Topological 2-ring non-1-ring edges (origO > origE) to seed open EE slots on discovery
+        // 8) Topological 2-ring non-1-ring edges (& 1-ring opposite-crease edges in high-recall mode)
         var origVertEdges = [[UInt32]](repeating: [], count: v)
         for oe in 0..<e {
             origVertEdges[Int(mesh.edges[oe * 2])].append(UInt32(oe))
             origVertEdges[Int(mesh.edges[oe * 2 + 1])].append(UInt32(oe))
         }
         var reordEdgeHop4 = [SIMD4<UInt32>](repeating: SIMD4<UInt32>(repeating: UInt32.max), count: max(1, e))
+        var reordEdgeCrease4 = highRecall ? [SIMD4<UInt32>](repeating: SIMD4<UInt32>(repeating: UInt32.max), count: max(1, e)) : []
         var vMark1 = [Int32](repeating: -1, count: v), vMark2 = [Int32](repeating: -1, count: v)
         var ring1 = [Int](), ring2 = [Int]()
         ring1.reserveCapacity(20); ring2.reserveCapacity(48)
+        var creaseCands = [(Float, UInt32)]()
+        creaseCands.reserveCapacity(12)
 
         for re in 0..<e {
             let origE = Int(reordEdgeInfo[re].z), stamp = Int32(re)
@@ -538,6 +578,30 @@ final class MeshletKnn {
                     let ni = Int(nb)
                     if vMark1[ni] != stamp { vMark1[ni] = stamp; ring1.append(ni) }
                 }
+            }
+            if highRecall {
+                let eMid = (restP[a] + restP[b]) * 0.5
+                creaseCands.removeAll(keepingCapacity: true)
+                for r1v in ring1 where r1v != a && r1v != b {
+                    for candOrigE in origVertEdges[r1v] where Int(candOrigE) > origE {
+                        let ea = Int(mesh.edges[Int(candOrigE) * 2]), eb = Int(mesh.edges[Int(candOrigE) * 2 + 1])
+                        if ea == a || ea == b || eb == a || eb == b { continue }
+                        if vMark1[ea] == stamp && vMark1[eb] == stamp {
+                            let reC = origToReordE[Int(candOrigE)]
+                            if !creaseCands.contains(where: { $0.1 == reC }) {
+                                let cMid = (restP[ea] + restP[eb]) * 0.5
+                                creaseCands.append((simd_distance_squared(cMid, eMid), reC))
+                            }
+                        }
+                    }
+                }
+                creaseCands.sort { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
+                var crease = SIMD4<UInt32>(repeating: UInt32.max), cCnt = 0
+                for (_, reC) in creaseCands {
+                    Self.pushUnique4(&crease, &cCnt, reC)
+                    if cCnt == 4 { break }
+                }
+                reordEdgeCrease4[re] = crease
             }
             for r1v in ring1 {
                 for k in 0..<8 {
@@ -587,6 +651,9 @@ final class MeshletKnn {
                     res.m1 = m; c1 = cnt; res.inc1 = inc; res.ring1 = ring
                 }
             }
+            if mMap.count <= 2 && res.m0 != UInt32.max {
+                res.m0 |= 0x8000_0000
+            }
             return res
         }
         for rv in 0..<v {
@@ -635,7 +702,7 @@ final class MeshletKnn {
         let numBox32 = max(1, (mCount + 31) / 32)
         let numSuper32 = max(1, (numBox32 + 31) / 32)
         bufReordToOrigV          = Self.makeBuf(device, reordToOrigV)
-        bufMeshletOrigVerts      = Self.makeBuf(device, meshletOrigVerts)
+        bufMeshletReordVerts     = Self.makeBuf(device, meshletReordVerts)
         bufMeshletFaceCount      = Self.makeBuf(device, meshletFaceCount)
         bufMeshletFacesLocal     = Self.makeBuf(device, meshletFacesLocal)
         bufMeshletFaceReordVerts = Self.makeBuf(device, meshletFaceReordVerts)
@@ -644,7 +711,9 @@ final class MeshletKnn {
         bufReordVertAdj8         = Self.makeBuf(device, reordVertAdj8)
         bufReordEdgeInfo         = Self.makeBuf(device, reordEdgeInfo)
         bufReordEdgeAdj4         = Self.makeBuf(device, reordEdgeAdj4)
+        bufReordEdgeAdjExtra4    = highRecall ? Self.makeBuf(device, reordEdgeAdjExtra4) : bufReordEdgeAdj4
         bufReordEdgeHop4         = Self.makeBuf(device, reordEdgeHop4)
+        bufReordEdgeCrease4      = highRecall ? Self.makeBuf(device, reordEdgeCrease4) : bufReordEdgeHop4
         bufVertLocalMask         = Self.makeBuf(device, vertLocalMask)
         bufVirtSampleInfo        = Self.makeBuf(device, virtSampleInfo)
         bufFaceAdj4              = Self.makeBuf(device, faceAdj4)
@@ -733,7 +802,7 @@ final class MeshletKnn {
 
         // Epoch 2 (concurrent): Build leaf/SuperBox32 bounds (discovery) OR reuse VT (clean step)
         dispatch(pipelines.buildBoxes,
-                 [bufMeshletOrigVerts, bufPos, bufSuperBoxes, bufMeshletFaceCount,
+                 [bufMeshletReordVerts, bufPos4, bufSuperBoxes, bufMeshletFaceCount,
                   bufMeshletFacesLocal, bufTriBoxes, bufMeshletBoxes32, bufDoDiscFlag],
                  groups: leafTg, threads: 256)
         dispatch(pipelines.reuseVt,
@@ -748,17 +817,33 @@ final class MeshletKnn {
                   counters, vtPairV, vtPairF, bufTriBoxes, bufMeshletFaceReordVerts, bufVertLocalMask,
                   bufMeshletBoxes32, bufSuperBoxes, vtOut, bufPrevPos4, bufFaceAdj4, bufDoDiscFlag, bufVirtSampleInfo],
                  groups: vtTg, threads: MeshletConfig.vtSimdGroupsPerTg * 32)
-        dispatch(pipelines.reuseEe,
-                 [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
-                  counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, bufReordEdgeAdj4, bufDoDiscFlag],
-                 groups: eeTg, threads: MeshletConfig.eeTgSize)
+        if builtHighRecall {
+            dispatch(pipelines.reuseEeHigh,
+                     [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
+                      counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
+                      bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufDoDiscFlag],
+                     groups: eeTg, threads: MeshletConfig.eeTgSize)
+        } else {
+            dispatch(pipelines.reuseEeFast,
+                     [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
+                      counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, bufReordEdgeAdj4, bufDoDiscFlag],
+                     groups: eeTg, threads: MeshletConfig.eeTgSize)
+        }
         enc.memoryBarrier(scope: .buffers)
 
         // Epoch 4: Discovery EE (early-out on clean reuse steps)
-        dispatch(pipelines.queryEe,
-                 [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
-                  counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
-                  bufReordEdgeAdj4, bufDoDiscFlag, bufReordEdgeHop4],
-                 groups: eeTg, threads: MeshletConfig.eeTgSize)
+        if builtHighRecall {
+            dispatch(pipelines.queryEeHigh,
+                     [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
+                      counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
+                      bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufDoDiscFlag, bufReordEdgeHop4, bufReordEdgeCrease4],
+                     groups: eeTg, threads: MeshletConfig.eeTgSize)
+        } else {
+            dispatch(pipelines.queryEeFast,
+                     [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
+                      counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
+                      bufReordEdgeAdj4, bufDoDiscFlag, bufReordEdgeHop4],
+                     groups: eeTg, threads: MeshletConfig.eeTgSize)
+        }
     }
 }

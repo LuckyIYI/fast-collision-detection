@@ -246,7 +246,7 @@
       </div>
       <div class="sampler-card">
         <div class="tag"><span class="dot" style="background:#ea580c;"></span>4. Target-Mesh Adjacency &mdash; <em>N</em><sub><em>T</em></sub>(<em>p</em><sup>*</sup>)</div>
-        <p>Expands 1-ring adjacent faces/edges around the current closest hit <em>p</em><sup>*</sup> on the opposing surface, tracking sliding contacts smoothly without needing a spatial query.</p>
+        <p>Expands the mesh neighbors of the closest cached hits best-first (faces sharing an edge for VT, the four <em>wing</em> edges for EE), tracking sliding contacts without a spatial query. Sec.&nbsp;3 shows that for EE a new top-<em>K</em> member on a sheet the list already reaches is always among these neighbors.</p>
       </div>
       <div class="sampler-card" style="grid-column: 1 / -1;">
         <div class="tag"><span class="dot" style="background:#7c3aed;"></span>5. Diversity-Preserving Reverse-Neighbor Feedback &mdash; <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>)</div>
@@ -531,6 +531,12 @@
           <td>Caps cold-start displacement latency without raising stride-2 steady-state cost</td>
           <td>8K Fast Flick VT/EE <strong>75% &rarr; 100%</strong>; irregular-mesh VT Top-4 <strong>+0.1&ndash;0.2%</strong></td>
         </tr>
+        <tr>
+          <td><strong>Sliding successors</strong> (a new top-<em>K</em> member next to a cached one)</td>
+          <td>Best-first frontier over the four wings of up to <em>K</em>&minus;1 entries</td>
+          <td>A new member of a sheet already in the list is found in the substep it appears (Lemma&nbsp;2)</td>
+          <td>8K Fold EE Top-4 <strong>98.1% &rarr; 100.0%</strong>; 32K Fold EE Top-4 <strong>98.8% &rarr; 99.8%</strong>; Coarse-on-Fine EE Crit <strong>98.5% &rarr; 99.6%</strong> (RTX 5080, <em>s</em>=2)</td>
+        </tr>
       </tbody>
     </table>
 
@@ -539,6 +545,121 @@
       Equation&nbsp;(3) also predicts exactly when fixed-budget ST-kNN recall should degrade:
       high-valence topological poles with <em>&Delta;</em> &gg; 8 (where the 8-entry adjacency table truncates) or extreme aspect-ratio sliver edges with <em>&rho;</em> &gt; 4 (where interior crossings fall between quarter-point probes).
       Both regimes can be detected statically from rest topology at setup time.
+    </p>
+
+    <p style="margin-top: 14px;">
+      <strong>Persistence and Little's law.</strong>
+      Let <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) be the true top-<em>K</em> of <em>q</em>: its <em>K</em> nearest admissible targets within the query radius (for EE, among the edges with a higher ID than <em>q</em>, since each pair has a single owner).
+      <strong>Lemma&nbsp;1.</strong> If <em>p</em> &isin; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) and <em>p</em> &isin; <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), then <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>).
+      <em>Proof.</em> Temporal reuse puts <em>p</em> in <em>P</em><sub><em>t</em></sub>(<em>q</em>); fewer than <em>K</em> admissible targets, hence fewer than <em>K</em> proposals, are closer than <em>p</em>; and Eq.&nbsp;(2) ranks by exact distance. &#8718;
+      A pair, once found, stays found for as long as it stays in the true top-<em>K</em>, so every miss is a pair that entered <em>T</em><sup>*</sup> and has not been proposed since.
+      Little's law then separates the motion from the algorithm:
+    </p>
+
+    <div class="eq-box">
+      <div class="eq-row">
+        <div>
+          missed share of <em>T</em><sup>*</sup> &nbsp;=&nbsp; <em>&beta;</em> &middot; <em>&tau;&#772;</em>,
+          &emsp;&emsp;
+          <em>&beta;</em> = new members of <em>T</em><sup>*</sup> per member per substep,
+          &ensp;
+          <em>&tau;&#772;</em> = mean substeps a new member stays undiscovered
+        </div>
+        <span class="eq-num">(4)</span>
+      </div>
+    </div>
+
+    <p>
+      The motion sets <em>&beta;</em>: for EE on Suite v3 it runs from 0.4% per substep (8K Tight Twist) through 17% (8K Single-Layer Fold) and 39% (8K Two-Layer Shear) to 100% (8K Fast Flick).
+      The operators can only shorten <em>&tau;&#772;</em>, whose worst case Eq.&nbsp;(3) bounds.
+      The same view explains why critical recall exceeds top-<em>K</em> recall.
+      If no vertex moves more than <em>&mu;</em> per substep, no pair distance changes by more than 2<em>&mu;</em>, so a pair closer than <em>r</em>/2 at substep <em>t</em> has been inside the query radius for the preceding <em>r</em>/(4<em>&mu;</em>) substeps, while a pair can enter <em>T</em><sup>*</sup> in the substep it crosses the radius.
+      Critical misses are only the part of the discovery delay beyond <em>r</em>/(4<em>&mu;</em>): on CUDA <span class="mono">main</span> (<em>s</em>=2, every EE slot of the 12 scenes) 0.40% of the critical slots are missed against 1.70% of the other top-4 slots.
+    </p>
+
+    <p>
+      <strong>Where new members come from: the wing lemma.</strong>
+      Let the <em>wings</em> <em>W</em>(<em>f</em>) of an edge <em>f</em> be the other two edges of each triangle incident to <em>f</em> (four for an interior edge, two on a boundary).
+      <strong>Lemma&nbsp;2.</strong> Let <em>e</em> be a query edge and <em>S</em> a planar triangulated sheet.
+      Every edge <em>g</em> of <em>S</em> other than the one nearest to <em>e</em> has a strictly closer edge in <em>W</em>(<em>g</em>), unless the point of <em>g</em> closest to <em>e</em> is a vertex <em>v</em>; then <em>g</em> is tied with an edge at <em>v</em> that has one.
+      <em>Proof.</em> On the plane of <em>S</em>, <em>&phi;</em>(<em>y</em>) = dist(<em>y</em>, <em>e</em>) is convex.
+      Let <em>a</em> and <em>z</em> be the points of the nearest edge and of <em>g</em> closest to <em>e</em>. Since <em>&phi;</em>(<em>a</em>) &lt; <em>&phi;</em>(<em>z</em>), <em>&phi;</em> &lt; <em>&phi;</em>(<em>z</em>) on the open segment (<em>a</em>, <em>z</em>), so every edge the segment meets is strictly closer than <em>g</em>.
+      If <em>z</em> is interior to <em>g</em>, the segment ends in a triangle incident to <em>g</em> and enters it, or starts on it, through one of that triangle's other two edges: a wing of <em>g</em>.
+      If <em>z</em> = <em>v</em>, <em>&phi;</em> decreases from <em>v</em> along an edge at <em>v</em> of the triangle the segment ends in; going around <em>v</em> from that edge toward <em>g</em>, the first edge with no point closer than <em>v</em> is tied with <em>g</em> and shares a triangle with the edge before it, which is strictly closer. &#8718;
+    </p>
+
+    <p>
+      Two consequences fix the EE frontier; two more would trim Graph-JFA and VT-derived EE if every list were complete, and canonical ownership keeps both from paying off.
+      <strong>(i) Edge-Voronoi successors.</strong>
+      When the nearest edge changes from <em>f</em> to <em>g</em> under continuous motion, just after the switch <em>f</em> is second and <em>g</em> is the only closer edge, so <em>g</em> &isin; <em>W</em>(<em>f</em>): cells of the nearest-edge diagram of a triangulation meet along a curve only where their edges share a triangle (a switch through a vertex passes through a tie among the edges at it).
+      <strong>(ii) An exact best-first frontier.</strong>
+      Let <em>g</em><sub>1</sub>, &hellip;, <em>g</em><sub><em>K</em></sub> be the true top-<em>K</em> on <em>S</em>.
+      A new member <em>g</em><sub><em>j</em></sub>, <em>j</em> &gt; 1, is a wing of a strictly closer member, and a new nearest member is a wing of the previous one, which is still a member (i).
+      A frontier that repeatedly expands the wings of the closest list entry not yet expanded therefore holds all of <em>T</em><sup>*</sup> once it has expanded <em>g</em><sub>1</sub>, &hellip;, <em>g</em><sub><em>K</em>&minus;1</sub>: <em>K</em>&minus;1 expansions find every new member in the substep it appears, and a <em>K</em>-th can only reach edges farther than <em>g</em><sub><em>K</em></sub>.
+      The argument needs each closer wing to be in the list, which fails where the 1-ring rule excludes it or, for EE, where its ID is lower than the query's.
+      <strong>(iii) Query side.</strong>
+      With the roles of the sheets swapped, a query edge that is not the nearest one to a target has a wing strictly closer to that target.
+      This does not let Graph-JFA drop its other neighbors: a wing's list holds only partners with a higher ID than the wing, and Graph-JFA samples two of its entries, so the closer wing need not expose the target.
+      <strong>(iv) Spatial operators as seeds.</strong>
+      Because (ii) rebuilds a sheet's part of the list from any one of its edges, VT-derived EE would only need to supply one edge per sheet.
+      It does more than seed the query's own list, though: it scatters its lower-ID edges into other queries' reverse buffers and enables the step-3b hash probe, so reading fewer VT faces still costs recall.
+    </p>
+
+    <p>
+      The EE kernel now implements (ii) with the best-first rule of the VT frontier: <span class="mono">edgeAdj8</span> already lists the four wings first (the leading and the trailing wing at each endpoint), and each substep expands the wings of up to <em>K</em>&minus;1 = 3 entries (no more than the list held before the frontier).
+      In the CUDA kernel, where four lanes share an edge, each lane reads one wing per expansion and the lanes merge their lists after it, as in the VT frontier.
+      This replaces four rotating <span class="mono">edgeAdj8</span> probes, two slots each of the nearest entry and of one other entry, cycling through all eight slots over four substeps, under which a new member waited for its slot to come round (the &lceil;<em>&Delta;</em>/<em>w</em>&rceil; term of Eq.&nbsp;(3)).
+      Graph-JFA and VT-derived EE are unchanged.
+      Suite v3 bears out the predictions (CUDA, RTX 5080, <em>s</em>=2): the gain saturates at <em>K</em>&minus;1 expansions, and the misses the frontier removes are the young ones.
+      The Graph-JFA trim that (iii) suggests costs 0.4&ndash;0.7 points of EE top-4 on the 32K Single-Layer Fold, the 10K Unstructured Fold and the 12K Irregular Sleeve, and the VT trim of (iv) 0.3&ndash;0.8 on those and on Coarse-on-Fine Contact, so the kernel keeps both operators whole.
+    </p>
+
+    <table class="impl">
+      <thead>
+        <tr>
+          <th>EE step 4 (Graph-JFA and VT-derived EE as on <span class="mono">main</span> unless noted)</th>
+          <th>Sum GPU ms</th>
+          <th>Avg EE Crit</th>
+          <th>Avg EE Top-4</th>
+          <th>12K Sleeve EE Top-4</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><span class="mono">main</span>: 4 rotating <span class="mono">edgeAdj8</span> probes</td><td>0.827</td><td>99.72%</td><td>99.02%</td><td>97.44%</td></tr>
+        <tr><td>Wing frontier, 1 expansion</td><td>0.829</td><td>99.64%</td><td>98.79%</td><td>96.40%</td></tr>
+        <tr><td>Wing frontier, 2 expansions</td><td>0.847</td><td>99.78%</td><td>99.12%</td><td>97.08%</td></tr>
+        <tr><td>Wing frontier, 4 = <em>K</em> expansions</td><td>0.887</td><td>99.90%</td><td>99.53%</td><td>97.73%</td></tr>
+        <tr><td>3 expansions, Graph-JFA over the four wings only (iii)</td><td>0.846</td><td>99.88%</td><td>99.37%</td><td>97.13%</td></tr>
+        <tr><td>3 expansions, three VT faces per endpoint (iv)</td><td>0.856</td><td>99.87%</td><td>99.34%</td><td>97.29%</td></tr>
+        <tr><td>3 expansions, both trims</td><td>0.836</td><td>99.85%</td><td>99.18%</td><td>96.77%</td></tr>
+        <tr class="sum"><td>Wing frontier, 3 = <em>K</em>&minus;1 expansions: current</td><td>0.866</td><td>99.90%</td><td>99.51%</td><td>97.61%</td></tr>
+      </tbody>
+    </table>
+
+    <table class="impl" style="margin-top: 14px;">
+      <thead>
+        <tr>
+          <th>Missed real-contact EE top-4 slots, by age in <em>T</em><sup>*</sup> (12 scenes, <em>s</em>=2)</th>
+          <th>1 substep</th>
+          <th>2&ndash;3</th>
+          <th>4&ndash;11</th>
+          <th>&ge;&thinsp;12</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><span class="mono">main</span></td><td>24&thinsp;380</td><td>7&thinsp;421</td><td>3&thinsp;950</td><td>1&thinsp;334</td></tr>
+        <tr><td>Wing frontier (current)</td><td>5&thinsp;641</td><td>2&thinsp;694</td><td>3&thinsp;357</td><td>1&thinsp;349</td></tr>
+        <tr class="sum"><td>Change</td><td>&minus;77%</td><td>&minus;64%</td><td>&minus;15%</td><td>+1%</td></tr>
+      </tbody>
+    </table>
+
+    <p style="margin-top: 10px;">
+      <strong>What remains.</strong>
+      When the query radius covers several sheets, or both layers of a fold, <em>T</em><sup>*</sup> splits into one wing-connected group per sheet.
+      Within a group that already has a cached member, new members now appear without delay; the first member of a group can only come from a spatial operator, with the latency of Eq.&nbsp;(3), and a group that no spatial operator proposes is never found.
+      The old misses in the table are of that kind: 97% of those the frontier leaves are in the 12K Irregular Sleeve.
+      There, 95% of the EE top-4 slots are structural same-surface pairs (the issue&nbsp;#61 split; real contacts are pairs that were not within 4 edge hops and the query radius at rest), only 71% of the real-contact top-4 slots are found on <span class="mono">main</span> (73% now), and at the last scored substep over 95% of the real misses belong to edges whose endpoint VT lists hold only structural faces, so VT-derived EE never proposes the opposing wall.
+      Seeding EE when the endpoints' VT lists are saturated by the query's own surface is the open problem this analysis isolates.
     </p>
 
     <h2>4. Concrete Metal &amp; CUDA Instantiation (<span class="mono">StKnn.metal</span> / <span class="mono">st_knn.cu</span>)</h2>
@@ -558,7 +679,7 @@
         </tr>
         <tr>
           <td><strong>Reverse-neighbor feedback</strong></td>
-          <td>Self-clearing <span class="mono">uint4</span> ping-pong buffers <span class="mono">vtRevA &harr; vtRevB</span> &amp; <span class="mono">eeRevA &harr; eeRevB</span>. VT scatters <span class="mono">vertFace2[v]</span> (non-local &rarr; slots 0&ndash;2, local crease opposite corner &rarr; slot 3) and prioritizes the closest non-local hit in slot 0 for 1-seed JFA. EE scatters canonical <span class="mono">fe &lt; e</span> discoveries from VT-derived faces, midpoint hash probes, and <span class="mono">edgeAdj8</span> expansion</td>
+          <td>Self-clearing <span class="mono">uint4</span> ping-pong buffers <span class="mono">vtRevA &harr; vtRevB</span> &amp; <span class="mono">eeRevA &harr; eeRevB</span>. VT scatters <span class="mono">vertFace2[v]</span> (non-local &rarr; slots 0&ndash;2, local crease opposite corner &rarr; slot 3) and prioritizes the closest non-local hit in slot 0 for 1-seed JFA. EE scatters canonical <span class="mono">fe &lt; e</span> discoveries from VT-derived faces, midpoint hash probes, and the wing frontier</td>
           <td>Every substep (self-cleared on read; zero extra dispatches)</td>
         </tr>
         <tr>
@@ -573,7 +694,7 @@
         </tr>
         <tr>
           <td><strong>Target adjacency</strong></td>
-          <td>Expand <span class="mono">faceAdj4</span> (full 4-seed frontier) around <span class="mono">bestF0</span> / rotating 4-slot window across <span class="mono">edgeAdj8</span> around <span class="mono">bestE0</span></td>
+          <td>Expand <span class="mono">faceAdj4</span> (full 4-seed frontier) around <span class="mono">bestF0</span> / best-first wing frontier: the 4 wings (<span class="mono">edgeAdj8</span> slots 0&ndash;3) of up to <em>K</em>&minus;1 = 3 entries</td>
           <td>Every substep</td>
         </tr>
         <tr>

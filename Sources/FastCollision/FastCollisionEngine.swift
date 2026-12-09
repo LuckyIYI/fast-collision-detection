@@ -29,6 +29,8 @@ public struct CollisionConfig {
     /// become nearest before the next detection, not just the current nearest 4.
     /// Resolved when the engine is created: later changes to either field keep that Top-K.
     public var bvhTopK: Int
+    /// Meshlet-kNN: false = Tier 3 fast default, true = Tier 2 high-recall (>= 99.5% EE crit).
+    public var meshletHighRecall: Bool
     /// ST-kNN: use reduced Tier-3 fast propagation budget (fewer neighbor/frontier probes for max speed).
     public var fastBudget: Bool
 
@@ -45,6 +47,7 @@ public struct CollisionConfig {
         hashStride: Int = 2,
         bvhStride: Int = 1,
         bvhTopK: Int = 0,
+        meshletHighRecall: Bool = false,
         fastBudget: Bool = false
     ) {
         self.backend = backend
@@ -54,6 +57,7 @@ public struct CollisionConfig {
         self.hashStride = hashStride
         self.bvhStride = bvhStride
         self.bvhTopK = bvhTopK
+        self.meshletHighRecall = meshletHighRecall
         self.fastBudget = fastBudget
     }
 }
@@ -643,11 +647,12 @@ public final class FastCollisionEngine {
     /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
     /// a larger one restarts temporal reuse with a full discovery step.
     private func ensureMeshletKnn(queryRadius: Float) throws -> MeshletKnn {
-        if let existing = meshletKnn, queryRadius >= existing.builtRadius {
+        let wantHigh = config.meshletHighRecall
+        if let existing = meshletKnn, queryRadius >= existing.builtRadius, existing.builtHighRecall == wantHigh {
             if queryRadius != existing.lastRadius { existing.reset() }
             return existing
         }
-        let built = try MeshletKnn(device: device, mesh: mesh, queryRadius: queryRadius)
+        let built = try MeshletKnn(device: device, mesh: mesh, queryRadius: queryRadius, highRecall: wantHigh)
         meshletKnn = built
         return built
     }

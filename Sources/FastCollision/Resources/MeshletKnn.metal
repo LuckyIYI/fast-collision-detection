@@ -11,6 +11,9 @@ constant uint  MS_DISC_STRIDE         = 6u;                // full discovery eve
 constant float MS_CFL_CUM_SCALE_SQ    = 1.25f * 1.25f;     // cumulative displacement trigger (in r^2)
 constant float MS_CFL_STEP_SCALE_SQ   = 0.55f * 0.55f;     // per-step displacement trigger (in r^2)
 constant float MS_EE_REVGATE_SCALE_SQ = 0.58f * 0.58f;     // reverse-scatter AABB gap gate (in r^2)
+#ifndef MS_HIGH_RECALL
+#define MS_HIGH_RECALL 0
+#endif
 
 struct MeshletParams {
     uint vertexCount;        // real vertices [0 .. vertexCount)
@@ -244,12 +247,20 @@ inline float msEdgeEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, flo
     float e = dot(d2, d2);
     float invE = (e > 1.0e-12f) ? (1.0f / e) : 0.0f;
     float f = dot(d2, r), c = dot(d1, r), b = dot(d1, d2);
+    float ae = a * e;
     float denom = fma(a, e, -b * b);
-    float s = (denom > 1.0e-12f * a * e) ? saturate(fma(b, f, -e * c) / denom) : 0.0f;
-    float t = (b * s + f) * invE;
+    float s;
+    if (denom > 1.0e-3f * ae) {
+        s = saturate(fma(b, f, -e * c) / denom);
+    } else {
+        float3 n = cross(d1, d2);
+        float nd = dot(n, n);
+        s = (nd > 1.0e-12f * ae) ? saturate(dot(cross(d2, r), n) / nd) : 0.0f;
+    }
+    float t = fma(b, s, f) * invE;
     if (t <= 0.0f)      { t = 0.0f; s = saturate(-c * invA); }
     else if (t >= 1.0f) { t = 1.0f; s = saturate((b - c) * invA); }
-    float3 diff = (p1 + d1 * s) - (p2 + d2 * t);
+    float3 diff = fma(d1, s, r) - d2 * t;
     return dot(diff, diff);
 }
 
@@ -307,8 +318,8 @@ kernel void ms_gather_pos_cfl(
 // ============================================================================
 kernel void ms_build_boxes(
     constant MeshletParams& u [[buffer(0)]],
-    device const uint* meshletOrigVerts [[buffer(1)]],
-    device const float* pos [[buffer(2)]],
+    device const uint* meshletReordVerts [[buffer(1)]],
+    device const float4* pos4 [[buffer(2)]],
     device MeshletBox32* superBoxes [[buffer(3)]],
     device const uint* meshletFaceCount [[buffer(4)]],
     device const uint* meshletFacesLocal [[buffer(5)]],
@@ -329,8 +340,8 @@ kernel void ms_build_boxes(
     for (uint it = 0u; it < 4u; it++) {
         uint m = (blk << 5u) + it * 8u + sgId;
         if (m < u.meshletCount) {
-            uint ov = meshletOrigVerts[m * 32u + lane];
-            float3 p = (ov < u.vertexCount) ? msReadV3(pos, ov) : float3(0.0f);
+            uint rv = meshletReordVerts[m * 32u + lane];
+            float3 p = (rv < u.vertexCount) ? pos4[rv].xyz : float3(0.0f);
             sVert[sgId][lane] = p;
             float3 lo = simd_min(p), hi = simd_max(p);
             simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -429,11 +440,13 @@ inline void msTestMeshletVt(
     thread Top4& top, thread half& worstD2H
 ) {
     half3 pg = max(max(mLoH - myHiH, myLoH - mHiH), half3(0.0h));
-    bool laneHit = active && (fma(pg.x, pg.x, fma(pg.y, pg.y, pg.z * pg.z)) <= worstD2H);
+    bool laneHit = active && (top.worst > 0.0f) && (fma(pg.x, pg.x, fma(pg.y, pg.y, pg.z * pg.z)) <= worstD2H);
     if (!simd_any(laneHit)) return;
 
     uint tbBase = m * 8u, fBaseSlot = m * 32u, passMask = 0u;
-    bool isLoc0 = (m == myLoc.m0), isLoc1 = (m == myLoc.m1);
+    bool allLocCovered = (myLoc.m0 == MS_INVALID_ID) || ((myLoc.m0 & MS_LOCAL_BIT) != 0u);
+    uint locM0 = (myLoc.m0 != MS_INVALID_ID) ? (myLoc.m0 & MS_ID_MASK) : MS_INVALID_ID;
+    bool isLoc0 = (m == locM0), isLoc1 = (m == myLoc.m1);
     bool anyLoc = simd_any(laneHit && (isLoc0 || isLoc1));
     if (laneHit) {
         if (anyLoc) {
@@ -462,17 +475,20 @@ inline void msTestMeshletVt(
     }
     if (!simd_any(passMask != 0u)) return;
 
-    while (passMask != 0u) {
+    bool maybeLocal = isLoc0 || isLoc1 || !allLocCovered;
+    while (passMask != 0u && top.worst > 0.0f) {
         uint fi = ctz(passMask);
         passMask &= (passMask - 1u);
         uint slot = fBaseSlot + fi;
         uint4 fv = meshletFaceReordVerts[slot];
         uint ra = fv.x, rb = fv.y, rc = fv.z;
-        if (myU0 == ra || myU0 == rb || myU0 == rc) continue;
-        if (isVirt && (myU1 == ra || myU1 == rb || myU1 == rc)) continue;
+        if (maybeLocal) {
+            if (myU0 == ra || myU0 == rb || myU0 == rc) continue;
+            if (isVirt && (myU1 == ra || myU1 == rb || myU1 == rc)) continue;
+        }
         float td2 = msTriDistSqBounded(pos4[ra].xyz, pos4[rb].xyz, pos4[rc].xyz, myP, top.worst);
         if (td2 < top.worst) {
-            if (td2 >= MS_CREASE_R2 && msIsLocalFace(isVirt, ra, rb, rc, reordVertAdj8[myU0], myU1, reordVertAdj8)) continue;
+            if (maybeLocal && td2 >= MS_CREASE_R2 && msIsLocalFace(isVirt, ra, rb, rc, reordVertAdj8[myU0], myU1, reordVertAdj8)) continue;
             msTop4Insert(top, slot, td2);
             worstD2H = half(top.worst * 1.005f + 1.0e-6f);
         }
@@ -805,8 +821,8 @@ kernel void ms_reuse_vt(
             }
 
             // 2) Spatial + topological neighbor seed propagation
-            uint lastNs = MS_INVALID_ID;
-            for (uint k = 0u; k < 8u; k++) {
+            uint lastNs = MS_INVALID_ID, lastNs2 = MS_INVALID_ID;
+            for (uint k = 0u; k < 8u && top.worst > 0.0f; k++) {
                 uint ns = MS_INVALID_ID;
                 if (!isVirt) {
                     if (k == 0u) ns = simdN1;
@@ -827,25 +843,28 @@ kernel void ms_reuse_vt(
                     else if (k == 6u) ns = vtTop4In[u1].y & MS_ID_MASK;
                     else ns = (wingSv < u.totalQueryCount) ? (vtTop4In[wingSv].x & MS_ID_MASK) : MS_INVALID_ID;
                 }
-                if (ns < maxSlot && ns != lastNs) {
+                if (ns < maxSlot && ns != lastNs && ns != lastNs2) {
                     msTestVtFace(isVirt, true, u0, u1, myP, adjLoaded, myAdj, reordVertAdj8,
                                  ns, maxSlot, u.faceCount, meshletFaceReordVerts, pos4, top);
+                    lastNs2 = lastNs;
                     lastNs = ns;
                 }
             }
 
-            // 3) 1-ring edge-adjacent face expansion around surviving seeds
+            // 3) 1-ring edge-adjacent face expansion around surviving seeds (+ 2-hop slot 3 on closest)
+            msTop4PromoteBest(top);
             uint4 surv = uint4(
                 (top.b0 != MS_INVALID_ID) ? (top.b0 & MS_ID_MASK) : MS_INVALID_ID,
                 (top.b1 != MS_INVALID_ID) ? (top.b1 & MS_ID_MASK) : MS_INVALID_ID,
                 (top.b2 != MS_INVALID_ID) ? (top.b2 & MS_ID_MASK) : MS_INVALID_ID,
                 (top.b3 != MS_INVALID_ID) ? (top.b3 & MS_ID_MASK) : MS_INVALID_ID
             );
-            for (uint j = 0u; j < 4u; j++) {
+            for (uint j = 0u; j < 4u && top.worst > 0.0f; j++) {
                 uint s = msLane4(surv, j);
                 if (s >= maxSlot) continue;
                 uint4 fa = faceAdj4[s];
-                for (uint m = 0u; m < 4u; m++) {
+                uint mLim = (j == 0u) ? 4u : 3u;
+                for (uint m = 0u; m < mLim; m++) {
                     uint nf = msLane4(fa, m);
                     if (nf >= maxSlot) break;
                     msTestVtFace(isVirt, true, u0, u1, myP, adjLoaded, myAdj, reordVertAdj8,
@@ -922,6 +941,7 @@ inline void msTestEeCand(
     thread Top4& top
 ) {
     if (oe >= edgeCount || oe == qe.re || msTop4Contains(top, oe)) return;
+    if (!doRevScatter && top.worst == 0.0f) return;
     uint4 oInfo = reordEdgeInfo[oe];
     uint origO = oInfo.z;
     uint v0 = oInfo.x, v1 = oInfo.y;
@@ -957,20 +977,96 @@ inline void msTestEeCand(
 
 inline void msTestEeQuad(
     uint4 q, uint count, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
+    float revGateSq, uint revSlot, bool doRevScatter,
     device const uint4* reordEdgeInfo, device const float4* pos4,
-    device const MeshletDirectNeighbors* reordVertAdj8, thread Top4& top
+    device const MeshletDirectNeighbors* reordVertAdj8, device atomic_uint* eeRevOut,
+    thread Top4& top
 ) {
     for (uint k = 0u; k < count; k++) {
-        msTestEeCand(qe, msLane4(q, k), edgeCount, vertexCount, 0.0f, 0u, false,
-                     reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+        msTestEeCand(qe, msLane4(q, k), edgeCount, vertexCount, revGateSq, revSlot + k, doRevScatter,
+                     reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+    }
+}
+
+inline void msTestEeCreaseQuad(
+    uint4 q, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
+    device const uint4* reordEdgeInfo, device const float4* pos4, thread Top4& top
+) {
+    float thresh = min(top.worst, MS_CREASE_R2);
+    if (thresh <= 0.0f) return;
+    for (uint k = 0u; k < 4u; k++) {
+        uint oe = msLane4(q, k);
+        if (oe >= edgeCount) break;
+        if (msTop4Contains(top, oe)) continue;
+        uint4 oInfo = reordEdgeInfo[oe];
+        if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
+        float3 q0 = pos4[oInfo.x].xyz, q1 = pos4[oInfo.y].xyz;
+        float3 gap = max(max(qe.loP - max(q0, q1), min(q0, q1) - qe.hiP), float3(0.0f));
+        if (dot(gap, gap) >= thresh) continue;
+        float dist2 = msEdgeEdgeDistSqFast(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, q1 - q0);
+        if (dist2 < thresh) {
+            msTop4Insert(top, oe | MS_LOCAL_BIT, dist2);
+            thresh = min(top.worst, MS_CREASE_R2);
+        }
+    }
+}
+
+inline void msPullEdgeNeighbors(
+    uint re, uint count, uint stepIdx, bool useExtra, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
+    device const uint4* reordEdgeAdj4, device const uint4* reordEdgeAdjExtra4,
+    device const uint4* eeTop4In, device const uint4* reordEdgeInfo, device const float4* pos4,
+    device const MeshletDirectNeighbors* reordVertAdj8, thread Top4& top
+) {
+    uint secSlot = 1u + (stepIdx % 3u);
+    uint4 a0 = reordEdgeAdj4[re];
+    uint4 a1 = (useExtra && ((stepIdx & 1u) != 0u || count > 4u)) ? reordEdgeAdjExtra4[re] : uint4(MS_INVALID_ID);
+    uint rot = ((stepIdx >> 1u) & 1u) << 1u;
+    uint lastCand = MS_INVALID_ID;
+    for (uint k = 0u; k < count && top.worst > 0.0f; k++) {
+        uint ne;
+        if (!useExtra) {
+            ne = msLane4(a0, k);
+        } else if (count == 4u) {
+            if ((stepIdx & 1u) == 0u) {
+                ne = msLane4(a0, k);
+            } else if (k < 2u) {
+                ne = msLane4(a0, rot + k);
+            } else {
+                uint cand = msLane4(a1, (rot + (k - 2u)) & 3u);
+                ne = (cand < edgeCount) ? cand : msLane4(a0, (rot ^ 2u) + (k - 2u));
+            }
+        } else {
+            ne = (k < 4u) ? msLane4(a0, k) : msLane4(a1, (((stepIdx & 1u) << 1u) + (k - 4u)) & 3u);
+        }
+        if (ne >= edgeCount) continue;
+        uint4 nOwn = eeTop4In[ne];
+        if (nOwn.x == MS_INVALID_ID) continue;
+        uint c0 = nOwn.x & MS_ID_MASK;
+        if (c0 != lastCand) {
+            msTestEeCand(qe, c0, edgeCount, vertexCount, 0.0f, 0u, false,
+                         reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+            lastCand = c0;
+        }
+        uint rawSec = msLane4(nOwn, secSlot);
+        if (rawSec == MS_INVALID_ID) rawSec = nOwn.y;
+        if (rawSec != MS_INVALID_ID) {
+            uint c1 = rawSec & MS_ID_MASK;
+            if (c1 != lastCand) {
+                msTestEeCand(qe, c1, edgeCount, vertexCount, 0.0f, 0u, false,
+                             reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+                lastCand = c1;
+            }
+        }
     }
 }
 
 inline void msExpandEdgeWings(
-    uint wingLim, uint stepIdx, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
-    device const uint4* reordEdgeAdj4, device const uint4* reordEdgeInfo,
-    device const float4* pos4, device const MeshletDirectNeighbors* reordVertAdj8,
-    thread Top4& top
+    uint wingLim, uint stepIdx, float revGateSq, uint revSlot, bool expandSec, bool scatP0, bool scatAll,
+    thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
+    device const uint4* reordEdgeAdj4, device const uint4* reordEdgeAdjExtra4,
+    device const uint4* reordEdgeInfo, device const float4* pos4,
+    device const MeshletDirectNeighbors* reordVertAdj8,
+    device atomic_uint* eeRevOut, thread Top4& top
 ) {
     uint4 pids = uint4(
         (top.b0 != MS_INVALID_ID) ? (top.b0 & MS_ID_MASK) : MS_INVALID_ID,
@@ -985,17 +1081,32 @@ inline void msExpandEdgeWings(
         uint p1 = msLane4(pids, rot);
         if (p1 >= edgeCount) p1 = pids.y;
         if (p0 < edgeCount) {
-            msTestEeQuad(reordEdgeAdj4[p0], 4u, qe, edgeCount, vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+            msTestEeQuad(reordEdgeAdj4[p0], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot, scatP0,
+                         reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+            if (expandSec) {
+                uint4 s0 = reordEdgeAdjExtra4[p0];
+                uint off = (stepIdx & 1u) << 1u;
+                msTestEeCand(qe, msLane4(s0, off), edgeCount, vertexCount, revGateSq, revSlot + 2u, scatAll,
+                             reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+                msTestEeCand(qe, msLane4(s0, off + 1u), edgeCount, vertexCount, revGateSq, revSlot + 3u, scatAll,
+                             reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+            }
         }
         if (p1 < edgeCount && p1 != p0) {
-            msTestEeQuad(reordEdgeAdj4[p1], 4u, qe, edgeCount, vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+            msTestEeQuad(reordEdgeAdj4[p1], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + 1u, scatAll,
+                         reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
         }
         return;
     }
     for (uint pi = 0u; pi < wingLim; pi++) {
         uint pid = msLane4(pids, pi);
         if (pid < edgeCount) {
-            msTestEeQuad(reordEdgeAdj4[pid], 4u, qe, edgeCount, vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+            msTestEeQuad(reordEdgeAdj4[pid], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, scatAll,
+                         reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+            if (expandSec) {
+                msTestEeQuad(reordEdgeAdjExtra4[pid], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi + 2u, scatAll,
+                             reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+            }
         }
     }
 }
@@ -1040,14 +1151,25 @@ kernel void ms_query_ee(
     device uint4* eeRevIn [[buffer(11)]],
     device atomic_uint* eeRevOut [[buffer(12)]],
     device const uint4* reordEdgeAdj4 [[buffer(13)]],
+#if MS_HIGH_RECALL
+    device const uint4* reordEdgeAdjExtra4 [[buffer(14)]],
+    device atomic_uint* doDiscFlag [[buffer(15)]],
+    device const uint4* reordEdgeHop4 [[buffer(16)]],
+    device const uint4* reordEdgeCrease4 [[buffer(17)]],
+#else
     device atomic_uint* doDiscFlag [[buffer(14)]],
     device const uint4* reordEdgeHop4 [[buffer(15)]],
+#endif
     uint re [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
     if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) == 0u) return;
+#if MS_HIGH_RECALL
+    uint readRev = 1u;
+#else
     if (re == 0u) atomic_store_explicit(&doDiscFlag[2u + (u.flagSlot ^ 1u)], 1u, memory_order_relaxed);
     uint readRev = atomic_load_explicit(&doDiscFlag[2u + u.flagSlot], memory_order_relaxed);
+#endif
 
     Top4 top = msInitTop4(u.queryRadiusSq);
     bool doEmit = false;
@@ -1070,11 +1192,19 @@ kernel void ms_query_ee(
                 eeTop4Out[re] = uint4(MS_INVALID_ID);
             } else {
                 QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
-                float r2 = u.queryRadiusSq, revGateSq = r2 * MS_EE_REVGATE_SCALE_SQ;
+                float r2 = u.queryRadiusSq;
+#if MS_HIGH_RECALL
+                float revGateSq = r2;
+#else
+                float revGateSq = r2 * MS_EE_REVGATE_SCALE_SQ;
+#endif
                 uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
 
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
-                if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+                if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+#if MS_HIGH_RECALL
+                msPullEdgeNeighbors(re, 6u, u.stepIdx, true, qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, top);
+#endif
 
                 // VT faces from endpoints (u0, u1) + interior virtual samples
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
@@ -1096,24 +1226,36 @@ kernel void ms_query_ee(
                         uint4 fe4 = meshletFaceReordEdges4[fSlot];
                         if (fe4.w <= origE && !doScat) continue;
                         uint rs = revSlot + ((qi + fj) & 3u);
-                        for (uint k = 0u; k < 3u; k++) {
-                            msTestEeCand(qe, msLane4(fe4, k), u.edgeCount, u.vertexCount, revGateSq, rs + k, doScat,
-                                         reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
-                        }
+                        msTestEeQuad(fe4, 3u, qe, u.edgeCount, u.vertexCount, revGateSq, rs, doScat, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
                     }
                 }
+
+#if MS_HIGH_RECALL
+                uint4 crease4 = reordEdgeCrease4[re];
+                if (crease4.x < u.edgeCount) {
+                    msTestEeCreaseQuad(crease4, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
+                }
+#endif
 
                 // Topological 2-ring fallback when slots remain open
                 if (top.worst == r2) {
                     uint4 hop4 = reordEdgeHop4[re];
                     if (hop4.x < u.edgeCount) {
-                        msTestEeQuad(hop4, 4u, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+                        msTestEeQuad(hop4, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
                     }
                 }
 
                 msTop4PromoteTop2(top);
                 uint wingLim = (vCnt > 0u) ? 4u : 2u;
-                msExpandEdgeWings(wingLim, u.stepIdx, qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeInfo, pos4, reordVertAdj8, top);
+#if MS_HIGH_RECALL
+                msExpandEdgeWings(wingLim, u.stepIdx, revGateSq, revSlot, true, true, true,
+                                  qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4,
+                                  reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+#else
+                msExpandEdgeWings(wingLim, u.stepIdx, 0.0f, 0u, false, false, false,
+                                  qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, nullptr,
+                                  reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+#endif
                 msTop4PromoteBest(top);
                 eeTop4Out[re] = uint4(top.b0, top.b1, top.b2, top.b3);
                 doEmit = true;
@@ -1142,13 +1284,24 @@ kernel void ms_reuse_ee(
     device const uint4* eeTop4In [[buffer(9)]],
     device uint4* eeTop4Out [[buffer(10)]],
     device uint4* eeRevIn [[buffer(11)]],
+#if MS_HIGH_RECALL
+    device atomic_uint* eeRevOut [[buffer(12)]],
+    device const uint4* reordEdgeAdj4 [[buffer(13)]],
+    device const uint4* reordEdgeAdjExtra4 [[buffer(14)]],
+    device atomic_uint* doDiscFlag [[buffer(15)]],
+#else
     device const uint4* reordEdgeAdj4 [[buffer(12)]],
     device atomic_uint* doDiscFlag [[buffer(13)]],
+#endif
     uint re [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
     if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) != 0u) return;
+#if MS_HIGH_RECALL
+    uint readRev = 1u;
+#else
     uint readRev = atomic_load_explicit(&doDiscFlag[2u + u.flagSlot], memory_order_relaxed);
+#endif
 
     bool active = (re < u.edgeCount);
     uint4 own = active ? eeTop4In[re] : uint4(MS_INVALID_ID);
@@ -1181,17 +1334,28 @@ kernel void ms_reuse_ee(
                     && (vt1y >= maxSlot || meshletFaceReordEdges4[vt1y].w <= origE);
             }
             if (skip) {
+#if MS_HIGH_RECALL
+                if (vt0x < maxSlot || vt1x < maxSlot) {
+                    QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
+                    uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
+                    if (vt0x < maxSlot) msTestEeQuad(fe0, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+                    if (vt1x < maxSlot && vt1x != vt0x) msTestEeQuad(fe1, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot + 1u, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+                }
+#endif
                 eeTop4Out[re] = uint4(MS_INVALID_ID);
             } else {
                 QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
                 float r2 = u.queryRadiusSq;
+#if MS_HIGH_RECALL
+                uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
+                bool evenStep = ((u.stepIdx & 1u) == 0u);
+#endif
 
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
-                if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+                if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
 
-                // Current-step VT faces (top-2 for all edges + virtual samples)
+                // Current-step VT faces: top-2 in fast mode; + rotating {2,3} & reverse scatter in high-recall mode
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
-                uint fLim = 2u;
                 uint prevF = MS_INVALID_ID;
                 for (uint qi = 0u; qi < totalQ; qi++) {
                     uint4 vts;
@@ -1202,50 +1366,73 @@ kernel void ms_reuse_ee(
                         if (sv >= u.totalQueryCount) break;
                         vts = vtTop4Slot[sv] & MS_ID_MASK;
                     }
+#if MS_HIGH_RECALL
+                    uint fLim = (qi < 2u) ? 3u : 2u;
+#else
+                    uint fLim = 2u;
+#endif
                     for (uint fj = 0u; fj < fLim; fj++) {
+#if MS_HIGH_RECALL
+                        uint fSlot = (fj == 0u) ? vts.x : ((fj == 1u) ? vts.y : (evenStep ? vts.z : vts.w));
+#else
                         uint fSlot = (fj == 0u) ? vts.x : vts.y;
+#endif
                         if (fSlot >= maxSlot) continue;
                         if (fSlot == prevF || (qi >= 1u && fSlot == vt0x) || (qi >= 2u && fSlot == vt1x)) continue;
                         prevF = fSlot;
+#if MS_HIGH_RECALL
+                        bool doScat = (fj == 0u) || (fj == 1u && evenStep);
+                        uint4 fe = (fSlot == vt0x) ? fe0 : ((fSlot == vt1x) ? fe1 : meshletFaceReordEdges4[fSlot]);
+                        if (fe.w <= origE && !doScat) continue;
+#else
                         uint4 fe = (fSlot == vt0x) ? fe0 : ((fSlot == vt1x) ? fe1 : meshletFaceReordEdges4[fSlot]);
                         if (fe.w <= origE) continue;
+#endif
                         if (qi == 1u && fj == 0u && fe0Ok) {
                             if (fe.x == fe0.x || fe.x == fe0.y || fe.x == fe0.z) fe.x = MS_INVALID_ID;
                             if (fe.y == fe0.x || fe.y == fe0.y || fe.y == fe0.z) fe.y = MS_INVALID_ID;
                             if (fe.z == fe0.x || fe.z == fe0.y || fe.z == fe0.z) fe.z = MS_INVALID_ID;
                         }
-                        msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordVertAdj8, top);
+#if MS_HIGH_RECALL
+                        uint rs = revSlot + ((qi + fj) & 3u);
+                        msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, r2, rs, doScat,
+                                     reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
+#else
+                        msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                                     reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+#endif
                     }
                 }
 
-                // Topological neighbor propagation (ST-kNN Graph-JFA): pull rotating top-2 from adjacent edges.
-                uint4 adjE = reordEdgeAdj4[re];
-                uint secSlot = 1u + (u.stepIdx % 3u);
-                for (uint k = 0u; k < 4u; k++) {
-                    uint ne = msLane4(adjE, k);
-                    if (ne >= u.edgeCount) continue;
-                    uint4 nOwn = eeTop4In[ne];
-                    if (nOwn.x == MS_INVALID_ID) continue;
-                    uint c0 = nOwn.x & MS_ID_MASK;
-                    msTestEeCand(qe, c0, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
-                                 reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
-                    uint rawSec = msLane4(nOwn, secSlot);
-                    if (rawSec == MS_INVALID_ID) rawSec = nOwn.y;
-                    if (rawSec != MS_INVALID_ID) {
-                        msTestEeCand(qe, rawSec & MS_ID_MASK, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
-                                     reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
-                    }
-                }
+                // Topological neighbor propagation (ST-kNN Graph-JFA): pull rotating top-2 from 4 adjacent edges.
+#if MS_HIGH_RECALL
+                msPullEdgeNeighbors(re, 4u, u.stepIdx, true, qe, u.edgeCount, u.vertexCount,
+                                    reordEdgeAdj4, reordEdgeAdjExtra4, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, top);
+#else
+                msPullEdgeNeighbors(re, 4u, u.stepIdx, false, qe, u.edgeCount, u.vertexCount,
+                                    reordEdgeAdj4, nullptr, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, top);
+#endif
 
                 msTop4PromoteTop2(top);
                 if (simdN1 < u.edgeCount && (vCnt > 0u || top.worst == r2 || top.d0 < 0.72f * r2)) {
                     msTestEeCand(qe, simdN1, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
                                  reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
                 }
-                if (vCnt > 0u || top.d0 < 0.72f * r2) {
-                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, u.stepIdx, qe, u.edgeCount, u.vertexCount,
-                                      reordEdgeAdj4, reordEdgeInfo, pos4, reordVertAdj8, top);
+#if MS_HIGH_RECALL
+                if (top.b0 != MS_INVALID_ID) {
+                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, u.stepIdx, r2, revSlot,
+                                      false, evenStep, false,
+                                      qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4,
+                                      reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
                 }
+#else
+                if (vCnt > 0u || top.d0 < 0.72f * r2) {
+                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, u.stepIdx, 0.0f, 0u,
+                                      false, false, false,
+                                      qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, nullptr,
+                                      reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+                }
+#endif
 
                 msTop4PromoteBest(top);
                 eeTop4Out[re] = uint4(top.b0, top.b1, top.b2, top.b3);
