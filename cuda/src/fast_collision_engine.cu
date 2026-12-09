@@ -534,8 +534,10 @@ public:
 
         if (config.backend == FCD_BACKEND_MESHLET_KNN) {
             ++stepCounter;
-            if (!meshletKnn || qR > meshletKnn->builtRadius * 1.5f || qR < meshletKnn->builtRadius * 0.67f) {
-                meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, qR);
+            const bool wantHigh = (config.meshlet_high_recall != 0u);
+            if (!meshletKnn || meshletKnn->builtHighRecall != wantHigh ||
+                qR > meshletKnn->builtRadius * 1.5f || qR < meshletKnn->builtRadius * 0.67f) {
+                meshletKnn = std::make_unique<MeshletKnnCuda>(mesh, qR, wantHigh);
                 if (!meshletKnn || !meshletKnn->valid) {
                     meshletKnn.reset();
                     return -1;
@@ -708,6 +710,7 @@ FCD_API void fcd_default_config(FcdBackend backend, float query_radius, FcdConfi
     out_config->max_ee_pairs = 0u;
     out_config->hash_stride = 2u;
     out_config->bvh_stride = 1u;
+    out_config->meshlet_high_recall = 0u;
 }
 
 FCD_API FcdDetector* fcd_create(

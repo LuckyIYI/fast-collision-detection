@@ -9,6 +9,7 @@ public struct FcdConfigC {
     public var max_ee_pairs: UInt32
     public var hash_stride: UInt32
     public var bvh_stride: UInt32
+    public var meshlet_high_recall: UInt32
 }
 
 public struct FcdDetectStatsC {
@@ -31,7 +32,8 @@ public func fcd_default_config(_ backend: Int32, _ queryRadius: Float, _ outCfg:
         max_vt_pairs: 0,
         max_ee_pairs: 0,
         hash_stride: 2,
-        bvh_stride: 1
+        bvh_stride: 1,
+        meshlet_high_recall: 0
     ), as: FcdConfigC.self)
 }
 
@@ -63,6 +65,7 @@ public func fcd_create(
         cfg.maxEePairs = Int(c.max_ee_pairs)
         cfg.hashStride = Int(c.hash_stride)
         cfg.bvhStride = max(1, Int(c.bvh_stride))
+        cfg.meshletHighRecall = c.meshlet_high_recall != 0
     }
 
     guard let engine = try? FastCollisionEngine(device: device, mesh: mesh, config: cfg) else {

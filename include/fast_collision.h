@@ -24,6 +24,7 @@ typedef struct FcdConfig {
     uint32_t max_ee_pairs;   // 0 = auto (edge_count * K); K = 4, or min(16, 4 * bvh_stride) when bvh_stride > 1 (grid-hash stops at this cap)
     uint32_t hash_stride;    // ST-kNN: rebuild hash every N steps (default 2; 1 = every step; 0 = hash-free)
     uint32_t bvh_stride;     // BVH8: refit+query every N steps (default 1 = exact every step; 2 = amortized, keeps 4*N nearest per query)
+    uint32_t meshlet_high_recall; // Meshlet-kNN: 0 = Tier 3 fast default, 1 = Tier 2 high-recall (>= 99.5% EE crit)
 } FcdConfig;
 
 typedef struct FcdDetectStats {

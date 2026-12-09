@@ -8,9 +8,10 @@ namespace fcd {
 class MeshletKnnCuda {
 public:
     float builtRadius = 0.0f;
+    bool builtHighRecall = false;
     bool valid = false;
 
-    MeshletKnnCuda(const CollisionMesh& mesh, float queryRadius);
+    MeshletKnnCuda(const CollisionMesh& mesh, float queryRadius, bool highRecall = false);
     ~MeshletKnnCuda();
 
     MeshletKnnCuda(const MeshletKnnCuda&) = delete;
