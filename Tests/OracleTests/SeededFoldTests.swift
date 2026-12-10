@@ -13,11 +13,17 @@ final class SeededFoldTests: XCTestCase {
     }
 
     func testWideShortEdgesFollowCurrentPoseAcrossRadiusChanges() throws {
+        try checkWideFold(size: 0.092)   // Both side and diagonal fit inside the radius.
+    }
+
+    func testWideUniformFoldWithDiagonalBeyondRadius() throws {
+        try checkWideFold(size: 0.1242)  // 5.4 mm sides, 7.64 mm diagonals.
+    }
+
+    private func checkWideFold(size: Float) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
-        // Axial edges are 4 mm, diagonals 5.66 mm. All fit within the 7.5 mm
-        // query radius, while even the shortest exceeds the 3.75 mm critical radius.
         let radius: Float = 0.0075
-        let (rest, faces) = makeSingleLayerCloth(gridN: 24, size: 0.092)
+        let (rest, faces) = makeSingleLayerCloth(gridN: 24, size: size)
         let mesh = CollisionMesh(restPositions: rest, faces: faces)
         for initialRadius: Float in [radius, 0.003] {
             let config = CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: initialRadius,

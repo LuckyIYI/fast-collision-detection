@@ -300,15 +300,21 @@ FCD_GPU_FN float fcd_tri_dist_sq(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p) {
 }
 
 FCD_GPU_FN float fcd_tri_dist_sq_bounded(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p, float r2) {
-    float collapsedD2;
-    if (fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
-
     const FcdF3 ap = p - a;
     const FcdF3 ab = b - a;
     const FcdF3 ac = c - a;
     const FcdF3 n = fcd_cross(ab, ac);
     const float dPlane = fcd_dot(ap, n);
     const float nn = fcd_dot(n, n);
+#if defined(BVH8_DENSE_TOP4) && BVH8_DENSE_TOP4
+    // A coincident corner at a makes one cross-product operand zero. If b
+    // equals c, a fused cross product can leave a rounding residual.
+    const bool checkCollapsed = !(nn > 0.0f) || fcd_eq3(b, c);
+#else
+    const bool checkCollapsed = true;
+#endif
+    float collapsedD2;
+    if (checkCollapsed && fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
     if (dPlane * dPlane > r2 * nn) return 1.0e20f;
 
     const float d1 = fcd_dot(ab, ap), d2 = fcd_dot(ac, ap);

@@ -34,6 +34,10 @@ inline half4 bvh4RoundUpHalf4(float4 v) {
     return select(h, as_type<half4>(step), float4(h) < v);
 }
 
+inline bool bvhFaceTouchesRing(uint4 ring0, uint4 ring1, uint a, uint b, uint c) {
+    return any((ring0 == a) | (ring1 == a) | (ring0 == b) | (ring1 == b) | (ring0 == c) | (ring1 == c));
+}
+
 inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
     return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
@@ -662,7 +666,7 @@ inline void bvh8QueryBoth(
                 if (v == a || v == b || v == cc) continue;
                 uint4 adj0 = vertAdj8[v * 2u];
                 uint4 adj1 = vertAdj8[v * 2u + 1u];
-                bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+                bool isAdj = bvhFaceTouchesRing(adj0, adj1, a, b, cc);
                 float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                 if (isAdj && d2 >= BVH_CREASE_R2) continue;
                 if (d2 < r2) {
@@ -715,7 +719,7 @@ inline void bvh8QueryBoth(
                             adj1 = vertAdj8[v * 2u + 1u];
                             adjLoaded = true;
                         }
-                        bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+                        bool isAdj = bvhFaceTouchesRing(adj0, adj1, a, b, cc);
                         float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                         // Keep 1-ring pairs inside the crease radius, as StKnn.metal and the oracle do.
                         if (isAdj && d2 >= BVH_CREASE_R2) continue;

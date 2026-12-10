@@ -148,12 +148,7 @@ public final class FastCollisionEngine {
     // Static topology buffers
     private let bufFaces: MTLBuffer
     private let bufEdges: MTLBuffer
-    private let bufVertGraph8: MTLBuffer
     private let bufVertAdj8: MTLBuffer
-    private let bufFaceAdj4: MTLBuffer
-    private let bufFaceEdges: MTLBuffer
-    private let bufEdgeAdj8: MTLBuffer
-    private let bufVertFace2: MTLBuffer
 
     // Adaptive Morton spatial remapping and 16-bit delta topology buffers for ST-kNN.
     private let stRemap: Bool
@@ -173,8 +168,6 @@ public final class FastCollisionEngine {
 
     // ST-kNN state buffers
     private let hashBuckets: UInt32
-    private let bufFaceHashCount: MTLBuffer
-    private let bufFaceHashSlots: MTLBuffer
     /// Per-step packed geometry: 48 bytes per face, 32 per edge (StFaceGeo / StEdgeGeo in StKnn.metal).
     /// Only the GPU touches it and every ST-kNN step rewrites all of it, so the storage is private,
     /// left uninitialised, and allocated when ST-kNN first runs.
@@ -186,19 +179,49 @@ public final class FastCollisionEngine {
     /// from an earlier step.
     private var stHashStateMayBeSet = false
     private var lastStRadius: Float = 0
-    private let bufVtCandA: MTLBuffer
-    private let bufVtCandB: MTLBuffer
-    private let bufEeCandA: MTLBuffer
-    private let bufEeCandB: MTLBuffer
-    private let bufVtRevA: MTLBuffer
-    private let bufVtRevB: MTLBuffer
-    private let bufEeRevA: MTLBuffer
-    private let bufEeRevB: MTLBuffer
     private let bufStPrevPos4: MTLBuffer
     private let bufStDoHashFlag: MTLBuffer
     private let bufStIndirectArgs: MTLBuffer
     private let bufStLongEdgeQueue: MTLBuffer
     private var stU = FcdStParams()
+
+    // The current-pose BVH path never reads a temporal shortlist or face hash.
+    private var allocatedTracking: StTrackingBuffers?
+    private var trackingBuffers: StTrackingBuffers {
+        if let allocatedTracking { return allocatedTracking }
+        let buffers = StTrackingBuffers(device: device, mesh: mesh, hashBuckets: hashBuckets)
+        allocatedTracking = buffers
+        return buffers
+    }
+
+    private struct StTrackingBuffers {
+        let faceHashCount, faceHashSlots: MTLBuffer
+        let vtCandA, vtCandB, eeCandA, eeCandB: MTLBuffer
+        let vtRevA, vtRevB, eeRevA, eeRevB: MTLBuffer
+
+        init(device: MTLDevice, mesh: CollisionMesh, hashBuckets: UInt32) {
+            faceHashCount = FastCollisionEngine.makeZeroBuf(device, Int(hashBuckets) * 4)
+            faceHashSlots = FastCollisionEngine.makeZeroBuf(device, Int(hashBuckets) * 8 * 4)
+            func slots(_ owners: Int) -> MTLBuffer {
+                device.makeBuffer(length: max(1, owners) * 16, options: .storageModeShared)!
+            }
+            vtCandA = slots(mesh.vertexCount)
+            vtCandB = slots(mesh.vertexCount)
+            eeCandA = slots(mesh.edgeCount)
+            eeCandB = slots(mesh.edgeCount)
+            vtRevA = slots(mesh.vertexCount)
+            vtRevB = slots(mesh.vertexCount)
+            eeRevA = slots(mesh.edgeCount)
+            eeRevB = slots(mesh.edgeCount)
+            resetCandidates()
+        }
+
+        func resetCandidates() {
+            for buffer in [vtCandA, vtCandB, eeCandA, eeCandB, vtRevA, vtRevB, eeRevA, eeRevB] {
+                memset(buffer.contents(), 0xff, buffer.length)
+            }
+        }
+    }
 
     // BVH8 state buffers
     private var bvh8FaceU = FcdBvh8Params()
@@ -227,7 +250,7 @@ public final class FastCollisionEngine {
     // When a typical edge fits inside the critical distance (r/2), local partners can
     // fill the entire bank while another patch slides past. Search the current pose.
     private let initialQueryRadius: Float
-    private let singleComponentMaxEdgeLength: Float
+    private let singleComponentSearchRadius: Float
     private let denseAtInitialRadius: Bool
     private lazy var medianEdgeLengthSquared = mesh.bvhTopology.medianRestEdgeLengthSquared(mesh: mesh)
     private lazy var densePipelines = initialPipelines.seedCandidates != nil && initialPipelines.topK == 4
@@ -487,27 +510,12 @@ public final class FastCollisionEngine {
         // Static mesh buffers
         bufFaces      = Self.makeBuf(device, mesh.faces)
         bufEdges      = Self.makeBuf(device, mesh.edges)
-        bufVertGraph8 = Self.makeBuf(device, mesh.vertGraph8)
         bufVertAdj8   = Self.makeBuf(device, mesh.vertAdj8)
-        bufFaceAdj4   = Self.makeBuf(device, mesh.faceAdj4)
-        bufFaceEdges  = Self.makeBuf(device, mesh.faceEdges)
-        bufEdgeAdj8   = Self.makeBuf(device, mesh.edgeAdj8)
-        bufVertFace2  = Self.makeBuf(device, mesh.vertFace2)
 
         // ST-kNN buffers
         let hb = fcd_core_choose_hash_buckets(UInt32(f), UInt32(e))
         self.hashBuckets = hb
 
-        bufFaceHashCount = Self.makeZeroBuf(device, Int(hb) * 4)
-        bufFaceHashSlots = Self.makeZeroBuf(device, Int(hb) * 8 * 4)
-        bufVtCandA       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-        bufVtCandB       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-        bufEeCandA        = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
-        bufEeCandB        = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
-        bufVtRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-        bufVtRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-        bufEeRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
-        bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
         bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
         // [0..1] ping-pong CFL refresh flags, [2] step of last hash build, [3] its 1/cell (bits).
         bufStDoHashFlag   = Self.makeZeroBuf(device, 16)
@@ -532,6 +540,7 @@ public final class FastCollisionEngine {
         let criticalRadius = qR * 0.5
         let criticalRadiusSq = criticalRadius * criticalRadius
         var shortEdgeCount = 0
+        var minEdgeLengthSq = Float.infinity
         var maxEdgeLengthSq: Float = 0
         for i in 0..<e {
             let u0 = Int(mesh.edges[i * 2])
@@ -541,6 +550,7 @@ public final class FastCollisionEngine {
             let dy = rp[u0 * 3 + 1] - rp[u1 * 3 + 1]
             let dz = rp[u0 * 3 + 2] - rp[u1 * 3 + 2]
             let lengthSq = dx * dx + dy * dy + dz * dz
+            minEdgeLengthSq = min(minEdgeLengthSq, lengthSq)
             maxEdgeLengthSq = lengthSq.isFinite ? max(maxEdgeLengthSq, lengthSq) : .infinity
             if lengthSq <= criticalRadiusSq { shortEdgeCount += 1 }
             if lengthSq > longEdgeThreshSq {
@@ -553,9 +563,15 @@ public final class FastCollisionEngine {
         // the query radius. Disconnected layers keep the component-aware shortlist.
         let firstComponent = mesh.compIds.first
         let singleComponent = e > 0 && mesh.compIds.allSatisfy { $0 == firstComponent }
-        singleComponentMaxEdgeLength = singleComponent ? sqrt(maxEdgeLengthSq) : .infinity
+        // On a single-scale mesh the triangulation diagonals can exceed the radius
+        // even when the typical rest spacing fits. Use the mean only when all edge
+        // lengths are within a factor of two; keep the longest edge for mixed scales.
+        let singleScale = minEdgeLengthSq > 0 && maxEdgeLengthSq.isFinite &&
+            maxEdgeLengthSq * 0.25 <= minEdgeLengthSq
+        let restSpacing = singleScale ? mesh.avgEdgeLen : sqrt(maxEdgeLengthSq)
+        singleComponentSearchRadius = singleComponent ? restSpacing : .infinity
         denseAtInitialRadius = qR > 0 && qR.isFinite &&
-            (shortEdgeCount > e / 2 || qR >= singleComponentMaxEdgeLength)
+            (shortEdgeCount > e / 2 || qR >= singleComponentSearchRadius)
         let avgEdgeSpan = e > 0 ? edgeSpanSum / Double(e) : 0.0
         let multiScale = e > 0 && longEdgeCount * 100 >= e
         let incoherent = v >= 1024 && !multiScale && avgEdgeSpan > 4.0 * sqrt(Double(v))
@@ -683,8 +699,8 @@ public final class FastCollisionEngine {
             bufStEdgePerm  = nil
             bufStFaces     = bufFaces
             bufStEdges     = bufEdges
-            bufStFaceEdges = bufFaceEdges
-            bufStVertFace2 = bufVertFace2
+            bufStFaceEdges = Self.makeBuf(device, mesh.faceEdges)
+            bufStVertFace2 = Self.makeBuf(device, mesh.vertFace2)
         }
 
         // Compact 16-bit delta-encoded topology tables when all neighbor offsets fit in Int16.
@@ -714,9 +730,9 @@ public final class FastCollisionEngine {
         } else {
             self.stCompactTopo = false
             bufStVertAdj8   = incoherent ? Self.makeBuf(device, workVertAdj8)   : bufVertAdj8
-            bufStVertGraph8 = incoherent ? Self.makeBuf(device, workVertGraph8) : bufVertGraph8
-            bufStFaceAdj4   = incoherent ? Self.makeBuf(device, workFaceAdj4)   : bufFaceAdj4
-            bufStEdgeAdj8   = incoherent ? Self.makeBuf(device, workEdgeAdj8)   : bufEdgeAdj8
+            bufStVertGraph8 = Self.makeBuf(device, workVertGraph8)
+            bufStFaceAdj4   = Self.makeBuf(device, workFaceAdj4)
+            bufStEdgeAdj8   = Self.makeBuf(device, workEdgeAdj8)
         }
 
         stU.vertexCount = UInt32(v)
@@ -779,6 +795,7 @@ public final class FastCollisionEngine {
                                                       seedTopology: seeded ? topology : nil)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
         if config.backend == .bvh8 { _ = bvh8Buffers }
+        if config.backend == .stKnn || (seeded && !dense) { _ = trackingBuffers }
         if config.backend == .stKnn { _ = stGeoBuffers }
         if config.backend == .gridHash { _ = gridHashBuffers }
         if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
@@ -801,16 +818,7 @@ public final class FastCollisionEngine {
     public func reset() {
         lastFoundVtCount = 0
         lastFoundEeCount = 0
-        let v = mesh.vertexCount
-        let e = mesh.edgeCount
-        memset(bufVtCandA.contents(), 0xFF, v * 4 * 4)
-        memset(bufVtCandB.contents(), 0xFF, v * 4 * 4)
-        memset(bufEeCandA.contents(), 0xFF, e * 4 * 4)
-        memset(bufEeCandB.contents(), 0xFF, e * 4 * 4)
-        memset(bufVtRevA.contents(), 0xFF, v * 4 * 4)
-        memset(bufVtRevB.contents(), 0xFF, v * 4 * 4)
-        memset(bufEeRevA.contents(), 0xFF, e * 4 * 4)
-        memset(bufEeRevB.contents(), 0xFF, e * 4 * 4)
+        allocatedTracking?.resetCandidates()
         memset(bufBvh8FastFlag.contents(), 0, 16)
         for slots in savedBvhSlots.values {
             memset(slots.vt.contents(), 0xff, slots.vt.length)
@@ -873,7 +881,7 @@ public final class FastCollisionEngine {
 
         let criticalRadius = qR * 0.5
         let dense = width == 16 && (qR == initialQueryRadius ? denseAtInitialRadius :
-            (qR > 0 && qR.isFinite && (qR >= singleComponentMaxEdgeLength ||
+            (qR > 0 && qR.isFinite && (qR >= singleComponentSearchRadius ||
                 criticalRadius * criticalRadius >= medianEdgeLengthSquared)))
         let refreshSeeds = seeded && !dense && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
         if seeded && !dense {
@@ -1240,6 +1248,7 @@ public final class FastCollisionEngine {
         }
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
+        let tracking = trackingBuffers
         let stPipelines = seeded ? seedPipelines : self.pipelines
         stepCounter &+= 1
         var pingIdx: UInt32 = 0
@@ -1263,14 +1272,14 @@ public final class FastCollisionEngine {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
         }
         let ping = (pingIdx == 0)
-        let vtIn     = ping ? bufVtCandA : bufVtCandB
-        let vtOut    = ping ? bufVtCandB : bufVtCandA
-        let eeIn     = ping ? bufEeCandA : bufEeCandB
-        let eeOut    = ping ? bufEeCandB : bufEeCandA
-        let vtRevIn  = ping ? bufVtRevA : bufVtRevB
-        let vtRevOut = ping ? bufVtRevB : bufVtRevA
-        let eeRevIn  = ping ? bufEeRevA : bufEeRevB
-        let eeRevOut = ping ? bufEeRevB : bufEeRevA
+        let vtIn     = ping ? tracking.vtCandA : tracking.vtCandB
+        let vtOut    = ping ? tracking.vtCandB : tracking.vtCandA
+        let eeIn     = ping ? tracking.eeCandA : tracking.eeCandB
+        let eeOut    = ping ? tracking.eeCandB : tracking.eeCandA
+        let vtRevIn  = ping ? tracking.vtRevA : tracking.vtRevB
+        let vtRevOut = ping ? tracking.vtRevB : tracking.vtRevA
+        let eeRevIn  = ping ? tracking.eeRevA : tracking.eeRevB
+        let eeRevOut = ping ? tracking.eeRevB : tracking.eeRevA
 
         let clearThreads = (Int(hashBuckets) + 3) / 4
         let clearPosThreads = stRemap ? max(clearThreads, v) : clearThreads
@@ -1284,7 +1293,7 @@ public final class FastCollisionEngine {
             var forgetBuild: UInt32 = 0
             enc.setComputePipelineState(clearPso)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
+            enc.setBuffer(tracking.faceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
             enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
             enc.setBuffer(bufStIndirectArgs, offset: 0, index: 4)
@@ -1318,7 +1327,7 @@ public final class FastCollisionEngine {
             var forgetBuild: UInt32 = 0
             enc.setComputePipelineState(stPipelines.psoStClear)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
+            enc.setBuffer(tracking.faceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
             enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
             enc.setBuffer(bufStIndirectArgs, offset: 0, index: 4)
@@ -1331,7 +1340,7 @@ public final class FastCollisionEngine {
             stHashStateMayBeSet = false
             enc.setComputePipelineState(clearPso)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 1)
+            enc.setBuffer(tracking.faceHashCount, offset: 0, index: 1)
             enc.setBuffer(counters, offset: 0, index: 2)
             enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
             enc.setBuffer(bufStIndirectArgs, offset: 0, index: 4)
@@ -1355,8 +1364,8 @@ public final class FastCollisionEngine {
         enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
         enc.setBuffer(activePos, offset: 0, index: 1)
         enc.setBuffer(bufStFaces, offset: 0, index: 2)
-        enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
-        enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
+        enc.setBuffer(tracking.faceHashCount, offset: 0, index: 3)
+        enc.setBuffer(tracking.faceHashSlots, offset: 0, index: 4)
         enc.setBuffer(bufStEdges, offset: 0, index: 5)
         enc.setBuffer(geo.face, offset: 0, index: 6)
         enc.setBuffer(geo.edge, offset: 0, index: 7)
@@ -1378,8 +1387,8 @@ public final class FastCollisionEngine {
             enc.setBuffer(geo.face, offset: 0, index: 2)
             enc.setBuffer(bufStVertGraph8, offset: 0, index: 3)
             enc.setBuffer(bufStFaceAdj4, offset: 0, index: 4)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 5)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 6)
+            enc.setBuffer(tracking.faceHashCount, offset: 0, index: 5)
+            enc.setBuffer(tracking.faceHashSlots, offset: 0, index: 6)
             enc.setBuffer(vtIn, offset: 0, index: 7)
             enc.setBuffer(vtOut, offset: 0, index: 8)
             enc.setBuffer(counters, offset: 0, index: 9)
@@ -1416,8 +1425,8 @@ public final class FastCollisionEngine {
             enc.setBuffer(eePair0, offset: 0, index: 9)
             enc.setBuffer(eePair1, offset: 0, index: 10)
             enc.setBuffer(bufStVertAdj8, offset: 0, index: 11)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
+            enc.setBuffer(tracking.faceHashCount, offset: 0, index: 12)
+            enc.setBuffer(tracking.faceHashSlots, offset: 0, index: 13)
             enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)
             enc.setBuffer(eeRevIn, offset: 0, index: 15)
             enc.setBuffer(eeRevOut, offset: 0, index: 16)
@@ -1446,8 +1455,8 @@ public final class FastCollisionEngine {
             enc.setBuffer(eePair0, offset: 0, index: 9)
             enc.setBuffer(eePair1, offset: 0, index: 10)
             enc.setBuffer(bufStVertAdj8, offset: 0, index: 11)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
+            enc.setBuffer(tracking.faceHashCount, offset: 0, index: 12)
+            enc.setBuffer(tracking.faceHashSlots, offset: 0, index: 13)
             enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)
             enc.setBuffer(eeRevIn, offset: 0, index: 15)
             enc.setBuffer(eeRevOut, offset: 0, index: 16)

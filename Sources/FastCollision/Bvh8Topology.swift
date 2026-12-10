@@ -64,18 +64,31 @@ struct Bvh8Topology {
                             edgeVerts.withUnsafeMutableBufferPointer { evBuf in
                                 vertOrder.withUnsafeMutableBufferPointer { voBuf in
                                     childMaxIDs.withUnsafeMutableBufferPointer { cmBuf in
-                                        fcd_core_build_bvh8_geometry_raw(
-                                            posBuf.baseAddress, UInt32(v),
-                                            faceBuf.baseAddress, UInt32(f),
-                                            edgeBuf.baseAddress, UInt32(e),
-                                            compBuf.baseAddress,
-                                            faceU.numLevels, edgeU.numLevels,
-                                            fvBuf.baseAddress,
-                                            evBuf.baseAddress,
-                                            voBuf.baseAddress,
-                                            evBuf.baseAddress?.advanced(by: e * 4),
-                                            cmBuf.baseAddress
-                                        )
+                                        let faceRecords = fvBuf.baseAddress
+                                        let edgeRecords = evBuf.baseAddress
+                                        let leafIDs = edgeRecords?.advanced(by: e * 4)
+                                        let vertexOrder = voBuf.baseAddress
+                                        let childMaxima = cmBuf.baseAddress
+                                        func build(faces: Bool, edges: Bool, vertices: Bool) {
+                                            fcd_core_build_bvh8_geometry_raw(
+                                                posBuf.baseAddress, UInt32(v),
+                                                faceBuf.baseAddress, UInt32(f),
+                                                edgeBuf.baseAddress, UInt32(e),
+                                                compBuf.baseAddress, faceU.numLevels, edgeU.numLevels,
+                                                faces ? faceRecords : nil, edges ? edgeRecords : nil,
+                                                vertices ? vertexOrder : nil, edges ? leafIDs : nil,
+                                                edges ? childMaxima : nil
+                                            )
+                                        }
+                                        if min(f, e) >= 8192 {
+                                            // Each operation reads the same immutable rest mesh and
+                                            // fills a disjoint output. All three finish before upload.
+                                            DispatchQueue.concurrentPerform(iterations: 3) { i in
+                                                build(faces: i == 0, edges: i == 1, vertices: i == 2)
+                                            }
+                                        } else {
+                                            build(faces: true, edges: true, vertices: true)
+                                        }
                                     }
                                 }
                             }

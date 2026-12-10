@@ -347,6 +347,24 @@ static void testMeshAndBvh8Geometry() {
     fcd_core_build_bvh8_geometry_raw(pos, 8, faces, 4, nullptr, 0, nullptr, 1, 1, fv.data(), nullptr, vo.data(), nullptr, nullptr);
 }
 
+// Fingerprints from the serial builder include ordering within a tied leaf.
+static void testBvh8SubtreeOrder() {
+    for (uint32_t count : {8192u, 9247u}) {
+        std::vector<float> xyz(3 * count);
+        std::vector<uint32_t> components(count), order(count);
+        for (uint32_t i = 0; i < count; ++i) {
+            xyz[3 * i] = static_cast<float>(i % 31);
+            xyz[3 * i + 1] = static_cast<float>((i / 31) % 17);
+            xyz[3 * i + 2] = static_cast<float>(i % 5);
+            components[i] = (i / 11) % 3;
+        }
+        fcd_core_build_bvh8_order(xyz.data(), components.data(), count, 5, order.data());
+        uint64_t hash = 14695981039346656037ull;
+        for (uint32_t id : order) hash = (hash ^ id) * 1099511628211ull;
+        EXPECT_TRUE(hash == (count == 8192 ? 0x3b0e57cf2ffae2dfull : 0x45df8cf03552e882ull));
+    }
+}
+
 static void testGpuMathPrimitives() {
     using namespace metal_mirror;
 
@@ -493,6 +511,7 @@ static void testBvhWorstDistanceSelection() {
 int main() {
     testConfigAndScheduling();
     testMeshAndBvh8Geometry();
+    testBvh8SubtreeOrder();
     testGpuMathPrimitives();
     testBvhWorstDistanceSelection();
     if (g_failures > 0) {
