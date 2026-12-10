@@ -5,6 +5,7 @@ import ctypes
 import os
 from pathlib import Path
 import sys
+import warnings
 from typing import Literal, Optional, Tuple
 import numpy as np
 
@@ -111,6 +112,10 @@ def _get_lib() -> ctypes.CDLL:
 
         lib.fcd_get_pair_capacity.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
         lib.fcd_get_pair_capacity.restype = None
+
+        if hasattr(lib, "fcd_get_found_counts"):
+            lib.fcd_get_found_counts.argtypes = lib.fcd_get_pair_capacity.argtypes
+            lib.fcd_get_found_counts.restype = None
 
         lib.fcd_edge_count.argtypes = [ctypes.c_void_p]
         lib.fcd_edge_count.restype = ctypes.c_uint32
@@ -244,12 +249,33 @@ class CollisionDetector:
         if rc != 0:
             raise RuntimeError(f"fcd_detect failed with code {rc}")
 
+        self._warn_if_truncated(stats)
         vt = np.stack([self._vt_v[: stats.vt_count], self._vt_f[: stats.vt_count]], axis=1)
         ee = np.stack([self._ee_0[: stats.ee_count], self._ee_1[: stats.ee_count]], axis=1)
         if copy:
             vt = vt.copy()
             ee = ee.copy()
         return vt, ee, float(stats.gpu_ms)
+
+    def found_counts(self) -> Tuple[int, int]:
+        """(VT, EE) pairs the last detect found before clamping to max_vt_pairs / max_ee_pairs."""
+        if not hasattr(self._lib, "fcd_get_found_counts"):
+            raise RuntimeError("this FastCollision library predates fcd_get_found_counts")
+        vt, ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        self._lib.fcd_get_found_counts(self._handle, ctypes.byref(vt), ctypes.byref(ee))
+        return int(vt.value), int(ee.value)
+
+    def _warn_if_truncated(self, stats: FcdDetectStats) -> None:
+        if not hasattr(self._lib, "fcd_get_found_counts"):
+            return
+        found_vt, found_ee = self.found_counts()
+        if found_vt > stats.vt_count or found_ee > stats.ee_count:
+            warnings.warn(
+                f"pair capacity exceeded: kept {stats.vt_count}/{found_vt} VT and "
+                f"{stats.ee_count}/{found_ee} EE pairs; raise max_vt_pairs / max_ee_pairs",
+                RuntimeWarning,
+                stacklevel=3,
+            )
 
     def close(self) -> None:
         if getattr(self, "_handle", None):

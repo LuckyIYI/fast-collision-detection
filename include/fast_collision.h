@@ -66,6 +66,12 @@ void fcd_reset(FcdDetector* det);
 // than recomputing the auto formula above.
 void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee);
 
+// Pairs the most recent fcd_detect found, before clamping to the output capacity.
+// FcdDetectStats counts never exceed the capacity, so a found count above the matching
+// stats count means pairs were dropped: raise max_vt_pairs / max_ee_pairs.
+// Both are 0 before the first detection and after fcd_reset.
+void fcd_get_found_counts(const FcdDetector* det, uint32_t* out_found_vt, uint32_t* out_found_ee);
+
 // Query mesh edge count and edge vertex index array (uint32_t[edge_count * 2]).
 uint32_t fcd_edge_count(const FcdDetector* det);
 void fcd_get_edges(const FcdDetector* det, uint32_t* out_edges);

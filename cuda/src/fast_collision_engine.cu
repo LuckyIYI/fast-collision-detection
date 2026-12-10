@@ -181,6 +181,9 @@ public:
     uint32_t* d_standaloneEe1 = nullptr;
     uint32_t* d_standaloneCounters = nullptr;
     uint32_t* h_pinnedCounters = nullptr;
+    // Pairs the last detectRaw found before clamping to the output capacity.
+    uint32_t foundVt = 0u;
+    uint32_t foundEe = 0u;
 
     int deviceId = -1;
     cudaStream_t stream = nullptr;
@@ -555,6 +558,8 @@ public:
         lastStRadius = 0.0f;
         h_pinnedCounters[0] = 0u;
         h_pinnedCounters[1] = 0u;
+        foundVt = 0u;
+        foundEe = 0u;
         stepCounter = 0u;
         stDetectCount = 0u;
         bvhDetectCount = 0u;
@@ -774,6 +779,8 @@ public:
             gpuMs = 0.0;
         }
 
+        foundVt = h_pinnedCounters[0];
+        foundEe = h_pinnedCounters[1];
         const uint32_t vtCnt = std::min(h_pinnedCounters[0], maxVtPairs);
         const uint32_t eeCnt = std::min(h_pinnedCounters[1], maxEePairs);
 
@@ -863,6 +870,12 @@ FCD_API void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* out_max_vt,
     const bool ok = det && det->engine;
     if (out_max_vt) *out_max_vt = ok ? det->engine->maxVtPairs : 0u;
     if (out_max_ee) *out_max_ee = ok ? det->engine->maxEePairs : 0u;
+}
+
+FCD_API void fcd_get_found_counts(const FcdDetector* det, uint32_t* out_found_vt, uint32_t* out_found_ee) {
+    const bool ok = det && det->engine;
+    if (out_found_vt) *out_found_vt = ok ? det->engine->foundVt : 0u;
+    if (out_found_ee) *out_found_ee = ok ? det->engine->foundEe : 0u;
 }
 
 FCD_API uint32_t fcd_edge_count(const FcdDetector* det) {

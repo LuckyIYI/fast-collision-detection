@@ -107,6 +107,9 @@ public final class FastCollisionEngine {
     /// Maximum standalone result sizes, including both poses on a swept frame.
     public let resultVtCapacity: Int
     public let resultEeCapacity: Int
+    /// Pairs the last standalone detect found before clamping to the output capacity.
+    public private(set) var lastFoundVtCount = 0
+    public private(set) var lastFoundEeCount = 0
 
     private let pipelines: CollisionPipelines
     /// BVH8 kernels for a `bvhStride` moved across 1 after init: only the swept refit writes the
@@ -663,6 +666,8 @@ public final class FastCollisionEngine {
 
     /// Reset temporal candidate caches (call on simulation reset / teleport).
     public func reset() {
+        lastFoundVtCount = 0
+        lastFoundEeCount = 0
         let v = mesh.vertexCount
         let e = mesh.edgeCount
         memset(bufVtCandA.contents(), 0xFF, v * 4 * 4)
@@ -1268,6 +1273,8 @@ public final class FastCollisionEngine {
             gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
         }
         let counts = bufStandaloneCounters.contents().assumingMemoryBound(to: UInt32.self)
+        lastFoundVtCount = Int(counts[0])
+        lastFoundEeCount = Int(counts[1])
         let swept = config.backend == .bvh8 && config.bvhStride > 1
         return (min(Int(counts[0]), swept ? resultVtCapacity : maxVtPairs),
                 min(Int(counts[1]), swept ? resultEeCapacity : maxEePairs), gpuMs)

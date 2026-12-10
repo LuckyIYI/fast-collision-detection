@@ -117,6 +117,17 @@ public func fcd_get_pair_capacity(
     outMaxEe?.pointee = UInt32(box.engine.maxEePairs)
 }
 
+@_cdecl("fcd_get_found_counts")
+public func fcd_get_found_counts(
+    _ ptr: UnsafeRawPointer?,
+    _ outFoundVt: UnsafeMutablePointer<UInt32>?,
+    _ outFoundEe: UnsafeMutablePointer<UInt32>?
+) {
+    let engine = ptr.map { Unmanaged<FcdBox>.fromOpaque($0).takeUnretainedValue().engine }
+    outFoundVt?.pointee = UInt32(engine?.lastFoundVtCount ?? 0)
+    outFoundEe?.pointee = UInt32(engine?.lastFoundEeCount ?? 0)
+}
+
 @_cdecl("fcd_get_result_capacity")
 public func fcd_get_result_capacity(
     _ ptr: UnsafeRawPointer?,

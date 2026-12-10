@@ -7,6 +7,7 @@ EXPORTS
     fcd_set_fast_budget
     fcd_reset
     fcd_get_pair_capacity
+    fcd_get_found_counts
     fcd_edge_count
     fcd_get_edges
     fcd_detect

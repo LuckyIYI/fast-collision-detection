@@ -584,6 +584,71 @@ void testMeshletApproachingSheetsNoTunneling() {
     fcd_destroy(det);
 }
 
+void testFoundCountsExceedASmallPairCapacity() {
+    std::printf("[test] fcd_get_found_counts reports pairs dropped by a small capacity\n");
+    CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
+
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    makeTwoSheets(16, 0.01f, 0.004f, pos, faces);
+    const uint32_t nv = static_cast<uint32_t>(pos.size() / 3);
+    const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
+    const float qR = 0.01f;
+    const uint32_t cap = 16u;
+
+    const FcdBackend backends[] = {
+        FCD_BACKEND_ST_KNN, FCD_BACKEND_BVH8, FCD_BACKEND_GRID_HASH, FCD_BACKEND_MESHLET_KNN
+    };
+    const char* names[] = { "st-knn", "bvh8", "grid-hash", "meshlet-knn" };
+
+    for (int b = 0; b < 4; ++b) {
+        FcdConfig cfg{};
+        fcd_default_config(backends[b], qR, &cfg);
+        FcdDetector* full = fcd_create(pos.data(), nv, faces.data(), nf, &cfg);
+        cfg.max_vt_pairs = cap;
+        cfg.max_ee_pairs = cap;
+        FcdDetector* capped = fcd_create(pos.data(), nv, faces.data(), nf, &cfg);
+        CHECKF(full && capped, "%s create failed", names[b]);
+        if (!full || !capped) {
+            fcd_destroy(full);
+            fcd_destroy(capped);
+            continue;
+        }
+
+        uint32_t foundVt = 1u, foundEe = 1u;
+        fcd_get_found_counts(capped, &foundVt, &foundEe);
+        CHECKF(foundVt == 0u && foundEe == 0u, "%s found (%u, %u) before any detect", names[b], foundVt, foundEe);
+
+        FcdDetectStats ref{}, stats{};
+        CHECKF(fcd_detect(full, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &ref) == 0,
+               "%s uncapped detect failed", names[b]);
+        fcd_get_found_counts(full, &foundVt, &foundEe);
+        CHECKF(foundVt == ref.vt_count && foundEe == ref.ee_count,
+               "%s uncapped found (%u, %u) != stats (%u, %u)", names[b], foundVt, foundEe, ref.vt_count, ref.ee_count);
+
+        std::vector<uint32_t> vtV(cap), vtF(cap), ee0(cap), ee1(cap);
+        CHECKF(fcd_detect(capped, pos.data(), qR, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats) == 0,
+               "%s capped detect failed", names[b]);
+        fcd_get_found_counts(capped, &foundVt, &foundEe);
+        CHECKF(ref.vt_count > cap && ref.ee_count > cap,
+               "%s reference (%u, %u) does not exceed the cap", names[b], ref.vt_count, ref.ee_count);
+        CHECKF(stats.vt_count == cap && stats.ee_count == cap,
+               "%s capped stats (%u, %u) != cap %u", names[b], stats.vt_count, stats.ee_count, cap);
+        // st-knn and meshlet-knn break ties run to run, so allow a small margin there.
+        CHECKF(10u * foundVt >= 9u * ref.vt_count && 9u * foundVt <= 10u * ref.vt_count &&
+               10u * foundEe >= 9u * ref.ee_count && 9u * foundEe <= 10u * ref.ee_count,
+               "%s capped found (%u, %u) far from uncapped (%u, %u)",
+               names[b], foundVt, foundEe, ref.vt_count, ref.ee_count);
+
+        fcd_reset(capped);
+        fcd_get_found_counts(capped, &foundVt, &foundEe);
+        CHECKF(foundVt == 0u && foundEe == 0u, "%s found (%u, %u) after reset", names[b], foundVt, foundEe);
+
+        fcd_destroy(full);
+        fcd_destroy(capped);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -599,6 +664,7 @@ int main() {
     testMeshletQueryRadiusIncreaseAndCapture();
     testMeshletApproachingSheetsNoTunneling();
     testMultiGpuDeviceIsolation();
+    testFoundCountsExceedASmallPairCapacity();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");
