@@ -87,6 +87,13 @@ public func fcd_set_backend(_ ptr: UnsafeMutableRawPointer?, _ backend: Int32) {
     box.engine.config.backend = CollisionBackend(rawValue: backend) ?? .stKnn
 }
 
+@_cdecl("fcd_set_seed_refresh_interval")
+public func fcd_set_seed_refresh_interval(_ ptr: UnsafeMutableRawPointer?, _ steps: UInt32) {
+    guard let ptr else { return }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    box.engine.config.seedRefreshInterval = max(1, Int(steps))
+}
+
 @_cdecl("fcd_set_fast_budget")
 public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) {
     guard let ptr = ptr else { return }

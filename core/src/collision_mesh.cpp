@@ -1,4 +1,7 @@
 #include "fcd_mesh.hpp"
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -871,14 +874,14 @@ std::vector<uint32_t> CollisionMesh::buildBvh8Order(
         quickSelect(start, end, mid, axis, minC != maxC);
     };
 
-    auto partitionPow2 = [&](auto&& self, size_t start, size_t end, size_t halfSpan) -> void {
-        if (end - start <= 8 || halfSpan < 8) return;
+    auto partitionPow2 = [&](auto&& self, size_t start, size_t end, size_t halfSpan, size_t smallestHalf) -> void {
+        if (end - start <= 8 || halfSpan < smallestHalf) return;
         const size_t mid = start + halfSpan;
         if (mid < end) splitRange(start, end, mid);
         const size_t nextHalf = halfSpan >> 1;
-        if (nextHalf >= 8) {
-            self(self, start, std::min(mid, end), nextHalf);
-            if (mid < end) self(self, mid, end, nextHalf);
+        if (nextHalf >= smallestHalf) {
+            self(self, start, std::min(mid, end), nextHalf, smallestHalf);
+            if (mid < end) self(self, mid, end, nextHalf, smallestHalf);
         }
     };
 
@@ -889,7 +892,24 @@ std::vector<uint32_t> CollisionMesh::buildBvh8Order(
         shift = 3 * clampedLevels;
     }
     const size_t rootSpan = size_t(1) << shift;
-    partitionPow2(partitionPow2, 0, n, rootSpan * 4);
+#ifdef __APPLE__
+    // Partition the top of the tree first. Every remaining subtree owns one
+    // disjoint slice of the order array and uses the same serial split rule.
+    constexpr size_t span = 2048;
+    if (n >= 4 * span && rootSpan * 8 >= n) {
+        partitionPow2(partitionPow2, 0, n, rootSpan * 4, span);
+        struct Work {
+            decltype(partitionPow2)& partition;
+            size_t count;
+        } work{partitionPow2, n};
+        dispatch_apply_f((n + span - 1) / span, DISPATCH_APPLY_AUTO, &work, [](void* ptr, size_t i) {
+            auto& job = *static_cast<Work*>(ptr);
+            job.partition(job.partition, i * span, std::min((i + 1) * span, job.count), span / 2, 8);
+        });
+        return order;
+    }
+#endif
+    partitionPow2(partitionPow2, 0, n, rootSpan * 4, 8);
     return order;
 }
 

@@ -5,6 +5,7 @@ import FastCollisionCore
 /// Pure triangle-mesh topology & spatial ordering required by both `st-knn` and `bvh8`.
 /// Backed by the shared C++17 `FastCollisionCore` implementation used identically by CUDA.
 public struct CollisionMesh {
+    let bvhTopology = Bvh8TopologyCache()
     public let vertexCount: Int
     public let faceCount: Int
     public let edgeCount: Int

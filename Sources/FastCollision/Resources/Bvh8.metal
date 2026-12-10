@@ -34,12 +34,62 @@ inline half4 bvh4RoundUpHalf4(float4 v) {
     return select(h, as_type<half4>(step), float4(h) < v);
 }
 
+inline bool bvhFaceTouchesRing(uint4 ring0, uint4 ring1, uint a, uint b, uint c) {
+    return any((ring0 == a) | (ring1 == a) | (ring0 == b) | (ring1 == b) | (ring0 == c) | (ring1 == c));
+}
+
 inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
     return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
 
-inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2) {
+#if BVH8_DENSE_TOP4
+inline float bvhPointSegmentNear(float3 point, float3 start, float3 end) {
+    float3 edge = end - start;
+    float3 fromStart = point - start;
+    float3 fromEnd = point - end;
+    if (dot(edge, fromStart) <= 0.0f) return dot(fromStart, fromStart);
+    if (dot(edge, fromEnd) >= 0.0f) return dot(fromEnd, fromEnd);
+    float3 area = cross(edge, fromStart);
+    return dot(area, area) / dot(edge, edge);
+}
+
+// In a tight fold the squared gap can be much smaller than the rounding
+// error from reconstructing the two closest points in world coordinates.
+inline float bvhNearSegmentDistance(float3 a, float3 b, float3 c, float3 d) {
+    float3 u = b - a, v = d - c, gap = c - a;
+    float3 normal = cross(u, v);
+    float denom = dot(normal, normal);
+    // Anchor each line at the endpoint closer to its projected closest point.
+    if (dot(cross(gap, v), normal) > 0.5f * denom) {
+        float3 tmp = a; a = b; b = tmp;
+    }
+    if (dot(cross(gap, u), normal) > 0.5f * denom) {
+        float3 tmp = c; c = d; d = tmp;
+    }
+    u = b - a; v = d - c; gap = c - a;
+    normal = cross(u, v);
+    denom = dot(normal, normal);
+    float s = dot(cross(gap, v), normal), t = dot(cross(gap, u), normal);
+    if (denom > 0.0f && s >= 0.0f && s <= denom && t >= 0.0f && t <= denom) {
+        float height = dot(gap, normal);
+        return height * height / denom;
+    }
+    return min(min(bvhPointSegmentNear(a, c, d), bvhPointSegmentNear(b, c, d)),
+               min(bvhPointSegmentNear(c, a, b), bvhPointSegmentNear(d, a, b)));
+}
+#endif
+
+inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2, float3 q1) {
+#if BVH8_DENSE_TOP4
+    // Nearly parallel partners can swap rank when a*e - b*b cancels.
+    float3 d2 = q2 - p2;
+    float e = dot(d2, d2);
+    float distanceSq = fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, e > 0.0f ? 1.0f / e : 0.0f);
+    if (distanceSq <= 1.0e-5f * max(a, e)) return bvhNearSegmentDistance(p1, q1, p2, q2);
+    return distanceSq;
+#else
     return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);
+#endif
 }
 
 inline half3 bvh4RoundDownHalf3(float3 v) {
@@ -69,6 +119,38 @@ inline half3 bvh4RoundUpHalf3(float3 v) {
 #define BVH8_SWEPT 0
 #endif
 
+// A wide seed query exports ordered slots. Each lane owns one column of these
+// arrays, so dynamic indexing needs neither private arrays nor a lane barrier.
+#ifndef BVH8_SEED_THREADS
+#define BVH8_SEED_THREADS 0
+#endif
+
+struct Bvh8SeedScratch {
+#if BVH8_SEED_THREADS
+    uint slots[BVH8_TOP_K][BVH8_SEED_THREADS];
+    float distances[BVH8_TOP_K][BVH8_SEED_THREADS];
+#endif
+};
+
+#if BVH8_SEED_THREADS
+template<typename T>
+struct Bvh8SeedColumn {
+    threadgroup T (*rows)[BVH8_SEED_THREADS];
+    uint lane;
+    threadgroup T& operator[](uint slot) const thread { return rows[slot][lane]; }
+};
+
+inline uint bvh8WorstIdx(thread const Bvh8SeedColumn<float>& d, thread float& worst) {
+    uint index = 0u;
+    worst = d[0];
+    #pragma unroll
+    for (uint i = 1; i < BVH8_TOP_K; ++i) {
+        float x = d[i];
+        if (x > worst) { index = i; worst = x; }
+    }
+    return index;
+}
+#else
 inline uint bvh8WorstIdx(thread const float* d, thread float& worst) {
 #if BVH8_TOP_K == 4
     return fcd_bvh8_worst_idx_4(d, worst);
@@ -76,6 +158,8 @@ inline uint bvh8WorstIdx(thread const float* d, thread float& worst) {
     return fcd_bvh8_worst_idx_k(d, BVH8_TOP_K, worst);
 #endif
 }
+
+#endif
 
 struct Bvh8Node {
     half4 minX0; half4 minX1;
@@ -504,7 +588,8 @@ inline uint bvh8CompactHitsStream(device const Bvh8Node* nd, half3 loH, half3 hi
 }
 
 // Clear leaf bits for primitives already seeded into topSlot during warm start.
-inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const uint* topSlot) {
+template<typename Slots>
+inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const Slots& topSlot) {
     #pragma unroll
     for (uint k = 0u; k < BVH8_TOP_K; k++) {
         uint diff = topSlot[k] - pBase;
@@ -566,13 +651,18 @@ inline void bvh8QueryBoth(
     device atomic_uint* fastFlag,
     uint tgId,
     uint lid,
-    uint tgSize, float3 origin = float3(0.0f)
+    uint tgSize, threadgroup Bvh8SeedScratch* seedScratch, float3 origin = float3(0.0f)
 ) {
     constexpr uint TOP_K = BVH8_TOP_K;
     ulong trail = 0ul;
     uint topId[TOP_K];
+#if BVH8_SEED_THREADS
+    Bvh8SeedColumn<uint> topSlot {seedScratch->slots, lid};
+    Bvh8SeedColumn<float> topD2 {seedScratch->distances, lid};
+#else
     uint topSlot[TOP_K];
     float topD2[TOP_K];
+#endif
     uint topCnt = 0u;
     uint worstIdx = 0u;
 #if BVH8_SWEPT
@@ -615,7 +705,7 @@ inline void bvh8QueryBoth(
                 if (v == a || v == b || v == cc) continue;
                 uint4 adj0 = vertAdj8[v * 2u];
                 uint4 adj1 = vertAdj8[v * 2u + 1u];
-                bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+                bool isAdj = bvhFaceTouchesRing(adj0, adj1, a, b, cc);
                 float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                 if (isAdj && d2 >= BVH_CREASE_R2) continue;
                 if (d2 < r2) {
@@ -668,7 +758,7 @@ inline void bvh8QueryBoth(
                             adj1 = vertAdj8[v * 2u + 1u];
                             adjLoaded = true;
                         }
-                        bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+                        bool isAdj = bvhFaceTouchesRing(adj0, adj1, a, b, cc);
                         float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                         // Keep 1-ring pairs inside the crease radius, as StKnn.metal and the oracle do.
                         if (isAdj && d2 >= BVH_CREASE_R2) continue;
@@ -738,6 +828,8 @@ inline void bvh8QueryBoth(
             if (topCnt < TOP_K) prevVt[size_t(topCnt) * vtStride + tid] = 0xFFFFFFFFu;
         }
 
+        // Seed refresh writes only the ordered slots above. ST emits the public pairs.
+#if !BVH8_SEED_THREADS
 #if BVH8_SWEPT
         if (active && endpoint) {
             topCnt = bvh8RemoveMidpointPartners(topId, topCnt, vtPairF, sweptRanges[tid]);
@@ -760,6 +852,7 @@ inline void bvh8QueryBoth(
             uint begin = min(baseSlot, faceU.maxPairs);
             sweptRanges[tid] = uint2(begin, min(topCnt, faceU.maxPairs - begin));
         }
+#endif
 #endif
     } else {
         uint qIdx = (tgId - vtTgCount) * tgSize + lid;
@@ -812,7 +905,7 @@ inline void bvh8QueryBoth(
                 if (ov.z <= origE) continue;
                 uint v0 = ov.x, v1 = ov.y;
                 if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
-                float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
+                float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz, p1);
                 if (d2 >= BVH_CREASE_R2) {
                     bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
                     bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
@@ -923,7 +1016,7 @@ inline void bvh8QueryBoth(
                         uint4 ov = edgeVertsOrdered[pBase + c];
                         uint v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
-                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
+                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz, p1);
                         if (d2 < r2) {
                             if (d2 >= BVH_CREASE_R2) {
                                 bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
@@ -978,6 +1071,8 @@ inline void bvh8QueryBoth(
             if (topCnt < TOP_K) prevEe[size_t(topCnt) * eeStride + qIdx] = 0xFFFFFFFFu;
         }
 
+        // Seed refresh writes only the ordered slots above. ST emits the public pairs.
+#if !BVH8_SEED_THREADS
 #if BVH8_SWEPT
         if (active && endpoint) {
             topCnt = bvh8RemoveMidpointPartners(topId, topCnt, eePair1, sweptRanges[faceU.vertexCount + qIdx]);
@@ -1000,6 +1095,7 @@ inline void bvh8QueryBoth(
             uint begin = min(baseSlot, edgeU.maxPairs);
             sweptRanges[faceU.vertexCount + qIdx] = uint2(begin, min(topCnt, edgeU.maxPairs - begin));
         }
+#endif
 #endif
     }
 }
@@ -1031,6 +1127,12 @@ kernel void bvh8_query_both(
     uint lid [[thread_index_in_threadgroup]],
     uint tgSize [[threads_per_threadgroup]]
 ) {
+#if BVH8_SEED_THREADS
+    threadgroup Bvh8SeedScratch storage;
+    threadgroup Bvh8SeedScratch* seedScratch = &storage;
+#else
+    threadgroup Bvh8SeedScratch* seedScratch = nullptr;
+#endif
     float3 magnitude;
     if (tgId < vtTgCount) {
         uint tid = tgId * tgSize + lid;
@@ -1051,11 +1153,11 @@ kernel void bvh8_query_both(
             if (BVH8_BOX_TEST) {
                 bvh8QueryBoth<true, true, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
                                                 faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
-                                                vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, origin);
+                                                vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch, origin);
             } else {
                 bvh8QueryBoth<true, true, false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
                                                  faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
-                                                 vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, origin);
+                                                 vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch, origin);
             }
             return;
         }
@@ -1063,18 +1165,52 @@ kernel void bvh8_query_both(
     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
         if (BVH8_BOX_TEST) {
             bvh8QueryBoth<true, false, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         } else {
             bvh8QueryBoth<true, false, false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         }
     } else {
         if (BVH8_BOX_TEST) {
             bvh8QueryBoth<false, false, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         } else {
             bvh8QueryBoth<false, false, false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                               faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                               faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         }
     }
+}
+
+// Convert the BVH's ordered slots into ST's working IDs once per refresh.
+kernel void bvh8_seed_candidates(
+    constant uint2& sizes [[buffer(0)]], constant float& farRadiusSq [[buffer(1)]],
+    device const uint* vertices [[buffer(2)]], device const uint* faces [[buffer(3)]],
+    device const float4* edges [[buffer(4)]], device const uint* vtSlots [[buffer(5)]],
+    device const uint* eeSlots [[buffer(6)]], device uint* vtBank [[buffer(7)]],
+    device uint* eeBank [[buffer(8)]], device uchar* eeRemote [[buffer(9)]],
+    uint tid [[thread_position_in_grid]]) {
+    bool vt = tid < sizes.x;
+    uint i = vt ? tid : tid - sizes.x;
+    uint count = vt ? sizes.x : sizes.y;
+    if (i >= count) return;
+    float4 query = vt ? float4(0) : edges[i];
+    uint owner = vt ? vertices[i] : as_type<uint>(query.w);
+    device uint* bank = vt ? vtBank : eeBank;
+    device const uint* slots = vt ? vtSlots : eeSlots;
+    bool remote = false, exhausted = false;
+    for (uint k = 0; k < BVH8_TOP_K; ++k) {
+        uint slot = exhausted ? 0xffffffffu : slots[k * count + i];
+        exhausted = slot == 0xffffffffu;
+        uint id = 0xffffffffu;
+        if (!exhausted) {
+            if (vt) id = faces[slot];
+            else {
+                float4 target = edges[slot];
+                id = as_type<uint>(target.w);
+                remote |= distance_squared(query.xyz, target.xyz) > farRadiusSq;
+            }
+        }
+        bank[k * count + owner] = id;
+    }
+    if (!vt) eeRemote[owner] = remote;
 }

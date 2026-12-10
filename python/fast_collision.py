@@ -40,6 +40,9 @@ BACKEND_MAP = {
     "meshlet-knn": 3,
     "meshlet_knn": 3,
 }
+if sys.platform == "darwin":
+    BACKEND_MAP["bvh-seeded-knn"] = 4
+    BACKEND_MAP["bvh-seeded-knn-wide"] = 5
 
 
 def _find_library() -> Path:
@@ -107,6 +110,10 @@ def _get_lib() -> ctypes.CDLL:
         lib.fcd_set_backend.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.fcd_set_backend.restype = None
 
+        if hasattr(lib, "fcd_set_seed_refresh_interval"):
+            lib.fcd_set_seed_refresh_interval.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            lib.fcd_set_seed_refresh_interval.restype = None
+
         lib.fcd_reset.argtypes = [ctypes.c_void_p]
         lib.fcd_reset.restype = None
 
@@ -152,15 +159,21 @@ class CollisionDetector:
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "bvh-seeded-knn", "bvh-seeded-knn-wide"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
         max_vt_pairs: int = 0,
         max_ee_pairs: int = 0,
         meshlet_high_recall: bool = False,
+        seed_refresh_interval: Optional[int] = None,
     ):
         self._lib = _get_lib()
+        if seed_refresh_interval is not None:
+            if not isinstance(seed_refresh_interval, int) or not 1 <= seed_refresh_interval <= 0xffffffff:
+                raise ValueError("seed_refresh_interval must be a positive uint32")
+            if not hasattr(self._lib, "fcd_set_seed_refresh_interval"):
+                raise ValueError("seed_refresh_interval requires the BVH-seeded Metal backend")
         pos = np.ascontiguousarray(rest_positions, dtype=np.float32).reshape(-1, 3)
         tris = np.ascontiguousarray(faces, dtype=np.uint32).reshape(-1, 3)
         self.vertex_count = int(pos.shape[0])
@@ -188,6 +201,8 @@ class CollisionDetector:
                 "(no GPU device, an empty mesh, or a face index >= vertex count)."
             )
         self._handle = handle
+        if seed_refresh_interval is not None:
+            self._lib.fcd_set_seed_refresh_interval(handle, seed_refresh_interval)
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
         # Ask the library how many pairs it may write instead of re-deriving its formula.
         cap_vt, cap_ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
@@ -211,7 +226,7 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"]) -> None:
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "bvh-seeded-knn", "bvh-seeded-knn-wide"]) -> None:
         self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
 
     def reset(self) -> None:

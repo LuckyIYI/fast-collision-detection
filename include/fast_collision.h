@@ -14,7 +14,11 @@ typedef enum FcdBackend {
     FCD_BACKEND_ST_KNN    = 0, // Spatio-Temporal k-NN (Graph-JFA + lossy rotating hash sampler)
     FCD_BACKEND_BVH8      = 1, // 8-wide conservative FP16 Newton-style GPU BVH8
     FCD_BACKEND_GRID_HASH = 2, // Counting-sort uniform-grid spatial hash (exact baseline)
-    FCD_BACKEND_MESHLET_KNN = 3 // Meshlet Top-K discovery + temporal re-verification (Metal only)
+    FCD_BACKEND_MESHLET_KNN = 3, // Meshlet Top-K discovery + temporal re-verification (Metal only)
+#if defined(__APPLE__)
+    FCD_BACKEND_BVH_SEEDED_KNN = 4, // BVH-seeded temporal Top-4 search (Metal)
+    FCD_BACKEND_BVH_SEEDED_KNN_WIDE = 5 // Larger persistent neighborhood (Metal)
+#endif
 } FcdBackend;
 
 typedef struct FcdConfig {
@@ -53,6 +57,10 @@ void fcd_destroy(FcdDetector* det);
 
 // Switch backend at runtime without rebuilding mesh topology.
 void fcd_set_backend(FcdDetector* det, FcdBackend backend);
+#if defined(__APPLE__)
+// BVH-seeded kNN refresh interval in detections. The default is 12; zero selects 1.
+void fcd_set_seed_refresh_interval(FcdDetector* det, uint32_t steps);
+#endif
 
 // Toggle ST-kNN Tier-3 fast propagation budget (0 = standard Tier-2 budget, non-zero = fast Tier-3 budget).
 void fcd_set_fast_budget(FcdDetector* det, int enabled);
