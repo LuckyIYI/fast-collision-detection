@@ -166,7 +166,12 @@ At PR #56 time on an NVIDIA L40 with CUDA 13.4, the pure Warp implementation tot
 
 ## NVIDIA CUDA Backend (`cuda/`)
 
-Full feature-parity CUDA C++17 port of both **`st-knn`** and **`bvh8`** (96-byte conservative FP16 `__half2` nodes, warp-level prefix-sum compaction, identical C99 ABI `include/fast_collision.h`, plus zero-copy CUDA stream / CUDA Graph integration via `cuda/include/fast_collision_cuda.h`).
+Full feature-parity CUDA C++17 port of **`st-knn`**, **`bvh8`**, **`meshlet-knn`**, and conservative **`meshlet-ccd`** (`fcd_detect_ccd` / `fcd_cuda_encode_detect_ccd`), sharing the C99 ABI `include/fast_collision.h` plus zero-copy CUDA stream / CUDA Graph integration via `cuda/include/fast_collision_cuda.h`. Both `scripts/build_cuda.sh`, `scripts/build_cuda.ps1`, and `cuda/CMakeLists.txt` compile the full CUDA source set (`core/src/collision_mesh.cpp`, `core/src/fcd_core.cpp`, `st_knn.cu`, `bvh8.cu`, `grid_hash.cu`, `meshlet_knn.cu`, `meshlet_ccd.cu`, `fast_collision_engine.cu`).
+
+**Hardware-verified platforms (DCD + CCD):**
+- **macOS `arm64` (Apple M5, Metal 3)**: `bash scripts/build.sh`, `bash scripts/score.sh`, `bash scripts/score_ccd.sh`
+- **Linux `x86_64` (NVIDIA GeForce RTX 5090, CUDA 12.8 / GCC 13.4)**: `bash scripts/build_cuda.sh`, `bash scripts/score_cuda.sh --device-only`, and `cmake -S cuda -B .build/cuda_cmake`
+- **Windows PowerShell / MSVC (`scripts/build_cuda.ps1`, `cuda/src/fast_collision_cuda.def`)**: source lists and DLL exports kept in sync, not hardware-tested in this environment.
 
 ```bash
 # Linux (auto-detects local GPU arch, or set FCD_CUDA_ARCH=sm_89)
