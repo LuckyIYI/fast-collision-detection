@@ -81,6 +81,12 @@ static_assert(sizeof(FcdBvhBounds) == 32, "FcdBvhBounds must be 32 bytes");
 #endif
 #endif /* FCD_PARAMS_H */
 
+// BVH8 has at most eight 8-way levels (24 slot bits). Each owner's warm
+// slots already passed incidence and ownership checks on this fixed mesh.
+// Keep one-ring membership with the slot and recheck the crease distance
+// at the current pose. Test FCD_INVALID_ID before decoding a cached entry.
+#define FCD_BVH8_LOCAL_BIT           0x80000000u
+
 /* Per-step packed ST-kNN geometry records (48 bytes per face, 32 bytes per edge).
  * Each row's w lane carries a vertex ID (bit-cast, never used as a float). */
 #if defined(__METAL_VERSION__)

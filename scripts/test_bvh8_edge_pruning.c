@@ -153,9 +153,37 @@ static unsigned movingPatches(void) {
     return failed;
 }
 
+// Open a hinge inside the query radius. Repeat the first pose to catch duplicate warm pairs.
+static unsigned movingCrease(void) {
+    float pos[] = {0, 0, 0,  0.03f, 0, 0,  0, 0.03f, 0,  0, 0, 0.001f};
+    const uint32_t faces[] = {0, 1, 2,  2, 1, 3};
+    const float gaps[] = {0.001f, 0.001f, 0.004f, 0.001f, 0.004f};
+    FcdConfig config;
+    fcd_default_config(FCD_BACKEND_BVH8, 0.0075f, &config);
+    config.bvh_stride = 1;
+    FcdDetector* detector = fcd_create(pos, 4, faces, 2, &config);
+    if (!detector) return 1;
+    unsigned failed = 0;
+    for (size_t i = 0; i < sizeof gaps / sizeof gaps[0]; ++i) {
+        pos[11] = gaps[i];
+        FcdDetectStats stats = {0};
+        const uint32_t expected = gaps[i] < 0.0024f ? 2u : 0u;
+        if (fcd_detect(detector, pos, 0.0075f, NULL, NULL, NULL, NULL, &stats) != 0 ||
+            stats.vt_count != expected || stats.ee_count != expected) {
+            fprintf(stderr, "crease step %zu: %u VT / %u EE, expected %u each\n",
+                    i, stats.vt_count, stats.ee_count, expected);
+            failed = 1;
+            break;
+        }
+    }
+    fcd_destroy(detector);
+    return failed;
+}
+
 int main(void) {
     unsigned failures = 0;
     failures += fourthTiedEdge();
     failures += movingPatches();
+    failures += movingCrease();
     return failures != 0;
 }

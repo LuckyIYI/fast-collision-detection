@@ -542,7 +542,7 @@ inline uint bvh8ArgMinChild(uint mask, thread const float* cd2) {
 inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const uint* topSlot) {
     #pragma unroll
     for (uint k = 0u; k < BVH8_TOP_K; k++) {
-        uint diff = topSlot[k] - pBase;
+        uint diff = (topSlot[k] & ~FCD_BVH8_LOCAL_BIT) - pBase;
         mask &= ~((diff < 8u) ? (1u << diff) : 0u);
     }
 }
@@ -642,20 +642,17 @@ inline void bvh8QueryBoth(
         if (active && warmStart != 0u) {
             size_t vtStride = size_t(faceU.vertexCount);
             for (uint i = 0u; i < TOP_K; i++) {
-                uint sl = prevVt[size_t(i) * vtStride + tid];
-                if (sl == 0xFFFFFFFFu) break;
+                uint cached = prevVt[size_t(i) * vtStride + tid];
+                if (cached == 0xFFFFFFFFu) break;
                 prevCnt++;
+                uint sl = cached & ~FCD_BVH8_LOCAL_BIT;
                 uint4 fv = faceVertsOrdered[sl];
                 uint a = fv.x, b = fv.y, cc = fv.z;
-                if (v == a || v == b || v == cc) continue;
-                uint4 adj0 = vertAdj8[v * 2u];
-                uint4 adj1 = vertAdj8[v * 2u + 1u];
-                bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
                 float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
-                if (isAdj && d2 >= BVH_CREASE_R2) continue;
+                if ((cached & FCD_BVH8_LOCAL_BIT) && d2 >= BVH_CREASE_R2) continue;
                 if (d2 < r2) {
                     topId[topCnt] = fv.w;
-                    topSlot[topCnt] = sl;
+                    topSlot[topCnt] = cached;
                     topD2[topCnt] = d2;
                     topCnt++;
                 }
@@ -719,26 +716,11 @@ inline void bvh8QueryBoth(
                         if (isAdj && d2 >= BVH_CREASE_R2) continue;
                         if (d2 < r2) {
                             topChanged = true;
-                            if (topCnt < TOP_K) {
-                                topId[topCnt] = fv.w;
-                                topSlot[topCnt] = pBase + c;
-                                topD2[topCnt] = d2;
-                                topCnt++;
-                                if (topCnt == TOP_K) {
-                                    worstIdx = bvh8WorstIdx(topD2, r2);
-                                    if (boxTest) {
-                                        float r = sqrt(r2);
-                                        bvh8SetBoxBounds(p, p, r, loH, hiH);
-                                        if (filterWide) wideQuery = bvh8WideQuery(p, p, r);
-                                    } else {
-                                        r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
-                                        if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
-                                    }
-                                }
-                            } else {
-                                topId[worstIdx] = fv.w;
-                                topSlot[worstIdx] = pBase + c;
-                                topD2[worstIdx] = d2;
+                            uint dst = topCnt < TOP_K ? topCnt++ : worstIdx;
+                            topId[dst] = fv.w;
+                            topSlot[dst] = (pBase + c) | (isAdj ? FCD_BVH8_LOCAL_BIT : 0u);
+                            topD2[dst] = d2;
+                            if (topCnt == TOP_K) {
                                 worstIdx = bvh8WorstIdx(topD2, r2);
                                 if (boxTest) {
                                     float r = sqrt(r2);
@@ -858,22 +840,17 @@ inline void bvh8QueryBoth(
         if (active && warmStart != 0u) {
             size_t eeStride = size_t(edgeU.primCount);
             for (uint i = 0u; i < TOP_K; i++) {
-                uint sl = prevEe[size_t(i) * eeStride + qIdx];
-                if (sl == 0xFFFFFFFFu) break;
+                uint cached = prevEe[size_t(i) * eeStride + qIdx];
+                if (cached == 0xFFFFFFFFu) break;
                 prevCnt++;
+                uint sl = cached & ~FCD_BVH8_LOCAL_BIT;
                 uint4 ov = edgeVertsOrdered[sl];
-                if (ov.z <= origE) continue;
                 uint v0 = ov.x, v1 = ov.y;
-                if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                 float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
-                if (d2 >= BVH_CREASE_R2) {
-                    bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
-                    bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
-                    if (any(nearV0 | nearV1)) continue;
-                }
+                if ((cached & FCD_BVH8_LOCAL_BIT) && d2 >= BVH_CREASE_R2) continue;
                 if (d2 < r2) {
                     topId[topCnt] = ov.z;
-                    topSlot[topCnt] = sl;
+                    topSlot[topCnt] = cached;
                     topD2[topCnt] = d2;
                     topCnt++;
                 }
@@ -978,32 +955,16 @@ inline void bvh8QueryBoth(
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                         float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
                         if (d2 < r2) {
-                            if (d2 >= BVH_CREASE_R2) {
-                                bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
-                                bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
-                                if (any(nearV0 | nearV1)) continue;
-                            }
+                            bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
+                            bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
+                            bool isAdj = any(nearV0 | nearV1);
+                            if (isAdj && d2 >= BVH_CREASE_R2) continue;
                             topChanged = true;
-                            if (topCnt < TOP_K) {
-                                topId[topCnt] = ov.z;
-                                topSlot[topCnt] = pBase + c;
-                                topD2[topCnt] = d2;
-                                topCnt++;
-                                if (topCnt == TOP_K) {
-                                    worstIdx = bvh8WorstIdx(topD2, r2);
-                                    if (boxTest) {
-                                        float r = sqrt(r2);
-                                        bvh8UpdateEeBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
-                                        if (filterWide) wideQuery = bvh8WideQuery(loE, hiE, r);
-                                    } else {
-                                        r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
-                                        if (filterWide) wideQuery = bvh8WideQuery(loE, hiE, sqrt(r2));
-                                    }
-                                }
-                            } else {
-                                topId[worstIdx] = ov.z;
-                                topSlot[worstIdx] = pBase + c;
-                                topD2[worstIdx] = d2;
+                            uint dst = topCnt < TOP_K ? topCnt++ : worstIdx;
+                            topId[dst] = ov.z;
+                            topSlot[dst] = (pBase + c) | (isAdj ? FCD_BVH8_LOCAL_BIT : 0u);
+                            topD2[dst] = d2;
+                            if (topCnt == TOP_K) {
                                 worstIdx = bvh8WorstIdx(topD2, r2);
                                 if (boxTest) {
                                     float r = sqrt(r2);
