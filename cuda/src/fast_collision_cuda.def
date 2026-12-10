@@ -11,6 +11,13 @@ EXPORTS
     fcd_edge_count
     fcd_get_edges
     fcd_detect
+    fcd_detect_ccd
+    fcd_set_ccd_mode
+    fcd_get_ccd_mode
+    fcd_ccd_last_active_pairs
+    fcd_ccd_active_pair_capacity
+    fcd_ccd_reserve_active_pairs
     fcd_cuda_encode_detect
+    fcd_cuda_encode_detect_ccd
     fcd_cuda_device_name
     fcd_cuda_set_device
