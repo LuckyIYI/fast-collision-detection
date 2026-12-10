@@ -69,6 +69,38 @@ inline half3 bvh4RoundUpHalf3(float3 v) {
 #define BVH8_SWEPT 0
 #endif
 
+// A wide seed query exports ordered slots. Each lane owns one column of these
+// arrays, so dynamic indexing needs neither private arrays nor a lane barrier.
+#ifndef BVH8_SEED_THREADS
+#define BVH8_SEED_THREADS 0
+#endif
+
+struct Bvh8SeedScratch {
+#if BVH8_SEED_THREADS
+    uint slots[BVH8_TOP_K][BVH8_SEED_THREADS];
+    float distances[BVH8_TOP_K][BVH8_SEED_THREADS];
+#endif
+};
+
+#if BVH8_SEED_THREADS
+template<typename T>
+struct Bvh8SeedColumn {
+    threadgroup T (*rows)[BVH8_SEED_THREADS];
+    uint lane;
+    threadgroup T& operator[](uint slot) const thread { return rows[slot][lane]; }
+};
+
+inline uint bvh8WorstIdx(thread const Bvh8SeedColumn<float>& d, thread float& worst) {
+    uint index = 0u;
+    worst = d[0];
+    #pragma unroll
+    for (uint i = 1; i < BVH8_TOP_K; ++i) {
+        float x = d[i];
+        if (x > worst) { index = i; worst = x; }
+    }
+    return index;
+}
+#else
 inline uint bvh8WorstIdx(thread const float* d, thread float& worst) {
 #if BVH8_TOP_K == 4
     return fcd_bvh8_worst_idx_4(d, worst);
@@ -76,6 +108,8 @@ inline uint bvh8WorstIdx(thread const float* d, thread float& worst) {
     return fcd_bvh8_worst_idx_k(d, BVH8_TOP_K, worst);
 #endif
 }
+
+#endif
 
 struct Bvh8Node {
     half4 minX0; half4 minX1;
@@ -504,7 +538,8 @@ inline uint bvh8CompactHitsStream(device const Bvh8Node* nd, half3 loH, half3 hi
 }
 
 // Clear leaf bits for primitives already seeded into topSlot during warm start.
-inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const uint* topSlot) {
+template<typename Slots>
+inline void bvh8ClearWarmSlots(thread uint& mask, uint pBase, thread const Slots& topSlot) {
     #pragma unroll
     for (uint k = 0u; k < BVH8_TOP_K; k++) {
         uint diff = topSlot[k] - pBase;
@@ -566,13 +601,18 @@ inline void bvh8QueryBoth(
     device atomic_uint* fastFlag,
     uint tgId,
     uint lid,
-    uint tgSize, float3 origin = float3(0.0f)
+    uint tgSize, threadgroup Bvh8SeedScratch* seedScratch, float3 origin = float3(0.0f)
 ) {
     constexpr uint TOP_K = BVH8_TOP_K;
     ulong trail = 0ul;
     uint topId[TOP_K];
+#if BVH8_SEED_THREADS
+    Bvh8SeedColumn<uint> topSlot {seedScratch->slots, lid};
+    Bvh8SeedColumn<float> topD2 {seedScratch->distances, lid};
+#else
     uint topSlot[TOP_K];
     float topD2[TOP_K];
+#endif
     uint topCnt = 0u;
     uint worstIdx = 0u;
 #if BVH8_SWEPT
@@ -738,6 +778,8 @@ inline void bvh8QueryBoth(
             if (topCnt < TOP_K) prevVt[size_t(topCnt) * vtStride + tid] = 0xFFFFFFFFu;
         }
 
+        // Seed refresh writes only the ordered slots above. ST emits the public pairs.
+#if !BVH8_SEED_THREADS
 #if BVH8_SWEPT
         if (active && endpoint) {
             topCnt = bvh8RemoveMidpointPartners(topId, topCnt, vtPairF, sweptRanges[tid]);
@@ -760,6 +802,7 @@ inline void bvh8QueryBoth(
             uint begin = min(baseSlot, faceU.maxPairs);
             sweptRanges[tid] = uint2(begin, min(topCnt, faceU.maxPairs - begin));
         }
+#endif
 #endif
     } else {
         uint qIdx = (tgId - vtTgCount) * tgSize + lid;
@@ -978,6 +1021,8 @@ inline void bvh8QueryBoth(
             if (topCnt < TOP_K) prevEe[size_t(topCnt) * eeStride + qIdx] = 0xFFFFFFFFu;
         }
 
+        // Seed refresh writes only the ordered slots above. ST emits the public pairs.
+#if !BVH8_SEED_THREADS
 #if BVH8_SWEPT
         if (active && endpoint) {
             topCnt = bvh8RemoveMidpointPartners(topId, topCnt, eePair1, sweptRanges[faceU.vertexCount + qIdx]);
@@ -1000,6 +1045,7 @@ inline void bvh8QueryBoth(
             uint begin = min(baseSlot, edgeU.maxPairs);
             sweptRanges[faceU.vertexCount + qIdx] = uint2(begin, min(topCnt, edgeU.maxPairs - begin));
         }
+#endif
 #endif
     }
 }
@@ -1031,6 +1077,12 @@ kernel void bvh8_query_both(
     uint lid [[thread_index_in_threadgroup]],
     uint tgSize [[threads_per_threadgroup]]
 ) {
+#if BVH8_SEED_THREADS
+    threadgroup Bvh8SeedScratch storage;
+    threadgroup Bvh8SeedScratch* seedScratch = &storage;
+#else
+    threadgroup Bvh8SeedScratch* seedScratch = nullptr;
+#endif
     float3 magnitude;
     if (tgId < vtTgCount) {
         uint tid = tgId * tgSize + lid;
@@ -1051,11 +1103,11 @@ kernel void bvh8_query_both(
             if (BVH8_BOX_TEST) {
                 bvh8QueryBoth<true, true, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
                                                 faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
-                                                vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, origin);
+                                                vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch, origin);
             } else {
                 bvh8QueryBoth<true, true, false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
                                                  faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
-                                                 vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, origin);
+                                                 vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch, origin);
             }
             return;
         }
@@ -1063,18 +1115,18 @@ kernel void bvh8_query_both(
     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
         if (BVH8_BOX_TEST) {
             bvh8QueryBoth<true, false, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         } else {
             bvh8QueryBoth<true, false, false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         }
     } else {
         if (BVH8_BOX_TEST) {
             bvh8QueryBoth<false, false, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                              faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         } else {
             bvh8QueryBoth<false, false, false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
-                                               faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize);
+                                               faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, prevVt, prevEe, warmStart, sweptRanges, fastFlag, tgId, lid, tgSize, seedScratch);
         }
     }
 }

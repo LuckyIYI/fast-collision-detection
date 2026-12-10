@@ -23,6 +23,9 @@ final class CollisionPipelines {
         return result
     }
 
+    // The Metal shortlist scratch has one column per dispatched thread.
+    static let wideSeedQueryThreads = 64
+
     /// BVH8 specialisation: Top-K per query, and whether the refit writes extrapolated positions.
     let topK: Int
     let swept: Bool
@@ -138,6 +141,7 @@ final class CollisionPipelines {
         let bvhOpts = opts.copy() as! MTLCompileOptions
         bvhOpts.preprocessorMacros = [
             "BVH8_TOP_K": NSNumber(value: topK),
+            "BVH8_SEED_THREADS": NSNumber(value: seeded && topK == 16 ? Self.wideSeedQueryThreads : 0),
             "BVH8_SWEPT": NSNumber(value: swept ? 1 : 0)
         ]
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)

@@ -8,6 +8,29 @@ final class BvhSeededKnnTests: XCTestCase {
          0.002, 0.003, gap, 0.032, 0.003, gap, 0.002, 0.033, gap]
     }
 
+    func testWideRefreshAndExactSixteenUseSeparateQueryOutputs() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        // At vertex zero, the other layers have distinct increasing distances.
+        var positions: [Float] = []
+        var faces: [UInt32] = []
+        for layer in 0..<20 {
+            let z = Float(layer) * 0.0005
+            positions += [0, 0, z, 0.03, 0, z, 0, 0.03, z]
+            let first = UInt32(3 * layer)
+            faces += [first, first + 1, first + 2]
+        }
+        let mesh = CollisionMesh(restPositions: positions, faces: faces)
+        let config = CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: 0.02, bvhTopK: 16)
+        let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+        for backend in [CollisionBackend.bvhSeededKnnWide, .bvh8, .bvhSeededKnnWide] {
+            engine.config.backend = backend
+            let result = engine.detect(positions: positions)
+            let partners = zip(result.vtV, result.vtF).compactMap { $0 == 0 ? $1 : nil }
+            let count = backend == .bvh8 ? 16 : 4
+            XCTAssertEqual(partners.sorted(), (1...count).map(UInt32.init))
+        }
+    }
+
     func testRadiusChangesResetAndBackendRoundTrip() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let mesh = CollisionMesh(restPositions: triangles(0.1), faces: [0, 1, 2, 3, 4, 5])

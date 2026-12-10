@@ -947,7 +947,7 @@ public final class FastCollisionEngine {
             }
 
             let sweptRanges = bvh8FaceU.predictScale > 0 ? bvh8SweptRanges : bufBvh8FastFlag
-            let qTgSize = 128
+            let qTgSize = refreshSeeds && width == 16 ? CollisionPipelines.wideSeedQueryThreads : 128
             var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
             let eeTgCount = (e + qTgSize - 1) / qTgSize
             let psoQuery = qR < FCD_BVH8_BOX_TEST_RADIUS ? pipelines.psoBvh8QueryBothBox : pipelines.psoBvh8QueryBoth
