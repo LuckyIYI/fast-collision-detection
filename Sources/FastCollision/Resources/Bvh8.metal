@@ -85,7 +85,7 @@ inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3
     float3 d2 = q2 - p2;
     float e = dot(d2, d2);
     float distanceSq = fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, e > 0.0f ? 1.0f / e : 0.0f);
-    if (distanceSq <= 1.0e-10f * max(a, e)) return bvhNearSegmentDistance(p1, q1, p2, q2);
+    if (distanceSq <= 1.0e-5f * max(a, e)) return bvhNearSegmentDistance(p1, q1, p2, q2);
     return distanceSq;
 #else
     return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);

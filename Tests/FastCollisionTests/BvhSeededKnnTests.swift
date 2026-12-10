@@ -103,6 +103,32 @@ final class BvhSeededKnnTests: XCTestCase {
         }
     }
 
+    func testPerFrameQueryRanksInteriorContactAtRotatedFan() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        // The query starts roughly half a micrometre from a fan vertex. The
+        // edge (3, 5) passes closer through its interior than two vertex ties.
+        let pose: [Float] = [
+            -0.102204882,   0.0079652667,   -0.214794353,
+            -0.0973801091,  0.0119518489,   -0.212492689,
+            -0.102204882,  -0.0420347333,   -0.214794353,
+            -0.102170721,   0.0112690106,   -0.220584929,
+            -0.0975254476,  0.0154110491,   -0.218193531,
+            -0.102204509,   0.00796493888,  -0.214794531,
+            -0.0975576267,  0.0121055841,   -0.212403938,
+            -0.106919266,   0.000549741089, -0.21137768,
+            -0.102250569,   0.00467149168,  -0.208997995
+        ]
+        let mesh = CollisionMesh(restPositions: pose, faces: [0, 1, 2, 5, 3, 4, 5, 4, 6, 5, 7, 8])
+        let engine = try FastCollisionEngine(device: device, mesh: mesh,
+            config: CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: 0.005, seedRefreshInterval: 1))
+        let result = engine.detect(positions: pose)
+        let edges = mesh.edges
+        XCTAssertTrue(zip(result.ee0, result.ee1).contains { owner, partner in
+            let i = 2 * Int(owner), j = 2 * Int(partner)
+            return edges[i] == 0 && edges[i + 1] == 1 && edges[j] == 3 && edges[j + 1] == 5
+        })
+    }
+
     func testRadiusChangesResetAndBackendRoundTrip() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let mesh = CollisionMesh(restPositions: triangles(0.1), faces: [0, 1, 2, 3, 4, 5])
