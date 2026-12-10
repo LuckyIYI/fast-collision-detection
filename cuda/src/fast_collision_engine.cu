@@ -745,6 +745,8 @@ public:
         uint32_t* outEe1,
         FcdDetectStats* outStats
     ) {
+        foundVt = 0u;
+        foundEe = 0u;
         ScopedCudaDevice guard(deviceId);
         if (!guard.ok) return -1;
         const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);

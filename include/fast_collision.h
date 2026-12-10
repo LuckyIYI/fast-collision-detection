@@ -70,6 +70,8 @@ void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_
 // FcdDetectStats counts never exceed the capacity, so a found count above the matching
 // stats count means pairs were dropped: raise max_vt_pairs / max_ee_pairs.
 // Both are 0 before the first detection and after fcd_reset.
+// The stream entry points (fcd_cuda_encode_detect, Metal encodeDetect) do not update them;
+// their caller-owned counters already hold the uncapped totals.
 void fcd_get_found_counts(const FcdDetector* det, uint32_t* out_found_vt, uint32_t* out_found_ee);
 
 // Query mesh edge count and edge vertex index array (uint32_t[edge_count * 2]).
