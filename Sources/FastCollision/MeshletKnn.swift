@@ -201,13 +201,16 @@ final class MeshletKnn {
             if c != a && c != b { vertFaces[c].append(fi) }
             for k in 0..<3 {
                 let eid = mesh.faceEdges[fi * 3 + k]
-                if eid != UInt32.max && Int(eid) < e { edgeOrigFaces[Int(eid)].append(fi) }
+                if eid != UInt32.max && Int(eid) < e {
+                    let ei = Int(eid)
+                    if edgeOrigFaces[ei].last != fi { edgeOrigFaces[ei].append(fi) }
+                }
             }
         }
         var faceEdgeNbrs = [[Int]](repeating: [], count: f)
         for fs in edgeOrigFaces where fs.count >= 2 {
             for i in 0..<fs.count {
-                for j in (i + 1)..<fs.count {
+                for j in (i + 1)..<fs.count where fs[i] != fs[j] {
                     faceEdgeNbrs[fs[i]].append(fs[j])
                     faceEdgeNbrs[fs[j]].append(fs[i])
                 }
@@ -375,7 +378,7 @@ final class MeshletKnn {
             let r0 = origToReordV[Int(mesh.edges[oe * 2])], r1 = origToReordV[Int(mesh.edges[oe * 2 + 1])]
             edgeSortKeys.append(((UInt64(min(r0, r1)) << 32) | UInt64(max(r0, r1)), UInt32(oe)))
         }
-        edgeSortKeys.sort { $0.0 < $1.0 }
+        edgeSortKeys.sort { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
 
         var origToReordE = [UInt32](repeating: UInt32.max, count: e)
         var reordEdgeInfo = [SIMD4<UInt32>](repeating: .zero, count: e)

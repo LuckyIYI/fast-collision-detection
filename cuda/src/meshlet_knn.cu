@@ -436,8 +436,10 @@ __global__ void ms_build_boxes_kernel(
             const float4 p4 = (rv < u.vertexCount) ? __ldg(pos4 + rv) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             const float3 p = make_float3(p4.x, p4.y, p4.z);
             sVx[sgId][lane] = p.x; sVy[sgId][lane] = p.y; sVz[sgId][lane] = p.z;
-            const float3 lo = msWarpMinFloat3(p);
-            const float3 hi = msWarpMaxFloat3(p);
+            const bool pFinite = (rv < u.vertexCount) && !f3_non_finite(p);
+            const bool anyFinite = __any_sync(0xFFFFFFFFu, pFinite);
+            const float3 lo = msWarpMinFloat3(pFinite ? p : make_float3(3.402823466e+38f, 3.402823466e+38f, 3.402823466e+38f));
+            const float3 hi = msWarpMaxFloat3(pFinite ? p : make_float3(-3.402823466e+38f, -3.402823466e+38f, -3.402823466e+38f));
             __syncwarp();
 
             const uint32_t fCnt = __ldg(meshletFaceCount + m);
@@ -449,10 +451,12 @@ __global__ void ms_build_boxes_kernel(
                 const float3 a = make_float3(sVx[sgId][ia], sVy[sgId][ia], sVz[sgId][ia]);
                 const float3 b = make_float3(sVx[sgId][ib], sVy[sgId][ib], sVz[sgId][ib]);
                 const float3 c = make_float3(sVx[sgId][ic], sVy[sgId][ic], sVz[sgId][ic]);
-                const float3 fLo = f3_min(a, f3_min(b, c));
-                const float3 fHi = f3_max(a, f3_max(b, c));
-                tLoX = __float2half_rd(fLo.x); tLoY = __float2half_rd(fLo.y); tLoZ = __float2half_rd(fLo.z);
-                tHiX = __float2half_ru(fHi.x); tHiY = __float2half_ru(fHi.y); tHiZ = __float2half_ru(fHi.z);
+                if (!f3_non_finite(a) && !f3_non_finite(b) && !f3_non_finite(c)) {
+                    const float3 fLo = f3_min(a, f3_min(b, c));
+                    const float3 fHi = f3_max(a, f3_max(b, c));
+                    tLoX = __float2half_rd(fLo.x); tLoY = __float2half_rd(fLo.y); tLoZ = __float2half_rd(fLo.z);
+                    tHiX = __float2half_ru(fHi.x); tHiY = __float2half_ru(fHi.y); tHiZ = __float2half_ru(fHi.z);
+                }
             }
             const int baseL = static_cast<int>(lane & ~3u);
             MeshletTriBox4 tb;
@@ -470,9 +474,14 @@ __global__ void ms_build_boxes_kernel(
             tb.maxZ[1] = __halves2half2(msShflHalf(tHiZ, baseL + 2), msShflHalf(tHiZ, baseL + 3));
             if ((lane & 3u) == 0u) triBoxesOut[m * 8u + (lane >> 2u)] = tb;
             if (lane == 0u) {
-                msStoreBox32(meshletBoxes32, m, lo, hi);
-                sgLo = f3_min(sgLo, lo);
-                sgHi = f3_max(sgHi, hi);
+                if (anyFinite) {
+                    msStoreBox32(meshletBoxes32, m, lo, hi);
+                    sgLo = f3_min(sgLo, lo);
+                    sgHi = f3_max(sgHi, hi);
+                } else {
+                    msStoreBox32(meshletBoxes32, m, make_float3(10000.0f, 10000.0f, 10000.0f),
+                                 make_float3(-10000.0f, -10000.0f, -10000.0f));
+                }
             }
         }
     }
@@ -563,7 +572,8 @@ __device__ __forceinline__ void msTestMeshletVt(
     uint32_t passMask = 0u;
     const bool allLocCovered = (myLoc.m0 == MS_INVALID_ID) || ((myLoc.m0 & MS_LOCAL_BIT) != 0u);
     const uint32_t locM0 = (myLoc.m0 != MS_INVALID_ID) ? (myLoc.m0 & MS_ID_MASK) : MS_INVALID_ID;
-    const bool isLoc0 = (m == locM0), isLoc1 = (m == myLoc.m1);
+    const uint32_t locM1 = (myLoc.m1 != MS_INVALID_ID) ? (myLoc.m1 & MS_ID_MASK) : MS_INVALID_ID;
+    const bool isLoc0 = (m == locM0), isLoc1 = (m == locM1);
     const bool anyLoc = __any_sync(0xFFFFFFFFu, laneHit && (isLoc0 || isLoc1));
     if (laneHit) {
         const __half2 loX2 = __half2half2(myLoX), loY2 = __half2half2(myLoY), loZ2 = __half2half2(myLoZ);
@@ -714,14 +724,14 @@ __global__ void ms_query_vt_kernel(
         doDiscFlag[5] = doDiscFlag[5] + 1u;
     }
     const uint32_t q = tgId * MS_VT_SG_PER_TG + sgId;
-    if (q >= u.queryClusterCount) return;
+    if (q >= u.queryClusterCount || u.vertexCount == 0u || u.totalQueryCount == 0u) return;
 
     __shared__ uint32_t sWork[MS_VT_SG_PER_TG][MS_CAND_CAP];
 
     const uint2 span = __ldg(clusterSpan + q);
     const uint32_t vStart = span.x, vCnt = min(span.y, 32u);
-    const bool active = (lane < vCnt) && (vStart + lane < u.totalQueryCount);
-    const uint32_t myRv = active ? (vStart + lane) : min(vStart, u.totalQueryCount - 1u);
+    const bool slotActive = (lane < vCnt) && (vStart + lane < u.totalQueryCount);
+    const uint32_t myRv = slotActive ? (vStart + lane) : min(vStart, u.totalQueryCount - 1u);
     const bool isVirt = (myRv >= u.vertexCount);
     uint32_t myU0 = myRv, myU1 = myRv;
     if (isVirt) {
@@ -732,12 +742,20 @@ __global__ void ms_query_vt_kernel(
 
     const float4 myP4 = __ldg(pos4 + myRv);
     const float3 myP = make_float3(myP4.x, myP4.y, myP4.z);
-    if (active && !isVirt) prevPos4[myRv] = make_float4(myP.x, myP.y, myP.z, 0.0f);
+    // Record prevPos4 before filtering non-finite lanes so #101 detects NaN/Inf on the next frame.
+    if (slotActive && !isVirt) prevPos4[myRv] = make_float4(myP.x, myP.y, myP.z, 0.0f);
+    const bool active = slotActive && !f3_non_finite(myP);
+    if (!__any_sync(0xFFFFFFFFu, active)) {
+        if (slotActive) vtTop4Out[myRv] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
+        return;
+    }
 
-    const __half myLoX = __float2half_rd(myP.x), myLoY = __float2half_rd(myP.y), myLoZ = __float2half_rd(myP.z);
-    const __half myHiX = __float2half_ru(myP.x), myHiY = __float2half_ru(myP.y), myHiZ = __float2half_ru(myP.z);
+    const float3 safeP = active ? myP : make_float3(0.0f, 0.0f, 0.0f);
+    const __half myLoX = __float2half_rd(safeP.x), myLoY = __float2half_rd(safeP.y), myLoZ = __float2half_rd(safeP.z);
+    const __half myHiX = __float2half_ru(safeP.x), myHiY = __float2half_ru(safeP.y), myHiZ = __float2half_ru(safeP.z);
     const MeshletVertLocalMask myLoc = vertLocalMask[myRv];
-    const float3 qLo = msWarpMinFloat3(myP), qHi = msWarpMaxFloat3(myP);
+    const float3 qLo = msWarpMinFloat3(active ? myP : make_float3(3.402823466e+38f, 3.402823466e+38f, 3.402823466e+38f));
+    const float3 qHi = msWarpMaxFloat3(active ? myP : make_float3(-3.402823466e+38f, -3.402823466e+38f, -3.402823466e+38f));
     const __half qLoX = __float2half_rd(qLo.x), qLoY = __float2half_rd(qLo.y), qLoZ = __float2half_rd(qLo.z);
     const __half qHiX = __float2half_ru(qHi.x), qHiY = __float2half_ru(qHi.y), qHiZ = __float2half_ru(qHi.z);
 
@@ -871,6 +889,8 @@ __global__ void ms_query_vt_kernel(
         msPromoteDiverseSlot0(top, r2);
         vtTop4Out[myRv] = make_uint4(top.b0, top.b1, top.b2, top.b3);
         if (!isVirt) origV = __ldg(reordToOrigV + myRv);
+    } else if (slotActive) {
+        vtTop4Out[myRv] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
     }
 
     msEmitVtTop4(active && !isVirt, origV, maxSlot, u.faceCount, u.maxVtPairs,
@@ -922,6 +942,7 @@ __global__ void ms_reuse_vt_kernel(
 
     const uint32_t rv = blockIdx.x * blockDim.x + threadIdx.x;
     if (rv == 0u) doDiscFlag[5] = doDiscFlag[5] + 1u;
+    if (u.vertexCount == 0u || u.totalQueryCount == 0u) return;
     const uint32_t maxSlot = u.meshletCount * 32u;
     const bool active = (rv < u.totalQueryCount);
     const bool isVirt = (rv >= u.vertexCount);
@@ -944,8 +965,8 @@ __global__ void ms_reuse_vt_kernel(
             myAdj = msLoadAdj8(reordVertAdj8, rv);
             adjLoaded = true;
             if (!hasSeed) {
-                for (uint32_t tk = 0u; tk < 6u; ++tk) {
-                    const uint32_t nb = (tk < 4u) ? msLane4(myAdj.first, tk) : ((tk == 4u) ? myAdj.second.x : myAdj.second.y);
+                for (uint32_t tk = 0u; tk < 8u; ++tk) {
+                    const uint32_t nb = (tk < 4u) ? msLane4(myAdj.first, tk) : msLane4(myAdj.second, tk - 4u);
                     if (nb >= u.vertexCount) break;
                     if ((__ldg(vtTop4In + nb).x & MS_ID_MASK) < maxSlot) { hasSeed = true; startK = 2u + tk; break; }
                 }
@@ -977,14 +998,15 @@ __global__ void ms_reuse_vt_kernel(
             }
 
             uint32_t lastNs = MS_INVALID_ID, lastNs2 = MS_INVALID_ID;
-            for (uint32_t k = startK; k < 8u && top.worst > 0.0f; ++k) {
+            const uint32_t kLim = isVirt ? 8u : 10u;
+            for (uint32_t k = startK; k < kLim && top.worst > 0.0f; ++k) {
                 uint32_t ns = MS_INVALID_ID;
                 if (!isVirt) {
                     if (k == 0u) ns = simdN1;
                     else if (k == 1u) ns = simdN4;
                     else {
                         const uint32_t tk = k - 2u;
-                        const uint32_t nb = (tk < 4u) ? msLane4(myAdj.first, tk) : ((tk == 4u) ? myAdj.second.x : myAdj.second.y);
+                        const uint32_t nb = (tk < 4u) ? msLane4(myAdj.first, tk) : msLane4(myAdj.second, tk - 4u);
                         if (nb >= u.vertexCount) break;
                         ns = __ldg(vtTop4In + nb).x & MS_ID_MASK;
                     }
@@ -1166,9 +1188,10 @@ __device__ __forceinline__ void msTestEeCreaseQuad(
     for (uint32_t k = 0u; k < 4u; ++k) {
         const uint32_t oe = msLane4(q, k);
         if (oe >= edgeCount) break;
-        if (msTop4Contains(top, oe)) continue;
+        if (oe == qe.re || msTop4Contains(top, oe)) continue;
         const uint4 oInfo = __ldg(reordEdgeInfo + oe);
         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
+        if (oInfo.x == qe.u0 || oInfo.x == qe.u1 || oInfo.y == qe.u0 || oInfo.y == qe.u1) continue;
         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
         const float3 q1 = make_float3(q14.x, q14.y, q14.z);
@@ -1276,7 +1299,8 @@ __device__ __forceinline__ void msExpandEdgeWings(
     for (uint32_t pi = 0u; pi < wingLim; ++pi) {
         const uint32_t pid = msLane4(pids, pi);
         if (pid < edgeCount) {
-            msTestEeQuad(__ldg(reordEdgeAdj4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, scatAll,
+            const bool doScat = (pi == 0u) ? scatP0 : scatAll;
+            msTestEeQuad(__ldg(reordEdgeAdj4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, doScat,
                          reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
             if (expandSec) {
                 msTestEeQuad(__ldg(reordEdgeAdjExtra4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi + 2u, scatAll,
@@ -1475,29 +1499,39 @@ __global__ void ms_reuse_ee_kernel(
             bool hasRev = false;
             const uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev);
             const uint32_t maxSlot = u.meshletCount * 32u;
-            uint4 rawVt0 = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
-            uint4 rawVt1 = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
-            uint32_t vt0x, vt1x;
-            if constexpr (!HIGH_RECALL) {
-                rawVt0 = __ldg(vtTop4Slot + u0);
-                rawVt1 = __ldg(vtTop4Slot + u1);
-                vt0x = rawVt0.x & MS_ID_MASK;
-                vt1x = rawVt1.x & MS_ID_MASK;
-            } else {
-                vt0x = __ldg(vtTop4Slot + u0).x & MS_ID_MASK;
-                vt1x = __ldg(vtTop4Slot + u1).x & MS_ID_MASK;
-            }
+            const uint4 rawVt0 = __ldg(vtTop4Slot + u0);
+            const uint4 rawVt1 = __ldg(vtTop4Slot + u1);
+            const uint32_t vt0x = rawVt0.x & MS_ID_MASK;
+            const uint32_t vt1x = rawVt1.x & MS_ID_MASK;
             const uint4 fe0 = (vt0x < maxSlot) ? __ldg(meshletFaceReordEdges4 + vt0x) : make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
             const uint4 fe1 = (vt1x < maxSlot && vt1x != vt0x) ? __ldg(meshletFaceReordEdges4 + vt1x) : make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
             const bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
             const bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
+            const bool evenStep = ((curStep & 1u) == 0u);
 
             bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt;
             if (skip && (vt0x < maxSlot || vt1x < maxSlot)) {
-                const uint32_t vt0y = (vt0x < maxSlot) ? ((HIGH_RECALL ? __ldg(vtTop4Slot + u0).y : rawVt0.y) & MS_ID_MASK) : MS_INVALID_ID;
-                const uint32_t vt1y = (vt1x < maxSlot) ? ((HIGH_RECALL ? __ldg(vtTop4Slot + u1).y : rawVt1.y) & MS_ID_MASK) : MS_INVALID_ID;
+                const uint32_t vt0y = rawVt0.y & MS_ID_MASK;
+                const uint32_t vt1y = rawVt1.y & MS_ID_MASK;
                 skip = (vt0y >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0y).w <= origE)
                     && (vt1y >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1y).w <= origE);
+                if constexpr (HIGH_RECALL) {
+                    if (skip) {
+                        const uint32_t vt0Third = (evenStep ? rawVt0.z : rawVt0.w) & MS_ID_MASK;
+                        const uint32_t vt1Third = (evenStep ? rawVt1.z : rawVt1.w) & MS_ID_MASK;
+                        skip = (vt0Third >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0Third).w <= origE)
+                            && (vt1Third >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1Third).w <= origE);
+                    }
+                } else {
+                    if (skip) {
+                        const uint32_t vt0z = rawVt0.z & MS_ID_MASK, vt0w = rawVt0.w & MS_ID_MASK;
+                        const uint32_t vt1z = rawVt1.z & MS_ID_MASK, vt1w = rawVt1.w & MS_ID_MASK;
+                        skip = (vt0z >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0z).w <= origE)
+                            && (vt0w >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0w).w <= origE)
+                            && (vt1z >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1z).w <= origE)
+                            && (vt1w >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1w).w <= origE);
+                    }
+                }
             }
             if (skip) {
                 if constexpr (HIGH_RECALL) {
@@ -1513,7 +1547,6 @@ __global__ void ms_reuse_ee_kernel(
                 const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
                 const float r2 = u.queryRadiusSq;
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
-                const bool evenStep = ((curStep & 1u) == 0u);
 
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
                 if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
@@ -1522,8 +1555,8 @@ __global__ void ms_reuse_ee_kernel(
                 uint32_t prevF = MS_INVALID_ID;
                 for (uint32_t qi = 0u; qi < totalQ; ++qi) {
                     uint4 raw;
-                    if (qi == 0u)      raw = HIGH_RECALL ? __ldg(vtTop4Slot + u0) : rawVt0;
-                    else if (qi == 1u) raw = HIGH_RECALL ? __ldg(vtTop4Slot + u1) : rawVt1;
+                    if (qi == 0u)      raw = rawVt0;
+                    else if (qi == 1u) raw = rawVt1;
                     else {
                         const uint32_t sv = vBase + (qi - 2u);
                         if (sv >= u.totalQueryCount) break;
@@ -1685,6 +1718,7 @@ static inline uint32_t popcount32(uint32_t x) {
 }
 
 static inline uint32_t ctz32(uint32_t x) {
+    if (x == 0u) return 32u;
     uint32_t n = 0u;
     while ((x & 1u) == 0u) { x >>= 1u; ++n; }
     return n;
@@ -1930,9 +1964,9 @@ struct MeshletKnnCuda::Impl {
         if (err != cudaSuccess) return err;
 
         size_t numNodes = 0;
-        if (cudaGraphGetNodes(pg.graph, nullptr, &numNodes) == cudaSuccess && numNodes > 0 && numNodes <= 16) {
-            cudaGraphNode_t nodes[16];
-            if (cudaGraphGetNodes(pg.graph, nodes, &numNodes) == cudaSuccess) {
+        if (cudaGraphGetNodes(pg.graph, nullptr, &numNodes) == cudaSuccess && numNodes > 0) {
+            std::vector<cudaGraphNode_t> nodes(numNodes);
+            if (cudaGraphGetNodes(pg.graph, nodes.data(), &numNodes) == cudaSuccess) {
                 for (size_t i = 0; i < numNodes; ++i) {
                     cudaGraphNodeType type{};
                     cudaKernelNodeParams kp{};
@@ -2004,7 +2038,9 @@ MeshletKnnCuda::MeshletKnnCuda(
         if (c != a && c != b) vertFaces[c].push_back(fi);
         for (uint32_t k = 0; k < 3u; ++k) {
             const uint32_t eid = mesh.faceEdges[fi * 3u + k];
-            if (eid != MS_INVALID_ID && eid < e) edgeOrigFaces[eid].push_back(fi);
+            if (eid != MS_INVALID_ID && eid < e && (edgeOrigFaces[eid].empty() || edgeOrigFaces[eid].back() != fi)) {
+                edgeOrigFaces[eid].push_back(fi);
+            }
         }
     }
     std::vector<std::vector<uint32_t>> faceEdgeNbrs(f);
@@ -2012,6 +2048,7 @@ MeshletKnnCuda::MeshletKnnCuda(
         if (fs.size() < 2u) continue;
         for (size_t i = 0; i < fs.size(); ++i) {
             for (size_t j = i + 1; j < fs.size(); ++j) {
+                if (fs[i] == fs[j]) continue;
                 faceEdgeNbrs[fs[i]].push_back(fs[j]);
                 faceEdgeNbrs[fs[j]].push_back(fs[i]);
             }
@@ -2205,7 +2242,8 @@ MeshletKnnCuda::MeshletKnnCuda(
         const uint32_t r1 = origToReordV[mesh.edges[oe * 2u + 1u]];
         edgeSortKeys.push_back({ (static_cast<uint64_t>(std::min(r0, r1)) << 32) | static_cast<uint64_t>(std::max(r0, r1)), oe });
     }
-    std::sort(edgeSortKeys.begin(), edgeSortKeys.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::sort(edgeSortKeys.begin(), edgeSortKeys.end(),
+              [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second < b.second; });
 
     std::vector<uint32_t> origToReordE(e, MS_INVALID_ID);
     std::vector<uint4> reordEdgeInfo(std::max<uint32_t>(1u, e), make_uint4(0u, 0u, 0u, 0u));
@@ -2667,6 +2705,7 @@ cudaError_t MeshletKnnCuda::encodeDetect(
         if (impl->ensureParityGraph(builtHighRecall, parity, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters) == cudaSuccess) {
             return cudaGraphLaunch(impl->graphs[parity].exec, stream);
         }
+        (void)cudaGetLastError();
     }
     impl->launchDag(builtHighRecall, parity, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, stream);
     return cudaGetLastError();

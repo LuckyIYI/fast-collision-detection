@@ -352,7 +352,10 @@ kernel void ms_build_boxes(
             uint rv = meshletReordVerts[m * 32u + lane];
             float3 p = (rv < u.vertexCount) ? pos4[rv].xyz : float3(0.0f);
             sVert[sgId][lane] = p;
-            float3 lo = simd_min(p), hi = simd_max(p);
+            bool pFinite = (rv < u.vertexCount) && !msNonFinite3(p);
+            bool anyFinite = simd_any(pFinite);
+            float3 lo = simd_min(pFinite ? p : float3(3.402823466e+38f));
+            float3 hi = simd_max(pFinite ? p : float3(-3.402823466e+38f));
             simdgroup_barrier(mem_flags::mem_threadgroup);
 
             uint fCnt = meshletFaceCount[m];
@@ -362,8 +365,10 @@ kernel void ms_build_boxes(
                 float3 a = float3(sVert[sgId][fp & 31u]);
                 float3 b = float3(sVert[sgId][(fp >> 8u) & 31u]);
                 float3 c = float3(sVert[sgId][(fp >> 16u) & 31u]);
-                tLo = msRoundDownHalf3(min(a, min(b, c)));
-                tHi = msRoundUpHalf3(max(a, max(b, c)));
+                if (!msNonFinite3(a) && !msNonFinite3(b) && !msNonFinite3(c)) {
+                    tLo = msRoundDownHalf3(min(a, min(b, c)));
+                    tHi = msRoundUpHalf3(max(a, max(b, c)));
+                }
             }
             ushort baseL = ushort(lane & ~3u);
             MeshletTriBox4 tb = {
@@ -372,9 +377,13 @@ kernel void ms_build_boxes(
             };
             if ((lane & 3u) == 0u) triBoxesOut[m * 8u + (lane >> 2u)] = tb;
             if (lane == 0u) {
-                msStoreBox32(meshletBoxes32, m, lo, hi);
-                sgLo = min(sgLo, lo);
-                sgHi = max(sgHi, hi);
+                if (anyFinite) {
+                    msStoreBox32(meshletBoxes32, m, lo, hi);
+                    sgLo = min(sgLo, lo);
+                    sgHi = max(sgHi, hi);
+                } else {
+                    msStoreBox32(meshletBoxes32, m, float3(10000.0f), float3(-10000.0f));
+                }
             }
         }
     }
@@ -455,7 +464,8 @@ inline void msTestMeshletVt(
     uint tbBase = m * 8u, fBaseSlot = m * 32u, passMask = 0u;
     bool allLocCovered = (myLoc.m0 == MS_INVALID_ID) || ((myLoc.m0 & MS_LOCAL_BIT) != 0u);
     uint locM0 = (myLoc.m0 != MS_INVALID_ID) ? (myLoc.m0 & MS_ID_MASK) : MS_INVALID_ID;
-    bool isLoc0 = (m == locM0), isLoc1 = (m == myLoc.m1);
+    uint locM1 = (myLoc.m1 != MS_INVALID_ID) ? (myLoc.m1 & MS_ID_MASK) : MS_INVALID_ID;
+    bool isLoc0 = (m == locM0), isLoc1 = (m == locM1);
     bool anyLoc = simd_any(laneHit && (isLoc0 || isLoc1));
     if (laneHit) {
         if (anyLoc) {
@@ -595,14 +605,14 @@ kernel void ms_query_vt(
         atomic_store_explicit(&doDiscFlag[4], 0u, memory_order_relaxed);
     }
     uint q = tgId * MS_VT_SG_PER_TG + sgId;
-    if (q >= u.queryClusterCount) return;
+    if (q >= u.queryClusterCount || u.vertexCount == 0u || u.totalQueryCount == 0u) return;
 
     threadgroup uint sWork[MS_VT_SG_PER_TG][MS_CAND_CAP];
 
     uint2 span = clusterSpan[q];
     uint vStart = span.x, vCnt = min(span.y, 32u);
-    bool active = (lane < vCnt) && (vStart + lane < u.totalQueryCount);
-    uint myRv = active ? (vStart + lane) : min(vStart, u.totalQueryCount - 1u);
+    bool slotActive = (lane < vCnt) && (vStart + lane < u.totalQueryCount);
+    uint myRv = slotActive ? (vStart + lane) : min(vStart, u.totalQueryCount - 1u);
     bool isVirt = (myRv >= u.vertexCount);
     uint myU0 = myRv, myU1 = myRv;
     if (isVirt) {
@@ -612,11 +622,19 @@ kernel void ms_query_vt(
     }
 
     float3 myP = pos4[myRv].xyz;
-    if (active && !isVirt) prevPos4[myRv] = float4(myP, 0.0f);
+    // Record prevPos4 before filtering non-finite lanes so #101 detects NaN/Inf on the next frame.
+    if (slotActive && !isVirt) prevPos4[myRv] = float4(myP, 0.0f);
+    bool active = slotActive && !msNonFinite3(myP);
+    if (!simd_any(active)) {
+        if (slotActive) vtTop4Out[myRv] = uint4(MS_INVALID_ID);
+        return;
+    }
 
-    half3 myLoH = msRoundDownHalf3(myP), myHiH = msRoundUpHalf3(myP);
+    float3 safeP = active ? myP : float3(0.0f);
+    half3 myLoH = msRoundDownHalf3(safeP), myHiH = msRoundUpHalf3(safeP);
     MeshletVertLocalMask myLoc = vertLocalMask[myRv];
-    half3 qLoH = msRoundDownHalf3(simd_min(myP)), qHiH = msRoundUpHalf3(simd_max(myP));
+    half3 qLoH = msRoundDownHalf3(simd_min(active ? myP : float3(3.402823466e+38f)));
+    half3 qHiH = msRoundUpHalf3(simd_max(active ? myP : float3(-3.402823466e+38f)));
 
     float r2 = u.queryRadiusSq;
     uint maxSlot = u.meshletCount * 32u;
@@ -697,6 +715,7 @@ kernel void ms_query_vt(
                     simdgroup_barrier(mem_flags::mem_threadgroup);
                     msFlushCandList(sWork[sgId], head, tail, active, isVirt, myU0, myU1, myP, myLoH, myHiH, myLoc, creaseH,
                                     meshletBoxes32, triBoxes, meshletFaceReordVerts, pos4, reordVertAdj8, top, worstD2H);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
                     head = 0u; tail = MS_CAND_CAP;
                     sgMaxWorstH = half(simd_max(active ? top.worst : 0.0f) * 1.005f + 1.0e-6f);
                 }
@@ -731,6 +750,8 @@ kernel void ms_query_vt(
         msPromoteDiverseSlot0(top, r2);
         vtTop4Out[myRv] = uint4(top.b0, top.b1, top.b2, top.b3);
         if (!isVirt) origV = reordToOrigV[myRv];
+    } else if (slotActive) {
+        vtTop4Out[myRv] = uint4(MS_INVALID_ID);
     }
 
     msEmitVtTop4(active && !isVirt, origV, lane, maxSlot, u.faceCount, u.maxVtPairs,
@@ -777,6 +798,7 @@ kernel void ms_reuse_vt(
     uint lane [[thread_index_in_simdgroup]]
 ) {
     if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) != 0u) return;
+    if (u.vertexCount == 0u || u.totalQueryCount == 0u) return;
 
     uint maxSlot = u.meshletCount * 32u;
     bool active = (rv < u.totalQueryCount);
@@ -799,9 +821,10 @@ kernel void ms_reuse_vt(
         if (!isVirt) {
             myAdj = reordVertAdj8[rv];
             adjLoaded = true;
-            for (uint tk = 0u; tk < 6u && !hasSeed; tk++) {
-                uint nb = (tk < 4u) ? msLane4(myAdj.first, tk) : ((tk == 4u) ? myAdj.second.x : myAdj.second.y);
-                if (nb < u.vertexCount && (vtTop4In[nb].x & MS_ID_MASK) < maxSlot) hasSeed = true;
+            for (uint tk = 0u; tk < 8u && !hasSeed; tk++) {
+                uint nb = (tk < 4u) ? msLane4(myAdj.first, tk) : msLane4(myAdj.second, tk - 4u);
+                if (nb >= u.vertexCount) break;
+                if ((vtTop4In[nb].x & MS_ID_MASK) < maxSlot) hasSeed = true;
             }
         } else {
             uint4 vs = virtSampleInfo[rv - u.vertexCount];
@@ -831,14 +854,15 @@ kernel void ms_reuse_vt(
 
             // 2) Spatial + topological neighbor seed propagation
             uint lastNs = MS_INVALID_ID, lastNs2 = MS_INVALID_ID;
-            for (uint k = 0u; k < 8u && top.worst > 0.0f; k++) {
+            uint kLim = isVirt ? 8u : 10u;
+            for (uint k = 0u; k < kLim && top.worst > 0.0f; k++) {
                 uint ns = MS_INVALID_ID;
                 if (!isVirt) {
                     if (k == 0u) ns = simdN1;
                     else if (k == 1u) ns = simdN4;
                     else {
                         uint tk = k - 2u;
-                        uint nb = (tk < 4u) ? msLane4(myAdj.first, tk) : ((tk == 4u) ? myAdj.second.x : myAdj.second.y);
+                        uint nb = (tk < 4u) ? msLane4(myAdj.first, tk) : msLane4(myAdj.second, tk - 4u);
                         if (nb >= u.vertexCount) break;
                         ns = vtTop4In[nb].x & MS_ID_MASK;
                     }
@@ -1006,9 +1030,10 @@ inline void msTestEeCreaseQuad(
     for (uint k = 0u; k < 4u; k++) {
         uint oe = msLane4(q, k);
         if (oe >= edgeCount) break;
-        if (msTop4Contains(top, oe)) continue;
+        if (oe == qe.re || msTop4Contains(top, oe)) continue;
         uint4 oInfo = reordEdgeInfo[oe];
         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
+        if (oInfo.x == qe.u0 || oInfo.x == qe.u1 || oInfo.y == qe.u0 || oInfo.y == qe.u1) continue;
         float3 q0 = pos4[oInfo.x].xyz, q1 = pos4[oInfo.y].xyz;
         float3 gap = max(max(qe.loP - max(q0, q1), min(q0, q1) - qe.hiP), float3(0.0f));
         if (dot(gap, gap) >= thresh) continue;
@@ -1110,7 +1135,8 @@ inline void msExpandEdgeWings(
     for (uint pi = 0u; pi < wingLim; pi++) {
         uint pid = msLane4(pids, pi);
         if (pid < edgeCount) {
-            msTestEeQuad(reordEdgeAdj4[pid], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, scatAll,
+            bool doScat = (pi == 0u) ? scatP0 : scatAll;
+            msTestEeQuad(reordEdgeAdj4[pid], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, doScat,
                          reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
             if (expandSec) {
                 msTestEeQuad(reordEdgeAdjExtra4[pid], 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi + 2u, scatAll,
@@ -1330,17 +1356,36 @@ kernel void ms_reuse_ee(
             bool hasRev = false;
             uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev);
             uint maxSlot = u.meshletCount * 32u;
-            uint vt0x = vtTop4Slot[u0].x & MS_ID_MASK, vt1x = vtTop4Slot[u1].x & MS_ID_MASK;
+            uint4 vt0 = vtTop4Slot[u0] & MS_ID_MASK;
+            uint4 vt1 = vtTop4Slot[u1] & MS_ID_MASK;
+            uint vt0x = vt0.x, vt1x = vt1.x;
             uint4 fe0 = (vt0x < maxSlot) ? meshletFaceReordEdges4[vt0x] : uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
             uint4 fe1 = (vt1x < maxSlot && vt1x != vt0x) ? meshletFaceReordEdges4[vt1x] : uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
             bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
             bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
+#if MS_HIGH_RECALL
+            bool evenStep = ((u.stepIdx & 1u) == 0u);
+#endif
 
             bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt;
-            if (skip) {
-                uint vt0y = vtTop4Slot[u0].y & MS_ID_MASK, vt1y = vtTop4Slot[u1].y & MS_ID_MASK;
-                skip = (vt0y >= maxSlot || meshletFaceReordEdges4[vt0y].w <= origE)
-                    && (vt1y >= maxSlot || meshletFaceReordEdges4[vt1y].w <= origE);
+            if (skip && (vt0x < maxSlot || vt1x < maxSlot)) {
+                skip = (vt0.y >= maxSlot || meshletFaceReordEdges4[vt0.y].w <= origE)
+                    && (vt1.y >= maxSlot || meshletFaceReordEdges4[vt1.y].w <= origE);
+#if MS_HIGH_RECALL
+                if (skip) {
+                    uint vt0Third = evenStep ? vt0.z : vt0.w;
+                    uint vt1Third = evenStep ? vt1.z : vt1.w;
+                    skip = (vt0Third >= maxSlot || meshletFaceReordEdges4[vt0Third].w <= origE)
+                        && (vt1Third >= maxSlot || meshletFaceReordEdges4[vt1Third].w <= origE);
+                }
+#else
+                if (skip) {
+                    skip = (vt0.z >= maxSlot || meshletFaceReordEdges4[vt0.z].w <= origE)
+                        && (vt0.w >= maxSlot || meshletFaceReordEdges4[vt0.w].w <= origE)
+                        && (vt1.z >= maxSlot || meshletFaceReordEdges4[vt1.z].w <= origE)
+                        && (vt1.w >= maxSlot || meshletFaceReordEdges4[vt1.w].w <= origE);
+                }
+#endif
             }
             if (skip) {
 #if MS_HIGH_RECALL
@@ -1357,7 +1402,6 @@ kernel void ms_reuse_ee(
                 float r2 = u.queryRadiusSq;
 #if MS_HIGH_RECALL
                 uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
-                bool evenStep = ((u.stepIdx & 1u) == 0u);
 #endif
 
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
@@ -1369,8 +1413,8 @@ kernel void ms_reuse_ee(
                 uint prevF = MS_INVALID_ID;
                 for (uint qi = 0u; qi < totalQ; qi++) {
                     uint4 vts;
-                    if (qi == 0u)      vts = vtTop4Slot[u0] & MS_ID_MASK;
-                    else if (qi == 1u) vts = vtTop4Slot[u1] & MS_ID_MASK;
+                    if (qi == 0u)      vts = vt0;
+                    else if (qi == 1u) vts = vt1;
                     else {
                         uint sv = vBase + (qi - 2u);
                         if (sv >= u.totalQueryCount) break;
