@@ -67,6 +67,42 @@ final class BvhSeededKnnTests: XCTestCase {
         }
     }
 
+    func testDenseWideRanksNearIntersectingEdgesAcrossAFan() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        // A fold puts a fan vertex about 19 nm from the query segment. Two fan
+        // edges pass slightly closer through their interiors than at that vertex.
+        let pose: [Float] = [
+            -0.00080404786, 0.0042478056, -0.16592179,
+            -0.012657793,   0.0042595332, -0.16592179,
+            -0.00080404786, 0.0042478056, -0.18592179,
+            -0.009305818,   0.0042561982, -0.16592179,
+            -0.009305818,   0.0042019174, -0.16927375,
+            -0.005953879,   0.0041977596, -0.16927375,
+            -0.005953879,   0.0042531793, -0.16592179,
+            -0.012657793,   0.0043127127, -0.16256984,
+            -0.009305818,   0.0043106400, -0.16256984
+        ]
+        let mesh = CollisionMesh(restPositions: pose.map { $0 * 0.01 },
+                                 faces: [0, 1, 2, 3, 4, 5, 3, 5, 6, 3, 7, 8])
+        func edge(_ a: UInt32, _ b: UInt32) throws -> UInt32 {
+            let index = try XCTUnwrap((0..<mesh.edgeCount).first {
+                let u = mesh.edges[2 * $0], v = mesh.edges[2 * $0 + 1]
+                return min(u, v) == a && max(u, v) == b
+            })
+            return UInt32(index)
+        }
+        let owner = try edge(0, 1)
+        let interiorA = try edge(3, 7), interiorB = try edge(3, 8)
+        for (backend, interval) in [(CollisionBackend.bvhSeededKnnWide, 12), (.bvhSeededKnn, 1)] {
+            let engine = try FastCollisionEngine(device: device, mesh: mesh,
+                config: CollisionConfig(backend: backend, queryRadius: 0.0075, seedRefreshInterval: interval))
+            let result = engine.detect(positions: pose)
+            let partners = Set(zip(result.ee0, result.ee1).compactMap { $0 == owner ? $1 : nil })
+            XCTAssertTrue(partners.contains(interiorA))
+            XCTAssertTrue(partners.contains(interiorB))
+        }
+    }
+
     func testRadiusChangesResetAndBackendRoundTrip() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let mesh = CollisionMesh(restPositions: triangles(0.1), faces: [0, 1, 2, 3, 4, 5])
@@ -101,6 +137,14 @@ final class BvhSeededKnnTests: XCTestCase {
             _ = engine.detect(positions: triangles(0.12), queryRadius: 0.015)
             engine.config.backend = backend
             try compareWithFresh()
+        }
+        for backend in [CollisionBackend.bvhSeededKnn, .bvhSeededKnnWide] {
+            engine.config.backend = backend
+            for interval in [1, 12, 0, 4] {
+                engine.config.seedRefreshInterval = interval
+                _ = engine.detect(positions: triangles(0.12), queryRadius: 0.015)
+                try compareWithFresh()
+            }
         }
         engine.reset()
         try compareWithFresh()

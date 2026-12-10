@@ -788,14 +788,14 @@ public final class FastCollisionEngine {
         let width = normalizedConfig.backend.seedWidth
         let seeded = width > 0
         let topology = (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0)
-        let dense = width == 16 && denseAtInitialRadius
-        let queryWidth = dense ? 4 : (seeded ? width : initialTopK)
+        let direct = seeded && (normalizedConfig.seedRefreshInterval <= 1 || (width == 16 && denseAtInitialRadius))
+        let queryWidth = direct ? 4 : (seeded ? width : initialTopK)
         initialPipelines = try CollisionPipelines.load(device: device, topK: queryWidth,
                                                       swept: !seeded && initialSwept,
                                                       seedTopology: seeded ? topology : nil)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
         if config.backend == .bvh8 { _ = bvh8Buffers }
-        if config.backend == .stKnn || (seeded && !dense) { _ = trackingBuffers }
+        if config.backend == .stKnn || (seeded && !direct) { _ = trackingBuffers }
         if config.backend == .stKnn { _ = stGeoBuffers }
         if config.backend == .gridHash { _ = gridHashBuffers }
         if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
@@ -883,8 +883,11 @@ public final class FastCollisionEngine {
         let dense = width == 16 && (qR == initialQueryRadius ? denseAtInitialRadius :
             (qR > 0 && qR.isFinite && (qR >= singleComponentSearchRadius ||
                 criticalRadius * criticalRadius >= medianEdgeLengthSquared)))
-        let refreshSeeds = seeded && !dense && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
-        if seeded && !dense {
+        // At an interval of one the shortlist has no later frame to serve.
+        // The direct query emits the four current partners and owns this step.
+        let direct = dense || (seeded && config.seedRefreshInterval <= 1)
+        let refreshSeeds = seeded && !direct && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
+        if seeded && !direct {
             lastSeedRadius = qR
             seedAge = refreshSeeds ? 1 : seedAge + 1
         } else {
@@ -908,7 +911,7 @@ public final class FastCollisionEngine {
             return true
         }
 
-        if config.backend == .bvh8 || dense || refreshSeeds {
+        if config.backend == .bvh8 || direct || refreshSeeds {
             let stride = seeded ? 1 : max(1, config.bvhStride)
             let step = stepCounter
             // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
@@ -936,7 +939,7 @@ public final class FastCollisionEngine {
             let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
             // The live stride picks the refit variant; it may have changed since init.
             let pipelines: CollisionPipelines
-            if dense {
+            if direct {
                 pipelines = densePipelines
             } else if refreshSeeds {
                 pipelines = seedPipelines

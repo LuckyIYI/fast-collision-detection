@@ -42,12 +42,51 @@ inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r
     return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
 
-inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2) {
+#if BVH8_DENSE_TOP4
+inline float bvhPointSegmentNear(float3 point, float3 start, float3 end) {
+    float3 edge = end - start;
+    float3 fromStart = point - start;
+    float3 fromEnd = point - end;
+    if (dot(edge, fromStart) <= 0.0f) return dot(fromStart, fromStart);
+    if (dot(edge, fromEnd) >= 0.0f) return dot(fromEnd, fromEnd);
+    float3 area = cross(edge, fromStart);
+    return dot(area, area) / dot(edge, edge);
+}
+
+// In a tight fold the squared gap can be much smaller than the rounding
+// error from reconstructing the two closest points in world coordinates.
+inline float bvhNearSegmentDistance(float3 a, float3 b, float3 c, float3 d) {
+    float3 u = b - a, v = d - c, gap = c - a;
+    float3 normal = cross(u, v);
+    float denom = dot(normal, normal);
+    // Anchor each line at the endpoint closer to its projected closest point.
+    if (dot(cross(gap, v), normal) > 0.5f * denom) {
+        float3 tmp = a; a = b; b = tmp;
+    }
+    if (dot(cross(gap, u), normal) > 0.5f * denom) {
+        float3 tmp = c; c = d; d = tmp;
+    }
+    u = b - a; v = d - c; gap = c - a;
+    normal = cross(u, v);
+    denom = dot(normal, normal);
+    float s = dot(cross(gap, v), normal), t = dot(cross(gap, u), normal);
+    if (denom > 0.0f && s >= 0.0f && s <= denom && t >= 0.0f && t <= denom) {
+        float height = dot(gap, normal);
+        return height * height / denom;
+    }
+    return min(min(bvhPointSegmentNear(a, c, d), bvhPointSegmentNear(b, c, d)),
+               min(bvhPointSegmentNear(c, a, b), bvhPointSegmentNear(d, a, b)));
+}
+#endif
+
+inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2, float3 q1) {
 #if BVH8_DENSE_TOP4
     // Nearly parallel partners can swap rank when a*e - b*b cancels.
     float3 d2 = q2 - p2;
     float e = dot(d2, d2);
-    return fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, e > 0.0f ? 1.0f / e : 0.0f);
+    float distanceSq = fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, e > 0.0f ? 1.0f / e : 0.0f);
+    if (distanceSq <= 1.0e-10f * max(a, e)) return bvhNearSegmentDistance(p1, q1, p2, q2);
+    return distanceSq;
 #else
     return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);
 #endif
@@ -866,7 +905,7 @@ inline void bvh8QueryBoth(
                 if (ov.z <= origE) continue;
                 uint v0 = ov.x, v1 = ov.y;
                 if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
-                float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
+                float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz, p1);
                 if (d2 >= BVH_CREASE_R2) {
                     bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
                     bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
@@ -977,7 +1016,7 @@ inline void bvh8QueryBoth(
                         uint4 ov = edgeVertsOrdered[pBase + c];
                         uint v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
-                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
+                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz, p1);
                         if (d2 < r2) {
                             if (d2 >= BVH_CREASE_R2) {
                                 bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
