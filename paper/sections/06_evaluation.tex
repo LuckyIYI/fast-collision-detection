@@ -50,10 +50,90 @@ Table~\ref{tab:wing_ablation} validates Corollary~1 on an RTX~5080 (12-scene Sui
   \end{tabular}
 \end{table}
 
+\subsection{Scaling the Cache Size $K$}
+\label{sec:kscaling}
+
+Every result above uses $K=4$: each thread keeps its list with the unrolled scalar-register insertion of \code{StTop4}/\code{StVtTop4}, and CUDA \STNCHash{} merges the lists of 4 lanes per query by XOR shuffles (Table~\ref{tab:impl}).
+Table~\ref{tab:pareto} uses only this default path.
+Thick layered stacks or per-meshlet Top-$M$ candidate lists may need a larger $K$, so \code{bench/topk} (\#107) isolates list maintenance.
+It replays candidate streams recorded from \STNCHash{} (VT and EE queries) and \STNCMeshlet{} (per-meshlet Top-$M$) on the 12 Suite~v3 scenes recorded before \emph{8K Approaching Impact} was added, through nine generated kernels at each $K \in \{4, 8, 16, 32, 64\}$: seven list variants, each bitwise identical to a CPU reference on the replayed queries, and two floor kernels that stream the candidates without keeping a list.
+The scalar kernels run one query per thread: (a)~today's nested-branch \code{StTop4} shape generated for larger $K$, (a2)~a branch-free compare/select chain, and (b)~array insertion.
+The bitonic kernels run CAGRA-style~\cite{ootomo2024cagra} batched SIMD-group/warp bitonic merges on 32, 16, or $\min(K,32)$ lanes.
+Table~\ref{tab:kscaling} reports where the best bitonic kernel overtakes the best scalar one.
+Unlike Table~\ref{tab:pareto}, these are contributor measurements on an Apple~M5 and a Tesla~T4, not maintainer-verified scoreboard runs.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Top-$K$ maintenance scaling (\code{bench/topk}, \#107) on Apple~M5 (Metal) and NVIDIA~Tesla~T4 (CUDA).} Crossover $K$: the smallest $K$ from which the best bitonic kernel beats the best scalar kernel (a/a2/b) at that and every larger $K$ (both of 2 passes $\times$ 7 interleaved rounds agree, gap $\ge 5\%$); ``vs (a)'' compares against the \code{StTop4} shape alone. ``Floor-eq.'': crossover of the 32-lane bitonic kernel alone after moving it onto the one-thread streaming floor, which removes its coalesced-read advantage (M5 only; on T4 the one-thread floor is not a lower bound). Cands./query: mean stream length. Rejected: share of candidates that never enter the $K=4$ list. Bitonic / scalar: best bitonic over best scalar; both ratios are ns per candidate at $K=64$. T4 replays every fourth \STNCHash{} query.}
+  \label{tab:kscaling}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrrrrrrrrrrr@{}}
+    \toprule
+     & & & \multicolumn{3}{c}{\textbf{M5 crossover $K$}} & \multicolumn{2}{c}{\textbf{T4 crossover $K$}} & \multicolumn{2}{c}{\textbf{Bitonic / scalar}} & \multicolumn{2}{c}{\textbf{(a) / (a2)}} \\
+    \cmidrule(lr){4-6} \cmidrule(lr){7-8} \cmidrule(lr){9-10} \cmidrule(l){11-12}
+    \textbf{Workload} & \textbf{Cands./query} & \textbf{Rejected} & vs best & vs (a) & floor-eq. & vs best & vs (a) & M5 & T4 & M5 & T4 \\
+    \midrule
+    \STNCHash{} VT & 21.5 & 77\% & 64 & 16 & $>64$ & 4 & 4 & 0.67$\times$ & 0.49$\times$ & 49$\times$ & 11$\times$ \\
+    \STNCHash{} EE & 12.6 & 64\% & 32 & 16 & $>64$ & 32 & 32 & 0.63$\times$ & 0.70$\times$ & 39$\times$ & 11$\times$ \\
+    \STNCMeshlet{} Top-$M$ & 138.8 & 95\% & 4 & 4 & 64 & 4 & 4 & 0.38$\times$ & 0.54$\times$ & 39$\times$ & 23$\times$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\paragraph{Findings.}
+(i)~At $K=64$ the bitonic merge wins on every recorded workload on both GPUs, at 0.38--0.67$\times$ the best scalar time on M5 and 0.49--0.70$\times$ on T4.
+This is where the branch-free chain first spills on M5 (224\,B; (a) and (b) spill 528\,B) and where every scalar kernel drops to 25\% occupancy on T4: (a2) needs 168 registers, and (a) hits the 255-register cap and spills.
+The bitonic kernels stay at $\le 36$ registers and 100\% occupancy.
+(ii)~Below $K=64$ the crossover depends on the workload, and part of it is memory layout rather than sorting.
+A 32-lane team reads a candidate stream with coalesced loads, so even a floor kernel that keeps no list is faster with 32 lanes than with one thread per query; on T4 the gap is 1.9--3.1$\times$ for \STNCHash{} VT and 9.4--11.3$\times$ for meshlet streams, which accounts for most of the early T4 wins.
+On M5, moving the 32-lane bitonic kernel onto the one-thread floor removes all of its \STNCHash{} wins up to $K=64$ and moves its meshlet crossover to $K=64$; the 16- and $\min(K,32)$-lane kernels have no matched floor and are not adjusted.
+Since the main Metal \STNCHash{} kernels run one thread per query, we read their M5 crossover as $K=64$ at best.
+(iii)~The nested-branch \code{StTop4} shape does not scale.
+Generated for $K=64$, it runs 39--49$\times$ slower than the branch-free chain on M5 (73\,KB of native code, 528\,B spilled) and 11--23$\times$ slower on T4, and on M5 the bitonic merge already beats it from $K=16$ on \STNCHash{} streams.
+A larger-$K$ cache should therefore start from the branch-free chain, whether or not it adopts the bitonic merge.
+(iv)~At the default $K=4$, 77\% (VT), 64\% (EE), and 95\% (meshlet) of streamed candidates never enter the list, so a single-comparison early-out rejects far fewer \STNCHash{} candidates than meshlet ones.
+List maintenance is still not the bottleneck there: on M5 all three scalar kernels run within 0.003\,ns per candidate of the no-list floor at $K=4$.
+
+\subsection{External Baselines on Suite~v3}
+\label{sec:baselines}
+
+Table~\ref{tab:baselines} re-scores two reference baselines on the 13 Suite~v3 scenes with the same frozen oracle as Table~\ref{tab:pareto}.
+Both compile the canonical scene source and write the pairs of their first timed run, which \code{fcd-bench --score-pairs} grades (\#94).
+\emph{Metal hardware RT} (\code{baselines/metal\_rt}) refits an \code{MTLAccelerationStructure} over $r$-inflated face and edge AABBs every substep and keeps an exact distance-ranked Top-4 per query from hardware \code{intersection\_query} traversal, a fixed-radius neighbor search on ray-tracing hardware in the spirit of RTNN~\cite{zhu2022rtnn}.
+\emph{BVTT front tracking} (\code{baselines/bvtt\_front}) follows incremental front-based culling~\cite{tang2018icloth}: it refits binary face and edge BVHs, expands a persistent front of node pairs, and emits every VT and EE pair within $r$ from fixed-capacity front and pair buffers.
+
+Metal RT reaches Tier~3 critical recall (97.9\% VT and EE) but only 80.5\% / 78.6\% Top-4 recall.
+It skips only incident primitives, whereas the oracle also discards targets in the query's 1-ring unless they are closer than 2.4\,mm; on fine meshes, where $r$ exceeds the edge length, such near-adjacent pairs fill its four slots.
+BVTT with its default buffers overflows on 10 of 13 scenes and drops the excess, so its recall is the lowest here and varies slightly from run to run with thread order.
+Sized never to overflow (8$\times$ the default capacity, and 64$\times$ or 6.1\,GB of front and pair buffers on \emph{8K Fast Flick}), BVTT finds 99.98\% / 100.0\% of critical pairs, which is Tier~2 recall but not exact: its few VT misses are on \emph{12K Irregular Sleeve} and \emph{32K Single-Layer Fold}.
+All three rows fail the scorer on bloat.
+For Metal RT this comes from one scene: on \emph{8K Fast Flick} the oracle finds no pair in radius at three of four evaluation steps, so the bloat denominator is 1, and the other 12 scenes average 0.41$\times$.
+BVTT exceeds 2.5$\times$ even without that scene, since it emits every in-radius pair with no Top-$K$ bound and no 1-ring filter.
+We report recall only, as in \#94.
+The baseline harnesses average GPU time over every substep, including the first five that \code{score.sh} skips, and for BVTT, whose first substeps are its most expensive, that window alone changes the summed time by 1.6--2.7$\times$; timing on reference hardware with the \code{score.sh} window remains open.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{External baselines re-scored on Suite~v3 (13 scenes) by the frozen oracle (\code{fcd-bench --score-pairs}; Apple~M5, contributor-measured).} Averages over the 13 scenes; recall in \%, bloat (emitted pairs / oracle in-radius pairs) in $\times$, overflow in scenes. \code{Invalid == 0} on every scene. Recall tier applies the Tier thresholds (Sec.~\ref{sec:method}) to average critical recall alone; the scorer additionally fails any row whose mean bloat exceeds $2.5\times$. Bloat in parentheses excludes \emph{8K Fast Flick}. Default-buffer BVTT is not deterministic; its row gives the range over 3 runs. Metal RT and overflow-free BVTT gave identical recall in 2 runs each.}
+  \label{tab:baselines}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrrrrrrll@{}}
+    \toprule
+    \textbf{Baseline (buffers)} & \textbf{VT Crit} & \textbf{EE Crit} & \textbf{VT Top-4} & \textbf{EE Top-4} & \textbf{Bloat} & \textbf{Overflow} & \textbf{Recall Tier} & \textbf{Scorer} \\
+    \midrule
+    Metal hardware RT (4 slots / query) & 97.9 & 97.9 & 80.5 & 78.6 & 3620 (0.41) & --- & Tier~3 & FAIL (bloat) \\
+    BVTT front (default caps) & 85.1--85.2 & 74.0--74.4 & 84.5--84.6 & 74.2--74.4 & 143--146 (2.64) & 10 / 13 & below Tier~3 & FAIL \\
+    BVTT front (overflow-free caps) & 99.98 & 100.0 & 99.99 & 100.0 & 5397 (3.40) & 0 / 13 & Tier~2 & FAIL (bloat) \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
 \subsection{Unified Ablations, Closed-Loop Simulation \& Scaling}
 % TODO (Coalition, Paper RFC #114):
 % - Full operator ablation table on M5 & T4 (13 scenes)
 % - Closed-loop cloth/XPBD/NeDO/IPC simulation validation (STNC vs. Exact BVH8)
-% - Mesh-scale sweep (4K -> 500K vertices) & K-scaling integration (#107)
-% - Apples-to-apples Suite v3 (13-scene) external baselines (Metal RT, BVTT, GIPC, Newton/Warp)
-\emph{In progress (see Paper RFC~\#114): unified operator ablations on Suite~v3 (13 scenes), closed-loop simulation validation comparing \STNC{} against exact BVH8, mesh-scale and $K$-scaling sweeps (integrating \code{bench/topk}, \#107), and Suite~v3 re-scoring of external baselines.}
+% - Mesh-scale sweep (4K -> 500K vertices); K-scaling (#107) is in Sec. kscaling above
+% - Apples-to-apples Suite v3 (13-scene) external baselines: GIPC, Newton/Warp (Metal RT and BVTT recall are in Sec. baselines above; their reference-hardware timing is still open)
+\emph{In progress (see Paper RFC~\#114): unified operator ablations on Suite~v3 (13 scenes), closed-loop simulation validation comparing \STNC{} against exact BVH8, mesh-scale sweeps, and Suite~v3 re-scoring of the remaining external baselines (GIPC LBVH, Newton/Warp).}
