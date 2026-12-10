@@ -227,6 +227,7 @@ public final class FastCollisionEngine {
     // When a typical edge fits inside the critical distance (r/2), local partners can
     // fill the entire bank while another patch slides past. Search the current pose.
     private let initialQueryRadius: Float
+    private let singleComponentMaxEdgeLength: Float
     private let denseAtInitialRadius: Bool
     private lazy var medianEdgeLengthSquared = mesh.bvhTopology.medianRestEdgeLengthSquared(mesh: mesh)
     private lazy var densePipelines = initialPipelines.seedCandidates != nil && initialPipelines.topK == 4
@@ -531,6 +532,7 @@ public final class FastCollisionEngine {
         let criticalRadius = qR * 0.5
         let criticalRadiusSq = criticalRadius * criticalRadius
         var shortEdgeCount = 0
+        var maxEdgeLengthSq: Float = 0
         for i in 0..<e {
             let u0 = Int(mesh.edges[i * 2])
             let u1 = Int(mesh.edges[i * 2 + 1])
@@ -539,6 +541,7 @@ public final class FastCollisionEngine {
             let dy = rp[u0 * 3 + 1] - rp[u1 * 3 + 1]
             let dz = rp[u0 * 3 + 2] - rp[u1 * 3 + 2]
             let lengthSq = dx * dx + dy * dy + dz * dz
+            maxEdgeLengthSq = lengthSq.isFinite ? max(maxEdgeLengthSq, lengthSq) : .infinity
             if lengthSq <= criticalRadiusSq { shortEdgeCount += 1 }
             if lengthSq > longEdgeThreshSq {
                 longEdgeCount += 1
@@ -546,7 +549,13 @@ public final class FastCollisionEngine {
         }
         // The upper median is inside the critical radius exactly when a majority fits.
         // Most callers keep the initial radius, so this case needs no sorted length array.
-        denseAtInitialRadius = qR > 0 && qR.isFinite && shortEdgeCount > e / 2
+        // A connected sheet can also crowd the shortlist when every edge fits inside
+        // the query radius. Disconnected layers keep the component-aware shortlist.
+        let firstComponent = mesh.compIds.first
+        let singleComponent = e > 0 && mesh.compIds.allSatisfy { $0 == firstComponent }
+        singleComponentMaxEdgeLength = singleComponent ? sqrt(maxEdgeLengthSq) : .infinity
+        denseAtInitialRadius = qR > 0 && qR.isFinite &&
+            (shortEdgeCount > e / 2 || qR >= singleComponentMaxEdgeLength)
         let avgEdgeSpan = e > 0 ? edgeSpanSum / Double(e) : 0.0
         let multiScale = e > 0 && longEdgeCount * 100 >= e
         let incoherent = v >= 1024 && !multiScale && avgEdgeSpan > 4.0 * sqrt(Double(v))
@@ -864,7 +873,8 @@ public final class FastCollisionEngine {
 
         let criticalRadius = qR * 0.5
         let dense = width == 16 && (qR == initialQueryRadius ? denseAtInitialRadius :
-            (qR > 0 && qR.isFinite && criticalRadius * criticalRadius >= medianEdgeLengthSquared))
+            (qR > 0 && qR.isFinite && (qR >= singleComponentMaxEdgeLength ||
+                criticalRadius * criticalRadius >= medianEdgeLengthSquared)))
         let refreshSeeds = seeded && !dense && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
         if seeded && !dense {
             lastSeedRadius = qR

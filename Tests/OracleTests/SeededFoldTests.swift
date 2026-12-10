@@ -12,6 +12,41 @@ final class SeededFoldTests: XCTestCase {
         try checkSlidingFold(hashStride: 1)
     }
 
+    func testWideShortEdgesFollowCurrentPoseAcrossRadiusChanges() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        // Axial edges are 4 mm, diagonals 5.66 mm. All fit within the 7.5 mm
+        // query radius, while even the shortest exceeds the 3.75 mm critical radius.
+        let radius: Float = 0.0075
+        let (rest, faces) = makeSingleLayerCloth(gridN: 24, size: 0.092)
+        let mesh = CollisionMesh(restPositions: rest, faces: faces)
+        for initialRadius: Float in [radius, 0.003] {
+            let config = CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: initialRadius,
+                                         hashStride: 12, seedRefreshInterval: 12)
+            let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+            var expected = 0
+            for step in 0..<8 {
+                var pose = rest
+                for v in 0..<mesh.vertexCount {
+                    let x = rest[3 * v]
+                    pose[3 * v] = abs(x) + (x > 0 ? Float(step - 3) * 0.0063 : 0)
+                    pose[3 * v + 1] = x > 0 ? 0.0032 : 0
+                }
+                let queryRadius = step == 4 ? Float(0.003) : radius
+                let result = engine.detect(positions: pose, queryRadius: queryRadius)
+                guard queryRadius == radius else { continue }
+                let pairs = Set(zip(result.ee0, result.ee1).map { ExactCpuOracle.packKey($0.0, $0.1) })
+                let oracle = ExactCpuOracle.evaluate(mesh: mesh, pos: pose, queryRadius: radius, topK: 4)
+                var missed = 0
+                for group in oracle.eeTopKGroups {
+                    expected += group.slots
+                    missed += max(0, group.slots - group.members.filter(pairs.contains).count)
+                }
+                XCTAssertEqual(missed, 0, "Frame \(step), initial radius \(initialRadius)")
+            }
+            XCTAssertGreaterThan(expected, 0)
+        }
+    }
+
     private func checkSlidingFold(hashStride: Int) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         let radius: Float = 0.0075
