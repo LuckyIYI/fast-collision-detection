@@ -138,7 +138,7 @@ public final class FastCollisionEngine {
     private let initialPipelines: CollisionPipelines
     private let initialTopK: Int
     private let initialSwept: Bool
-    private lazy var pipelines = initialPipelines.seedCandidates == nil ? initialPipelines :
+    private lazy var pipelines = !initialPipelines.isSeeded ? initialPipelines :
         try! CollisionPipelines.load(device: device, topK: initialTopK, swept: initialSwept)
     /// BVH8 kernels for a `bvhStride` moved across 1 after init: only the swept refit writes the
     /// extrapolated positions that amortized queries read. Top-K stays the one the buffers hold.
@@ -239,7 +239,7 @@ public final class FastCollisionEngine {
 
     private var seedTopology: Int { (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0) }
     private lazy var activeSeedPipelines: CollisionPipelines? =
-        initialPipelines.seedCandidates == nil ? nil : initialPipelines
+        initialPipelines.isSeeded ? initialPipelines : nil
     private var seedPipelines: CollisionPipelines {
         let width = config.backend.seedWidth
         if let activeSeedPipelines, activeSeedPipelines.topK == width { return activeSeedPipelines }
@@ -253,7 +253,7 @@ public final class FastCollisionEngine {
     private let singleComponentSearchRadius: Float
     private let denseAtInitialRadius: Bool
     private lazy var medianEdgeLengthSquared = mesh.bvhTopology.medianRestEdgeLengthSquared(mesh: mesh)
-    private lazy var densePipelines = initialPipelines.seedCandidates != nil && initialPipelines.topK == 4
+    private lazy var densePipelines = initialPipelines.isSeeded && initialPipelines.topK == 4
         ? initialPipelines : try! CollisionPipelines.load(device: device, topK: 4, swept: false, seedTopology: seedTopology)
 
     private var allocatedSeedBank: BvhSeedBank?
@@ -1249,7 +1249,7 @@ public final class FastCollisionEngine {
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
         let tracking = trackingBuffers
-        let stPipelines = seeded ? seedPipelines : self.pipelines
+        let stPipelines = (seeded ? seedPipelines : self.pipelines).st!
         stepCounter &+= 1
         var pingIdx: UInt32 = 0
         var cflCheckInt: Int32 = 0

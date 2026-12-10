@@ -20,18 +20,20 @@ final class BvhSeededKnnTests: XCTestCase {
             faces += [first, first + 1, first + 2]
         }
         let mesh = CollisionMesh(restPositions: positions, faces: faces)
-        let config = CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: 0.02, bvhTopK: 16)
-        let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
-        // At 0.1 the median rest edge fits inside the critical distance. Switching
-        // back to 0.02 also exercises the first wide-bank refresh after a dense run.
-        for radius: Float in [0.02, 0.1, 0.02] {
-            engine.config.queryRadius = radius
-            for backend in [CollisionBackend.bvhSeededKnnWide, .bvh8, .bvhSeededKnnWide] {
-                engine.config.backend = backend
-                let result = engine.detect(positions: positions)
-                let partners = zip(result.vtV, result.vtF).compactMap { $0 == 0 ? $1 : nil }
-                let count = backend == .bvh8 ? 16 : 4
-                XCTAssertEqual(partners.sorted(), (1...count).map(UInt32.init))
+        // At 0.1 only the dense query pipelines are needed. Exercise transitions
+        // in both directions, including an engine initialized without temporal kernels.
+        for (initial, other): (Float, Float) in [(0.02, 0.1), (0.1, 0.02)] {
+            let config = CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: initial, bvhTopK: 16)
+            let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+            for radius in [initial, other, initial] {
+                engine.config.queryRadius = radius
+                for backend in [CollisionBackend.bvhSeededKnnWide, .bvh8, .bvhSeededKnnWide] {
+                    engine.config.backend = backend
+                    let result = engine.detect(positions: positions)
+                    let partners = zip(result.vtV, result.vtF).compactMap { $0 == 0 ? $1 : nil }
+                    let count = backend == .bvh8 ? 16 : 4
+                    XCTAssertEqual(partners.sorted(), (1...count).map(UInt32.init))
+                }
             }
         }
     }
