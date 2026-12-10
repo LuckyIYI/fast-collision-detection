@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "FastCollision", targets: ["FastCollision"]),
         .library(name: "FastCollisionC", type: .dynamic, targets: ["FastCollisionC"]),
         .executable(name: "fcd-bench", targets: ["fcd-bench"]),
+        .executable(name: "fcd-ccd-bench", targets: ["fcd-ccd-bench"]),
     ],
     targets: [
         .target(
@@ -29,6 +30,8 @@ let package = Package(
                 .copy("Resources/Bvh8.metal"),
                 .copy("Resources/GridHash.metal"),
                 .copy("Resources/MeshletKnn.metal"),
+                .copy("Resources/fcd_ccd_common.h"),
+                .copy("Resources/MeshletCcd.metal"),
             ]
         ),
         .target(
@@ -37,6 +40,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "fcd-bench",
+            dependencies: ["FastCollision"]
+        ),
+        .executableTarget(
+            name: "fcd-ccd-bench",
             dependencies: ["FastCollision"]
         ),
         .testTarget(name: "OracleTests", dependencies: ["fcd-bench", "FastCollision"]),

@@ -203,8 +203,9 @@ public final class FastCollisionEngine {
     private let bufGridEdgeSorted: MTLBuffer
     private var gridU = GridHashParams()
 
-    // meshlet-knn state (built lazily on first use)
+    // meshlet-knn & meshlet-ccd state (built lazily on first use)
     private var meshletKnn: MeshletKnn?
+    private var meshletCcd: MeshletCcd?
 
     // Standalone (CPU/Python/C) scratch buffers
     private let bufStandalonePos: MTLBuffer
@@ -691,12 +692,20 @@ public final class FastCollisionEngine {
         stHashStateMayBeSet = false
         lastStRadius = 0
         meshletKnn?.reset()
+        meshletCcd?.resetWitnessCache()
         stepCounter = 0
         stDetectCount = 0
         bvhDetectCount = 0
         lastBvhDetectStep = 0
         meshletDetectCount = 0
         lastMeshletDetectStep = 0
+    }
+
+    private func ensureMeshletCcd() throws -> MeshletCcd {
+        if let existing = meshletCcd { return existing }
+        let built = try MeshletCcd(device: device, mesh: mesh)
+        meshletCcd = built
+        return built
     }
 
     /// Zero-copy GPU encoding directly into the caller's `MTLComputeCommandEncoder`.
@@ -1321,6 +1330,158 @@ public final class FastCollisionEngine {
             vtF: copyIDs(bufStandaloneVtF, count: res.vtCount),
             ee0: copyIDs(bufStandaloneEe0, count: res.eeCount),
             ee1: copyIDs(bufStandaloneEe1, count: res.eeCount),
+            gpuMs: res.gpuMs
+        )
+    }
+
+    /// Current capacity of the internal CCD active meshlet-pair candidate queue.
+    /// Zero-copy `encodeDetectCCD` callers can compare `counters[2]` against this value after GPU completion
+    /// and call `reserveCcdActivePairs` + re-encode if `counters[2] > ccdActivePairCapacity`.
+    public var ccdActivePairCapacity: Int {
+        (try? ensureMeshletCcd())?.maxActivePairs ?? 0
+    }
+
+    /// Grow the internal CCD active meshlet-pair candidate queue to at least `minimumCapacity`.
+    @discardableResult
+    public func reserveCcdActivePairs(_ minimumCapacity: Int) -> Bool {
+        guard minimumCapacity >= 0, let ccd = try? ensureMeshletCcd() else { return false }
+        return ccd.reserveActivePairs(minimumCapacity)
+    }
+
+    /// Zero-copy GPU Continuous Collision Detection (CCD) encoding directly into caller's `MTLComputeCommandEncoder`.
+    /// `counters` must hold at least 3 `atomic_uint`s (`[0]=vtCount`, `[1]=eeCount`, `[2]=activeMeshletPairs`).
+    /// After command buffer completion:
+    /// - if `counters[2] > ccdActivePairCapacity`, call `reserveCcdActivePairs(Int(counters[2]))` and re-encode;
+    /// - if `counters[0] > maxVtPairs` or `counters[1] > maxEePairs`, resize output buffers to `counters[0]` / `counters[1]` and re-encode.
+    public func encodeDetectCCD(
+        encoder enc: MTLComputeCommandEncoder,
+        positions0: MTLBuffer,
+        positions1: MTLBuffer,
+        queryRadius: Float? = nil,
+        mode: CcdMode = .stHull,
+        vtPairV: MTLBuffer,
+        vtPairF: MTLBuffer,
+        eePair0: MTLBuffer,
+        eePair1: MTLBuffer,
+        counters: MTLBuffer,
+        maxVtPairs: Int? = nil,
+        maxEePairs: Int? = nil
+    ) {
+        guard let ccd = try? ensureMeshletCcd() else { return }
+        let qR = queryRadius ?? config.queryRadius
+        let vtBufCap = min(vtPairV.length, vtPairF.length) / 4
+        let eeBufCap = min(eePair0.length, eePair1.length) / 4
+        let capVt = UInt32(clamping: max(0, min(maxVtPairs ?? vtBufCap, vtBufCap)))
+        let capEe = UInt32(clamping: max(0, min(maxEePairs ?? eeBufCap, eeBufCap)))
+        ccd.encodeDetectCCD(
+            encoder: enc,
+            positions0: positions0,
+            positions1: positions1,
+            queryRadius: qR,
+            mode: mode,
+            vtPairV: vtPairV,
+            vtPairF: vtPairF,
+            eePair0: eePair0,
+            eePair1: eePair1,
+            counters: counters,
+            maxVtPairs: capVt,
+            maxEePairs: capEe
+        )
+    }
+
+    /// Standalone synchronous CCD from raw CPU pointers `[positions0Ptr, positions1Ptr]`.
+    /// Internal active meshlet-pair queues grow automatically.
+    /// `vtCount` and `eeCount` report the full untruncated counts; at most `vtOutputCapacity` /
+    /// `eeOutputCapacity` pairs are copied to non-nil output pointers, and `overflowed` is `true`
+    /// whenever `vtCount > vtOutputCapacity || eeCount > eeOutputCapacity`.
+    /// Returns `nil` on invalid arguments (e.g., negative capacities, NaN radius, or mismatched output pointer pairs)
+    /// or GPU buffer allocation failure.
+    public func detectCCDRaw(
+        positions0Ptr: UnsafePointer<Float>,
+        positions1Ptr: UnsafePointer<Float>,
+        queryRadius: Float,
+        mode: CcdMode = .stHull,
+        outVtV: UnsafeMutablePointer<UInt32>?,
+        outVtF: UnsafeMutablePointer<UInt32>?,
+        outEe0: UnsafeMutablePointer<UInt32>?,
+        outEe1: UnsafeMutablePointer<UInt32>?,
+        vtOutputCapacity: Int,
+        eeOutputCapacity: Int
+    ) -> (vtCount: Int, eeCount: Int, writtenVtCount: Int, writtenEeCount: Int, activeMeshletPairs: Int, overflowed: Bool, gpuMs: Double)? {
+        guard !queryRadius.isNaN,
+              vtOutputCapacity >= 0,
+              eeOutputCapacity >= 0,
+              (outVtV == nil) == (outVtF == nil),
+              (outEe0 == nil) == (outEe1 == nil),
+              let ccd = try? ensureMeshletCcd() else {
+            return nil
+        }
+        let wantVtWrite = (outVtV != nil && outVtF != nil) ? vtOutputCapacity : 0
+        let wantEeWrite = (outEe0 != nil && outEe1 != nil) ? eeOutputCapacity : 0
+        guard let res = ccd.detectStandaloneSized(
+            queue: queue,
+            positions0: positions0Ptr,
+            positions1: positions1Ptr,
+            vertexCount: mesh.vertexCount,
+            queryRadius: queryRadius,
+            mode: mode,
+            writeVtCap: wantVtWrite,
+            writeEeCap: wantEeWrite
+        ) else {
+            return nil
+        }
+        let writtenVt = min(res.totalVt, vtOutputCapacity)
+        let writtenEe = min(res.totalEe, eeOutputCapacity)
+        if let dstV = outVtV, let dstF = outVtF, writtenVt > 0 {
+            dstV.update(from: res.vtV.contents().bindMemory(to: UInt32.self, capacity: writtenVt), count: writtenVt)
+            dstF.update(from: res.vtF.contents().bindMemory(to: UInt32.self, capacity: writtenVt), count: writtenVt)
+        }
+        if let dst0 = outEe0, let dst1 = outEe1, writtenEe > 0 {
+            dst0.update(from: res.ee0.contents().bindMemory(to: UInt32.self, capacity: writtenEe), count: writtenEe)
+            dst1.update(from: res.ee1.contents().bindMemory(to: UInt32.self, capacity: writtenEe), count: writtenEe)
+        }
+        let overflowed = (res.totalVt > vtOutputCapacity) || (res.totalEe > eeOutputCapacity)
+        return (res.totalVt, res.totalEe, writtenVt, writtenEe, res.activePairs, overflowed, res.gpuMs)
+    }
+
+    /// Standalone Swift CCD across linear vertex trajectory `[positions0, positions1]`.
+    /// Dynamically grows internal active-pair and output buffers so all detected pairs are returned without truncation.
+    public func detectCCD(
+        positions0: [Float],
+        positions1: [Float],
+        queryRadius: Float? = nil,
+        mode: CcdMode = .stHull
+    ) -> CcdResult {
+        guard let ccd = try? ensureMeshletCcd(),
+              positions0.count >= mesh.vertexCount * 3,
+              positions1.count >= mesh.vertexCount * 3 else {
+            return CcdResult(vtV: [], vtF: [], ee0: [], ee1: [], activeMeshletPairs: 0, gpuMs: 0.0)
+        }
+        let qR = queryRadius ?? config.queryRadius
+        guard let res = positions0.withUnsafeBufferPointer({ p0 in
+            positions1.withUnsafeBufferPointer { p1 in
+                ccd.detectStandaloneAutoGrow(
+                    queue: queue,
+                    positions0: p0.baseAddress!,
+                    positions1: p1.baseAddress!,
+                    vertexCount: mesh.vertexCount,
+                    queryRadius: qR,
+                    mode: mode
+                )
+            }
+        }) else {
+            return CcdResult(vtV: [], vtF: [], ee0: [], ee1: [], activeMeshletPairs: 0, gpuMs: 0.0)
+        }
+        func copyIDs(_ buffer: MTLBuffer, count: Int) -> [UInt32] {
+            let ids = buffer.contents().assumingMemoryBound(to: UInt32.self)
+            return Array(UnsafeBufferPointer(start: ids, count: count))
+        }
+        return CcdResult(
+            vtV: copyIDs(res.vtV, count: res.vtCount),
+            vtF: copyIDs(res.vtF, count: res.vtCount),
+            ee0: copyIDs(res.ee0, count: res.eeCount),
+            ee1: copyIDs(res.ee1, count: res.eeCount),
+            activeMeshletPairs: res.activePairs,
             gpuMs: res.gpuMs
         )
     }
