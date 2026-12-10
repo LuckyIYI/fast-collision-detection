@@ -1,0 +1,372 @@
+diff -ruN --exclude=.build --exclude=Package.resolved cap-plain/Sources/FastCollision/FastCollisionEngine.swift cap-hooked/Sources/FastCollision/FastCollisionEngine.swift
+--- cap-plain/Sources/FastCollision/FastCollisionEngine.swift	2026-12-09 17:17:55
++++ cap-hooked/Sources/FastCollision/FastCollisionEngine.swift	2026-12-09 17:42:05
+@@ -1167,6 +1167,9 @@
+                 enc.setBuffer(vertPerm, offset: 0, index: 18)
+                 enc.setBuffer(facePerm, offset: 0, index: 19)
+             }
++            enc.setBuffer(topkVtRec, offset: 0, index: 24)
++            enc.setBuffer(topkVtCnt, offset: 0, index: 25)
++            enc.setBuffer(topkCtl, offset: 0, index: 26)
+             enc.dispatchThreadgroups(MTLSize(width: (v + 127) / 128, height: 1, depth: 1),
+                                      threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+             enc.memoryBarrier(scope: .buffers)
+@@ -1218,10 +1221,51 @@
+             if let edgePerm = bufStEdgePerm {
+                 enc.setBuffer(edgePerm, offset: 0, index: 17)
+             }
++            enc.setBuffer(topkEeRec, offset: 0, index: 24)
++            enc.setBuffer(topkEeCnt, offset: 0, index: 25)
++            enc.setBuffer(topkCtl, offset: 0, index: 26)
+             enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
+                                      threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+         }
+         return true
++    }
++
++    // ---- TOPK97 capture hook API ----
++    public struct TopkCapture { public var kind: String; public var counts: [UInt32]; public var rec: [UInt32]; public var cap: Int; public var thr: [Float] }
++    lazy var topkVtRec: MTLBuffer = device.makeBuffer(length: max(16, mesh.vertexCount * 128 * 8), options: .storageModeShared)!
++    lazy var topkVtCnt: MTLBuffer = device.makeBuffer(length: max(16, mesh.vertexCount * 4), options: .storageModeShared)!
++    lazy var topkEeRec: MTLBuffer = device.makeBuffer(length: max(16, mesh.edgeCount * 128 * 8), options: .storageModeShared)!
++    lazy var topkEeCnt: MTLBuffer = device.makeBuffer(length: max(16, mesh.edgeCount * 4), options: .storageModeShared)!
++    lazy var topkCtl: MTLBuffer = device.makeBuffer(length: 16, options: .storageModeShared)!
++    public var topkArmed = false
++    public func topkArm(_ on: Bool) {
++        topkArmed = on
++        let ctl = topkCtl.contents().assumingMemoryBound(to: UInt32.self)
++        ctl[0] = on ? 1 : 0; ctl[1] = 0
++        memset(topkVtCnt.contents(), 0, topkVtCnt.length); memset(topkEeCnt.contents(), 0, topkEeCnt.length)
++        if let ms = meshletKnn {
++            let mc = ms.topkCtl.contents().assumingMemoryBound(to: UInt32.self)
++            mc[0] = on ? 1 : 0; mc[1] = 0
++            memset(ms.topkCnt.contents(), 0, ms.topkCnt.length)
++        }
++    }
++    public func topkCollect() -> [TopkCapture] {
++        func arr(_ b: MTLBuffer, _ n: Int) -> [UInt32] { Array(UnsafeBufferPointer(start: b.contents().assumingMemoryBound(to: UInt32.self), count: n)) }
++        var out = [TopkCapture]()
++        if let ms = meshletKnn {
++            let ran = ms.topkCtl.contents().assumingMemoryBound(to: UInt32.self)[1] != 0
++            if ran {
++                let qc = Int(ms.params.queryClusterCount)
++                let cnt2 = arr(ms.topkCnt, qc * 2)
++                out.append(TopkCapture(kind: "meshlet Top-M", counts: stride(from: 0, to: qc * 2, by: 2).map { cnt2[$0] },
++                                       rec: arr(ms.topkRec, qc * 4096 * 2), cap: 4096,
++                                       thr: stride(from: 1, to: qc * 2, by: 2).map { Float(bitPattern: cnt2[$0]) }))
++            }
++            return out
++        }
++        out.append(TopkCapture(kind: "st-knn VT", counts: arr(topkVtCnt, mesh.vertexCount), rec: arr(topkVtRec, mesh.vertexCount * 256), cap: 128, thr: []))
++        out.append(TopkCapture(kind: "st-knn EE", counts: arr(topkEeCnt, mesh.edgeCount), rec: arr(topkEeRec, mesh.edgeCount * 256), cap: 128, thr: []))
++        return out
+     }
+ 
+     private func detectStandalone(positions: UnsafePointer<Float>, queryRadius: Float)
+diff -ruN --exclude=.build --exclude=Package.resolved cap-plain/Sources/FastCollision/MeshletKnn.swift cap-hooked/Sources/FastCollision/MeshletKnn.swift
+--- cap-plain/Sources/FastCollision/MeshletKnn.swift	2026-12-09 17:17:55
++++ cap-hooked/Sources/FastCollision/MeshletKnn.swift	2026-12-09 17:42:05
+@@ -67,7 +67,7 @@
+     }
+ }
+ 
+-private struct MeshletParams {
++struct MeshletParams {
+     var vertexCount: UInt32 = 0
+     var totalQueryCount: UInt32 = 0
+     var faceCount: UInt32 = 0
+@@ -98,7 +98,7 @@
+     private let pipelines: MeshletPipelines
+     private let edgeCount: Int
+     private let totalQueryCount: Int
+-    private var params = MeshletParams()
++    var params = MeshletParams()
+     private var parity = 0
+     private var stepIdx: UInt32 = 0
+ 
+@@ -750,6 +750,11 @@
+         stepIdx = 0
+     }
+ 
++    // TOPK97 capture buffers (ms_query_vt indices 19..21).
++    lazy var topkRec: MTLBuffer = bufPos4.device.makeBuffer(length: max(16, Int(params.queryClusterCount) * 4096 * 8), options: .storageModeShared)!
++    lazy var topkCnt: MTLBuffer = bufPos4.device.makeBuffer(length: max(16, Int(params.queryClusterCount) * 8), options: .storageModeShared)!
++    lazy var topkCtl: MTLBuffer = bufPos4.device.makeBuffer(length: 16, options: .storageModeShared)!
++
+     func encodeDetect(
+         encoder enc: MTLComputeCommandEncoder,
+         positions bufPos: MTLBuffer,
+@@ -815,7 +820,8 @@
+         dispatch(pipelines.queryVt,
+                  [bufPos4, bufClusterSpan, bufReordToOrigV, bufReordVertAdj8, vtIn,
+                   counters, vtPairV, vtPairF, bufTriBoxes, bufMeshletFaceReordVerts, bufVertLocalMask,
+-                  bufMeshletBoxes32, bufSuperBoxes, vtOut, bufPrevPos4, bufFaceAdj4, bufDoDiscFlag, bufVirtSampleInfo],
++                  bufMeshletBoxes32, bufSuperBoxes, vtOut, bufPrevPos4, bufFaceAdj4, bufDoDiscFlag, bufVirtSampleInfo,
++                  topkRec, topkCnt, topkCtl],
+                  groups: vtTg, threads: MeshletConfig.vtSimdGroupsPerTg * 32)
+         if builtHighRecall {
+             dispatch(pipelines.reuseEeHigh,
+diff -ruN --exclude=.build --exclude=Package.resolved cap-plain/Sources/FastCollision/Resources/MeshletKnn.metal cap-hooked/Sources/FastCollision/Resources/MeshletKnn.metal
+--- cap-plain/Sources/FastCollision/Resources/MeshletKnn.metal	2026-12-09 17:17:55
++++ cap-hooked/Sources/FastCollision/Resources/MeshletKnn.metal	2026-12-09 17:42:05
+@@ -577,6 +577,9 @@
+     device const uint4* faceAdj4 [[buffer(16)]],
+     device atomic_uint* doDiscFlag [[buffer(17)]],
+     device const uint4* virtSampleInfo [[buffer(18)]],
++    device uint* topkRec [[buffer(19)]],
++    device uint* topkCnt [[buffer(20)]],
++    device uint* topkCtl [[buffer(21)]],
+     uint tgId [[threadgroup_position_in_grid]],
+     uint sgId [[simdgroup_index_in_threadgroup]],
+     uint lane [[thread_index_in_simdgroup]]
+@@ -612,6 +615,46 @@
+     float r2 = u.queryRadiusSq;
+     uint maxSlot = u.meshletCount * 32u;
+     Top4 top = msInitTop4(r2);
++
++    // TOPK97 capture: the cluster's meshlet candidate stream (meshlet id, FP16 box gap^2), one
++    // 32-wide block per visited MeshletBox32, for every block whose SuperBox32 entry passes the
++    // radius threshold (not the K=4 sgMaxWorst, which would truncate the stream).
++    if (topkCtl[0] != 0u) {
++        const uint TOPK97_MCAP = 4096u;
++        half thrH = half(r2 * 1.005f + 1.0e-6f);
++        uint cNumBlk = (u.meshletCount + 31u) >> 5u;
++        uint cNumSuper = (cNumBlk + 31u) >> 5u;
++        uint n = 0u;
++        device uint* rec = topkRec + q * (2u * TOPK97_MCAP);
++        for (uint sb = 0u; sb < cNumSuper; sb++) {
++            uint s = (sb << 5u) + lane;
++            bool sHit = false;
++            if (s < cNumBlk) {
++                half3 sLo = half3(superBoxes[sb].minX[lane], superBoxes[sb].minY[lane], superBoxes[sb].minZ[lane]);
++                half3 sHi = half3(superBoxes[sb].maxX[lane], superBoxes[sb].maxY[lane], superBoxes[sb].maxZ[lane]);
++                half3 sg = max(max(sLo - qHiH, qLoH - sHi), half3(0.0h));
++                sHit = (fma(sg.x, sg.x, fma(sg.y, sg.y, sg.z * sg.z)) <= thrH);
++            }
++            uint sMask = uint(simd_vote::vote_t(simd_ballot(sHit)));
++            while (sMask != 0u) {
++                uint blk = (sb << 5u) + ctz(sMask);
++                sMask &= (sMask - 1u);
++                uint m = (blk << 5u) + lane;
++                bool valid = m < u.meshletCount;
++                float cd2 = 0.0f;
++                if (valid) {
++                    half3 mLo = half3(meshletBoxes32[blk].minX[lane], meshletBoxes32[blk].minY[lane], meshletBoxes32[blk].minZ[lane]);
++                    half3 mHi = half3(meshletBoxes32[blk].maxX[lane], meshletBoxes32[blk].maxY[lane], meshletBoxes32[blk].maxZ[lane]);
++                    half3 g = max(max(mLo - qHiH, qLoH - mHi), half3(0.0h));
++                    cd2 = float(fma(g.x, g.x, fma(g.y, g.y, g.z * g.z)));
++                }
++                uint off = n + simd_prefix_exclusive_sum(uint(valid));
++                if (valid && off < TOPK97_MCAP) { rec[2u * off] = m; rec[2u * off + 1u] = as_type<uint>(cd2); }
++                n += simd_sum(uint(valid));
++            }
++        }
++        if (lane == 0u) { topkCnt[2u * q] = n; topkCnt[2u * q + 1u] = as_type<uint>(float(thrH)); topkCtl[1] = 1u; }
++    }
+ 
+     // Warm-start top-4 from previous frame + lane neighbors + adjacent faces
+     uint prevX = MS_INVALID_ID;
+diff -ruN --exclude=.build --exclude=Package.resolved cap-plain/Sources/FastCollision/Resources/StKnn.metal cap-hooked/Sources/FastCollision/Resources/StKnn.metal
+--- cap-plain/Sources/FastCollision/Resources/StKnn.metal	2026-12-09 17:17:55
++++ cap-hooked/Sources/FastCollision/Resources/StKnn.metal	2026-12-09 17:42:05
+@@ -20,9 +20,109 @@
+ typedef FcdStParams StMetalParams;
+ typedef FcdStFaceGeo StFaceGeo;
+ typedef FcdStEdgeGeo StEdgeGeo;
+-typedef FcdStTop4 StTop4;
+-typedef FcdStVtTop4 StVtTop4;
++// TOPK97 capture hook: Metal has no derived classes, so the Top-4 caches are cloned from
++// fcd_gpu_common.h with a pointer to the query's record slab added.
++#define TOPK97_CAP 128u
++struct StTop4 {
++    device uint* cap; uint capN;  // TOPK97
++    uint32_t id0, id1, id2, id3;
++    float d0, d1, d2, d3;
+ 
++    FCD_GPU_FN void init(float r2) {
++        cap = nullptr; capN = 0u;
++        id0 = FCD_INVALID_ID; id1 = FCD_INVALID_ID; id2 = FCD_INVALID_ID; id3 = FCD_INVALID_ID;
++        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
++    }
++
++    FCD_GPU_FN bool contains(uint32_t id) const {
++        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
++    }
++
++    FCD_GPU_FN void insert(uint32_t id, float dist2) {
++        if (dist2 >= d3) return;
++        if (dist2 < d2) {
++            d3 = d2; id3 = id2;
++            if (dist2 < d1) {
++                d2 = d1; id2 = id1;
++                if (dist2 < d0) {
++                    d1 = d0; id1 = id0;
++                    d0 = dist2; id0 = id;
++                } else {
++                    d1 = dist2; id1 = id;
++                }
++            } else {
++                d2 = dist2; id2 = id;
++            }
++        } else {
++            d3 = dist2; id3 = id;
++        }
++    }
++};
++struct StVtTop4 {
++    device uint* cap; uint capN;  // TOPK97
++    uint32_t id0, id1, id2, id3;
++    float d0, d1, d2, d3;
++    bool l0, l1, l2, l3;
++
++    FCD_GPU_FN void init(float r2) {
++        cap = nullptr; capN = 0u;
++        id0 = FCD_INVALID_ID; id1 = FCD_INVALID_ID; id2 = FCD_INVALID_ID; id3 = FCD_INVALID_ID;
++        d0 = r2; d1 = r2; d2 = r2; d3 = r2;
++        l0 = false; l1 = false; l2 = false; l3 = false;
++    }
++
++    FCD_GPU_FN bool contains(uint32_t id) const {
++        return (id == id0) || (id == id1) || (id == id2) || (id == id3);
++    }
++
++    FCD_GPU_FN void insert(uint32_t id, float dist2, bool isLocal) {
++        if (dist2 >= d3) return;
++        if (dist2 < d2) {
++            d3 = d2; id3 = id2; l3 = l2;
++            if (dist2 < d1) {
++                d2 = d1; id2 = id1; l2 = l1;
++                if (dist2 < d0) {
++                    d1 = d0; id1 = id0; l1 = l0;
++                    d0 = dist2; id0 = id; l0 = isLocal;
++                } else {
++                    d1 = dist2; id1 = id; l1 = isLocal;
++                }
++            } else {
++                d2 = dist2; id2 = id; l2 = isLocal;
++            }
++        } else {
++            d3 = dist2; id3 = id; l3 = isLocal;
++        }
++    }
++
++    /* CAGRA diversity-preserving slot 0: prioritize the closest non-local opposing-surface hit
++     * in slot 0 so 1-seed Graph-JFA propagates opposing-sheet contacts across tight creases,
++     * while keeping the closest remaining candidate (e.g. a 1-ring crease) in slot 1 for EE scatter. */
++    FCD_GPU_FN void promoteNonLocal() {
++        if (id0 == FCD_INVALID_ID || !l0) return;
++        if (id1 != FCD_INVALID_ID && !l1) {
++            uint32_t ti = id1; float td = d1; bool tl = l1;
++            id1 = id0; d1 = d0; l1 = l0;
++            id0 = ti;  d0 = td; l0 = tl;
++        } else if (id2 != FCD_INVALID_ID && !l2) {
++            uint32_t ti = id2; float td = d2; bool tl = l2;
++            id2 = id1; d2 = d1; l2 = l1;
++            id1 = id0; d1 = d0; l1 = l0;
++            id0 = ti;  d0 = td; l0 = tl;
++        } else if (id3 != FCD_INVALID_ID && !l3) {
++            uint32_t ti = id3; float td = d3; bool tl = l3;
++            id3 = id2; d3 = d2; l3 = l2;
++            id2 = id1; d2 = d1; l2 = l1;
++            id1 = id0; d1 = d0; l1 = l0;
++            id0 = ti;  d0 = td; l0 = tl;
++        }
++    }
++};
++inline void topk97Record(thread uint& n, device uint* cap, uint id, float d2) {
++    if (n < TOPK97_CAP) { cap[2u * n] = id; cap[2u * n + 1u] = as_type<uint>(d2); }
++    n++;
++}
++
+ inline float3 readV3(device const float* arr, uint idx) {
+     uint o = idx * 3u;
+     return float3(arr[o], arr[o + 1u], arr[o + 2u]);
+@@ -310,6 +410,15 @@
+     device const StFaceGeo* faceGeo,
+     thread StVtTop4& top
+ ) {
++    if (top.cap != nullptr && f != INVALID_ID) {
++        const StFaceGeo cg = faceGeo[f];
++        uint ca = as_type<uint>(cg.a.w), cb = as_type<uint>(cg.b.w), cc = as_type<uint>(cg.c.w);
++        if (!(v == ca || v == cb || v == cc)) {
++            float cd2 = triangleDistSq(cg.a.xyz, cg.b.xyz, cg.c.xyz, p);
++            bool cLocal = isDirectNeighbor(ca, ring) || isDirectNeighbor(cb, ring) || isDirectNeighbor(cc, ring);
++            if (!(cLocal && cd2 >= LOCAL_CREASE_R2)) topk97Record(top.capN, top.cap, f, cd2);
++        }
++    }
+     if (top.d3 == 0.0f || f == INVALID_ID || top.contains(f)) return;
+     const StFaceGeo g = faceGeo[f];
+     uint la = as_type<uint>(g.a.w), lb = as_type<uint>(g.b.w), lc = as_type<uint>(g.c.w);
+@@ -351,6 +460,9 @@
+     device const uint* vertAdj8Raw [[buffer(17)]],
+     device const uint* vertPerm [[buffer(18), function_constant(kRemap)]],
+     device const uint* facePerm [[buffer(19), function_constant(kRemap)]],
++    device uint* topkRec [[buffer(24)]],
++    device uint* topkCnt [[buffer(25)]],
++    device const uint* topkCtl [[buffer(26)]],
+     uint v [[thread_position_in_grid]],
+     uint lane [[thread_index_in_simdgroup]]
+ ) {
+@@ -388,6 +500,7 @@
+ 
+             StVtTop4 top;
+             top.init(trackR2);
++            if (topkCtl[0] != 0u) top.cap = topkRec + v * (2u * TOPK97_CAP);
+ 
+             evalFaceCand(v, p, ring, own.x, faceGeo, top);
+             evalFaceCand(v, p, ring, own.y, faceGeo, top);
+@@ -464,6 +577,7 @@
+                 evalFaceCand(v, p, ring, adjacent.z, faceGeo, top);
+                 evalFaceCand(v, p, ring, adjacent.w, faceGeo, top);
+             }
++            if (top.cap != nullptr) topkCnt[v] = top.capN;
+             top.promoteNonLocal();
+ 
+             ((device uint4*)vtCandOut)[v] = uint4(top.id0, top.id1, top.id2, top.id3);
+@@ -540,6 +654,20 @@
+     uint oe, device const StEdgeGeo* edgeGeo, device const uint* edgePerm,
+     thread StTop4& top
+ ) {
++    if (top.cap != nullptr && oe != INVALID_ID && (kRemap ? edgePerm[oe] : oe) > extE) {
++        const StEdgeGeo cg = edgeGeo[oe];
++        uint cv0 = as_type<uint>(cg.p0.w), cv1 = as_type<uint>(cg.p1.w);
++        if (!(u0 == cv0 || u0 == cv1 || u1 == cv0 || u1 == cv1)) {
++            float3 cq0 = cg.p0.xyz, cdd = cg.p1.xyz - cg.p0.xyz;
++            float cLen = dot(cdd, cdd);
++            float cInv = (cLen > 1.0e-12f) ? (1.0f / cLen) : 0.0f;
++            float cd2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, cq0, cdd, cLen, cInv);
++            bool cLocal = cd2 >= LOCAL_CREASE_R2 &&
++                (isDirectNeighbor(cv0, adjU0) || isDirectNeighbor(cv1, adjU0) ||
++                 isDirectNeighbor(cv0, adjU1) || isDirectNeighbor(cv1, adjU1));
++            if (!cLocal) topk97Record(top.capN, top.cap, oe, cd2);
++        }
++    }
+     if (top.d3 == 0.0f || oe == INVALID_ID) return;
+     uint extOe = kRemap ? edgePerm[oe] : oe;
+     if (extOe <= extE || top.contains(oe)) return;
+@@ -582,6 +710,9 @@
+     device uint* eeRevIn [[buffer(15)]],
+     device atomic_uint* eeRevOut [[buffer(16)]],
+     device const uint* edgePerm [[buffer(17), function_constant(kRemap)]],
++    device uint* topkRec [[buffer(24)]],
++    device uint* topkCnt [[buffer(25)]],
++    device const uint* topkCtl [[buffer(26)]],
+     uint e [[thread_position_in_grid]],
+     uint lane [[thread_index_in_simdgroup]]
+ ) {
+@@ -632,6 +763,7 @@
+ 
+                 StTop4 top;
+                 top.init(trackR2);
++                if (topkCtl[0] != 0u) top.cap = topkRec + e * (2u * TOPK97_CAP);
+ 
+                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, edgePerm, top);
+                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, edgePerm, top);
+@@ -743,6 +875,7 @@
+                     }
+                 }
+ 
++                if (top.cap != nullptr) topkCnt[e] = top.capN;
+                 ((device uint4*)eeCandOut)[e] = uint4(top.id0, top.id1, top.id2, top.id3);
+                 if (top.id0 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id0] : top.id0; if (ex > extE) emitE[emitCnt++] = ex; }
+                 if (top.id1 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id1] : top.id1; if (ex > extE) emitE[emitCnt++] = ex; }

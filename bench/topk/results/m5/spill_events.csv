@@ -1,0 +1,6 @@
+kernel,variant,k,spilled_bytes
+topk_a_k32,a,32,16
+topk_b_k32,b,32,16
+topk_a2_k64,a2,64,224
+topk_a_k64,a,64,528
+topk_b_k64,b,64,528

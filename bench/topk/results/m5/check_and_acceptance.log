@@ -1,0 +1,111 @@
+# Top-K scaling microbenchmark (issue #97) — Apple M5
+GPU architecture: applegpu_g17g
+threadgroup request: 256; Ks: [4, 8, 16, 32, 64]; variants: null,a,a2,b,nullw,c32,c16,cw,e
+
+workload edge cases queries      208  cands     11993  mean len   57.7  max len   300  
+workload st-knn VT queries   286760  cands   6162392  mean len   21.5  max len    72  24 recordings
+workload st-knn EE queries   745895  cands   9430296  mean len   12.6  max len    42  22 recordings
+workload meshlet Top-M queries    66326  cands   9208446  mean len  138.8  max len   373  5102 queries tiled x13 (candidates copied); 12 recordings
+workload synthetic L=32 pIn=0.05 iid queries   262144  cands   8388608  mean len   32.0  max len    32  
+workload synthetic L=32 pIn=0.25 iid queries   262144  cands   8388608  mean len   32.0  max len    32  
+workload synthetic L=32 pIn=1.0 iid queries   262144  cands   8388608  mean len   32.0  max len    32  
+workload synthetic L=128 pIn=0.05 iid queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=128 pIn=0.25 iid queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=128 pIn=1.0 iid queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=512 pIn=0.05 iid queries    32768  cands  16777216  mean len  512.0  max len   512  
+workload synthetic L=512 pIn=0.25 iid queries    32768  cands  16777216  mean len  512.0  max len   512  
+workload synthetic L=512 pIn=1.0 iid queries    32768  cands  16777216  mean len  512.0  max len   512  
+workload synthetic L=128 pIn=1.0 desc queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=100 pIn=0.5 iid qbits=4 queries     4099  cands    409900  mean len  100.0  max len   100  
+workload synthetic L=33 pIn=1.0 asc queries     4097  cands    135201  mean len   33.0  max len    33  
+workload synthetic L=47 pIn=1.0 desc queries     4097  cands    192559  mean len   47.0  max len    47  
+
+## Pipeline occupancy indicators
+| kernel | maxTotalThreadsPerThreadgroup | threadExecutionWidth | staticThreadgroupMemoryLength | TG used |
+|---|---:|---:|---:|---:|
+| topk_null_k4 | 1024 | 32 | 0 | 256 |
+| topk_a_k4 | 1024 | 32 | 0 | 256 |
+| topk_a2_k4 | 1024 | 32 | 0 | 256 |
+| topk_b_k4 | 1024 | 32 | 0 | 256 |
+| topk_nullw_k4 | 1024 | 32 | 0 | 256 |
+| topk_c32_k4 | 1024 | 32 | 0 | 256 |
+| topk_c16_k4 | 1024 | 32 | 0 | 256 |
+| topk_cw_k4 | 1024 | 32 | 0 | 256 |
+| topk_e_k4 | 1024 | 32 | 0 | 256 |
+| topk_null_k8 | 1024 | 32 | 0 | 256 |
+| topk_a_k8 | 1024 | 32 | 0 | 256 |
+| topk_a2_k8 | 1024 | 32 | 0 | 256 |
+| topk_b_k8 | 1024 | 32 | 0 | 256 |
+| topk_nullw_k8 | 1024 | 32 | 0 | 256 |
+| topk_c32_k8 | 1024 | 32 | 0 | 256 |
+| topk_c16_k8 | 1024 | 32 | 0 | 256 |
+| topk_cw_k8 | 1024 | 32 | 0 | 256 |
+| topk_e_k8 | 1024 | 32 | 0 | 256 |
+| topk_null_k16 | 1024 | 32 | 0 | 256 |
+| topk_a_k16 | 1024 | 32 | 0 | 256 |
+| topk_a2_k16 | 1024 | 32 | 0 | 256 |
+| topk_b_k16 | 1024 | 32 | 0 | 256 |
+| topk_nullw_k16 | 1024 | 32 | 0 | 256 |
+| topk_c32_k16 | 1024 | 32 | 0 | 256 |
+| topk_c16_k16 | 1024 | 32 | 0 | 256 |
+| topk_cw_k16 | 1024 | 32 | 0 | 256 |
+| topk_e_k16 | 1024 | 32 | 0 | 256 |
+| topk_null_k32 | 1024 | 32 | 0 | 256 |
+| topk_a_k32 | 1024 | 32 | 0 | 256 |
+| topk_a2_k32 | 1024 | 32 | 0 | 256 |
+| topk_b_k32 | 1024 | 32 | 0 | 256 |
+| topk_nullw_k32 | 1024 | 32 | 0 | 256 |
+| topk_c32_k32 | 1024 | 32 | 0 | 256 |
+| topk_c16_k32 | 1024 | 32 | 0 | 256 |
+| topk_cw_k32 | 1024 | 32 | 0 | 256 |
+| topk_e_k32 | 1024 | 32 | 0 | 256 |
+| topk_null_k64 | 1024 | 32 | 0 | 256 |
+| topk_a_k64 | 1024 | 32 | 0 | 256 |
+| topk_a2_k64 | 1024 | 32 | 0 | 256 |
+| topk_b_k64 | 1024 | 32 | 0 | 256 |
+| topk_nullw_k64 | 1024 | 32 | 0 | 256 |
+| topk_c32_k64 | 1024 | 32 | 0 | 256 |
+| topk_c16_k64 | 1024 | 32 | 0 | 256 |
+| topk_cw_k64 | 1024 | 32 | 0 | 256 |
+| topk_e_k64 | 1024 | 32 | 0 | 256 |
+
+## Acceptance statistics (sequential insertion: share of candidates rejected by the K-th-best test)
+| workload | cands | in radius | K=4 | K=8 | K=16 | K=32 | K=64 | c32 merge rate K=4/16/64 |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| st-knn VT | 6162392 | 59.1% | 77.45% | 55.34% | 43.45% | 40.86% | 40.86% | 81% / 91% / 92% |
+| st-knn EE | 9430296 | 76.8% | 63.76% | 35.94% | 24.19% | 23.20% | 23.20% | 93% / 93% / 93% |
+| meshlet Top-M | 9208446 | 13.9% | 94.72% | 90.91% | 87.34% | 86.23% | 86.16% | 47% / 79% / 83% |
+| synthetic L=32 pIn=0.05 iid | 8388608 | 5.0% | 95.02% | 95.00% | 95.00% | 95.00% | 95.00% | 81% / 81% / 81% |
+| synthetic L=32 pIn=0.25 iid | 8388608 | 25.0% | 80.13% | 75.61% | 75.01% | 75.01% | 75.01% | 100% / 100% / 100% |
+| synthetic L=32 pIn=1.0 iid | 8388608 | 100.0% | 62.81% | 41.48% | 16.12% | 0.00% | 0.00% | 100% / 100% / 100% |
+| synthetic L=128 pIn=0.05 iid | 8388608 | 5.0% | 95.75% | 95.07% | 95.01% | 95.01% | 95.01% | 75% / 81% / 81% |
+| synthetic L=128 pIn=0.25 iid | 8388608 | 25.0% | 90.74% | 85.46% | 79.19% | 75.17% | 75.02% | 86% / 100% / 100% |
+| synthetic L=128 pIn=1.0 iid | 8388608 | 100.0% | 86.40% | 76.77% | 61.85% | 40.64% | 15.54% | 86% / 100% / 100% |
+| synthetic L=512 pIn=0.05 iid | 16777216 | 5.0% | 97.86% | 96.72% | 95.51% | 95.01% | 95.01% | 46% / 77% / 81% |
+| synthetic L=512 pIn=0.25 iid | 16777216 | 25.0% | 96.60% | 94.20% | 90.47% | 85.18% | 78.93% | 49% / 86% / 100% |
+| synthetic L=512 pIn=1.0 iid | 16777216 | 100.0% | 95.52% | 92.03% | 86.13% | 76.51% | 61.58% | 49% / 86% / 100% |
+| synthetic L=128 pIn=1.0 desc | 8388608 | 100.0% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 100% / 100% / 100% |
+| synthetic L=100 pIn=0.5 iid qbits=4 | 409900 | 50.0% | 86.34% | 77.79% | 66.17% | 54.03% | 49.96% | 73% / 88% / 98% |
+| synthetic L=33 pIn=1.0 asc | 135201 | 100.0% | 87.88% | 75.76% | 51.52% | 3.03% | 0.00% | 50% / 50% / 100% |
+| synthetic L=47 pIn=1.0 desc | 192559 | 100.0% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 100% / 100% / 100% |
+
+## Correctness: GPU vs CPU reference (bitwise d and id, all K slots, every query)
+edge cases: ok (208 queries x 5 K x 7 variants)
+st-knn VT: ok (286760 queries x 5 K x 7 variants)
+st-knn EE: ok (745895 queries x 5 K x 7 variants)
+meshlet Top-M: ok (66326 queries x 5 K x 7 variants)
+synthetic L=32 pIn=0.05 iid: ok (262144 queries x 5 K x 7 variants)
+synthetic L=32 pIn=0.25 iid: ok (262144 queries x 5 K x 7 variants)
+synthetic L=32 pIn=1.0 iid: ok (262144 queries x 5 K x 7 variants)
+synthetic L=128 pIn=0.05 iid: ok (65536 queries x 5 K x 7 variants)
+synthetic L=128 pIn=0.25 iid: ok (65536 queries x 5 K x 7 variants)
+synthetic L=128 pIn=1.0 iid: ok (65536 queries x 5 K x 7 variants)
+synthetic L=512 pIn=0.05 iid: ok (32768 queries x 5 K x 7 variants)
+synthetic L=512 pIn=0.25 iid: ok (32768 queries x 5 K x 7 variants)
+synthetic L=512 pIn=1.0 iid: ok (32768 queries x 5 K x 7 variants)
+synthetic L=128 pIn=1.0 desc: ok (65536 queries x 5 K x 7 variants)
+synthetic L=100 pIn=0.5 iid qbits=4: ok (4099 queries x 5 K x 7 variants)
+synthetic L=33 pIn=1.0 asc: ok (4097 queries x 5 K x 7 variants)
+synthetic L=47 pIn=1.0 desc: ok (4097 queries x 5 K x 7 variants)
+CHECK PASSED
+
