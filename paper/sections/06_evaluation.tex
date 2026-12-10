@@ -53,7 +53,7 @@ Table~\ref{tab:wing_ablation} validates Corollary~1 on an RTX~5080 (12-scene Sui
 \subsection{Scaling the Cache Size $K$}
 \label{sec:kscaling}
 
-Every result above uses $K=4$: each thread keeps its list with the unrolled scalar-register insertion of \code{StTop4}/\code{StVtTop4}, and CUDA \STNCHash{} merges the lists of 4 lanes per query by XOR shuffles (Table~\ref{tab:impl}).
+Every result above uses $K=4$: each thread keeps its list with the unrolled scalar-register insertion of \code{StTop4} and \code{StVtTop4}, and CUDA \STNCHash{} merges the lists of 4 lanes per query by XOR shuffles (Table~\ref{tab:impl}).
 Table~\ref{tab:pareto} uses only this default path.
 Thick layered stacks or per-meshlet Top-$M$ candidate lists may need a larger $K$, so \code{bench/topk} (\#107) isolates list maintenance.
 It replays candidate streams recorded from \STNCHash{} (VT and EE queries) and \STNCMeshlet{} (per-meshlet Top-$M$) on the 12 Suite~v3 scenes recorded before \emph{8K Approaching Impact} was added, through nine generated kernels at each $K \in \{4, 8, 16, 32, 64\}$: seven list variants, each bitwise identical to a CPU reference on the replayed queries, and two floor kernels that stream the candidates without keeping a list.
@@ -99,9 +99,9 @@ List maintenance is still not the bottleneck there: on M5 all three scalar kerne
 \label{sec:baselines}
 
 Table~\ref{tab:baselines} re-scores two reference baselines on the 13 Suite~v3 scenes with the same frozen oracle as Table~\ref{tab:pareto}.
-Both compile the canonical scene source and write the pairs of their first timed run, which \code{fcd-bench --score-pairs} grades (\#94).
-\emph{Metal hardware RT} (\code{baselines/metal\_rt}) refits an \code{MTLAccelerationStructure} over $r$-inflated face and edge AABBs every substep and keeps an exact distance-ranked Top-4 per query from hardware \code{intersection\_query} traversal, a fixed-radius neighbor search on ray-tracing hardware in the spirit of RTNN~\cite{zhu2022rtnn}.
-\emph{BVTT front tracking} (\code{baselines/bvtt\_front}) follows incremental front-based culling~\cite{tang2018icloth}: it refits binary face and edge BVHs, expands a persistent front of node pairs, and emits every VT and EE pair within $r$ from fixed-capacity front and pair buffers.
+Both compile the canonical scene source and write the pairs of their first timed run, which \code{fcd-bench} \code{--score-pairs} grades (\#94).
+\emph{Metal hardware RT} (\code{baselines/}\allowbreak\code{metal\_rt}) refits a Metal acceleration structure over $r$-inflated face and edge AABBs every substep and keeps an exact distance-ranked Top-4 per query from hardware intersection-query traversal, a fixed-radius neighbor search on ray-tracing hardware in the spirit of RTNN~\cite{zhu2022rtnn}.
+\emph{BVTT front tracking} (\code{baselines/}\allowbreak\code{bvtt\_front}) follows incremental front-based culling~\cite{tang2018icloth}: it refits binary face and edge BVHs, expands a persistent front of node pairs, and emits every VT and EE pair within $r$ from fixed-capacity front and pair buffers.
 
 Metal RT reaches Tier~3 critical recall (97.9\% VT and EE) but only 80.5\% / 78.6\% Top-4 recall.
 It skips only incident primitives, whereas the oracle also discards targets in the query's 1-ring unless they are closer than 2.4\,mm; on fine meshes, where $r$ exceeds the edge length, such near-adjacent pairs fill its four slots.
