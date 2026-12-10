@@ -50,6 +50,8 @@ Tiers are defined by **recall target, not by algorithm name**. Any method with t
 
 *(Also tracked in `score_cuda.sh`: `st-knn (hash s=1)` Tier 2 = `5.445 ms`, `100.0% VT / 99.9% EE` Crit, `99.9% / 99.7%` Top-4.)*
 
+Contributor measurements on [NVIDIA A100](docs/results/suite-v3-a100.md) cover all eight CUDA configurations and the Newton / Warp capacity sweep on the same GPU.
+
 ---
 
 ## 3. Warp (`NVIDIA Tesla T4`, `bash scripts/score_warp.sh` — Suite v3, 13 scenes, same T4 as CUDA)
