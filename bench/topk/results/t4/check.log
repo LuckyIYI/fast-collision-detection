@@ -1,0 +1,41 @@
+# Top-K scaling microbenchmark (issue #97) - Tesla T4 (sm_75, 40 SMs)
+block: 256; Ks: 4 8 16 32 64; variants: null a a2 b nullw c32 c16 cw e
+
+workload edge cases                               queries      208  cands     11993  mean len   57.7  max len   300  
+workload st-knn VT                                queries    71695  cands   1546345  mean len   21.6  max len    72  24 recordings
+workload st-knn EE                                queries   186480  cands   2354064  mean len   12.6  max len    42  22 recordings
+workload meshlet Top-M                            queries    66326  cands   9208446  mean len  138.8  max len   373  5102 queries tiled x13 (candidates copied); 12 recordings
+workload synthetic L=32 pIn=0.05 iid              queries   262144  cands   8388608  mean len   32.0  max len    32  
+workload synthetic L=32 pIn=0.25 iid              queries   262144  cands   8388608  mean len   32.0  max len    32  
+workload synthetic L=32 pIn=1.0 iid               queries   262144  cands   8388608  mean len   32.0  max len    32  
+workload synthetic L=128 pIn=0.05 iid             queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=128 pIn=0.25 iid             queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=128 pIn=1.0 iid              queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=512 pIn=0.05 iid             queries    32768  cands  16777216  mean len  512.0  max len   512  
+workload synthetic L=512 pIn=0.25 iid             queries    32768  cands  16777216  mean len  512.0  max len   512  
+workload synthetic L=512 pIn=1.0 iid              queries    32768  cands  16777216  mean len  512.0  max len   512  
+workload synthetic L=128 pIn=1.0 desc             queries    65536  cands   8388608  mean len  128.0  max len   128  
+workload synthetic L=100 pIn=0.5 iid qbits=4      queries     4099  cands    409900  mean len  100.0  max len   100  
+workload synthetic L=33 pIn=1.0 asc               queries     4097  cands    135201  mean len   33.0  max len    33  
+workload synthetic L=47 pIn=1.0 desc              queries     4097  cands    192559  mean len   47.0  max len    47  
+
+## Correctness: GPU vs CPU reference (bitwise d and id, all K slots, every query)
+edge cases: ok (208 queries x 5 K x 7 variants)
+st-knn VT: ok (71695 queries x 5 K x 7 variants)
+st-knn EE: ok (186480 queries x 5 K x 7 variants)
+meshlet Top-M: ok (66326 queries x 5 K x 7 variants)
+synthetic L=32 pIn=0.05 iid: ok (262144 queries x 5 K x 7 variants)
+synthetic L=32 pIn=0.25 iid: ok (262144 queries x 5 K x 7 variants)
+synthetic L=32 pIn=1.0 iid: ok (262144 queries x 5 K x 7 variants)
+synthetic L=128 pIn=0.05 iid: ok (65536 queries x 5 K x 7 variants)
+synthetic L=128 pIn=0.25 iid: ok (65536 queries x 5 K x 7 variants)
+synthetic L=128 pIn=1.0 iid: ok (65536 queries x 5 K x 7 variants)
+synthetic L=512 pIn=0.05 iid: ok (32768 queries x 5 K x 7 variants)
+synthetic L=512 pIn=0.25 iid: ok (32768 queries x 5 K x 7 variants)
+synthetic L=512 pIn=1.0 iid: ok (32768 queries x 5 K x 7 variants)
+synthetic L=128 pIn=1.0 desc: ok (65536 queries x 5 K x 7 variants)
+synthetic L=100 pIn=0.5 iid qbits=4: ok (4099 queries x 5 K x 7 variants)
+synthetic L=33 pIn=1.0 asc: ok (4097 queries x 5 K x 7 variants)
+synthetic L=47 pIn=1.0 desc: ok (4097 queries x 5 K x 7 variants)
+CHECK PASSED
+

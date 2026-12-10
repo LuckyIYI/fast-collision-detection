@@ -1,0 +1,181 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function 'topk_e_k64' for 'sm_75'
+ptxas info    : Function properties for topk_e_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_cw_k64' for 'sm_75'
+ptxas info    : Function properties for topk_cw_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c16_k64' for 'sm_75'
+ptxas info    : Function properties for topk_c16_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c32_k64' for 'sm_75'
+ptxas info    : Function properties for topk_c32_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_nullw_k64' for 'sm_75'
+ptxas info    : Function properties for topk_nullw_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_b_k64' for 'sm_75'
+ptxas info    : Function properties for topk_b_k64
+    512 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 156 registers, 512 bytes cumulative stack size, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a2_k64' for 'sm_75'
+ptxas info    : Function properties for topk_a2_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 168 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a_k64' for 'sm_75'
+ptxas info    : Function properties for topk_a_k64
+    24 bytes stack frame, 36 bytes spill stores, 28 bytes spill loads
+ptxas info    : Used 255 registers, 24 bytes cumulative stack size, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_null_k64' for 'sm_75'
+ptxas info    : Function properties for topk_null_k64
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_e_k32' for 'sm_75'
+ptxas info    : Function properties for topk_e_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 25 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_cw_k32' for 'sm_75'
+ptxas info    : Function properties for topk_cw_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c16_k32' for 'sm_75'
+ptxas info    : Function properties for topk_c16_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c32_k32' for 'sm_75'
+ptxas info    : Function properties for topk_c32_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_nullw_k32' for 'sm_75'
+ptxas info    : Function properties for topk_nullw_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_b_k32' for 'sm_75'
+ptxas info    : Function properties for topk_b_k32
+    256 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, 256 bytes cumulative stack size, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a2_k32' for 'sm_75'
+ptxas info    : Function properties for topk_a2_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a_k32' for 'sm_75'
+ptxas info    : Function properties for topk_a_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 132 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_null_k32' for 'sm_75'
+ptxas info    : Function properties for topk_null_k32
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_e_k16' for 'sm_75'
+ptxas info    : Function properties for topk_e_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_cw_k16' for 'sm_75'
+ptxas info    : Function properties for topk_cw_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c16_k16' for 'sm_75'
+ptxas info    : Function properties for topk_c16_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 23 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c32_k16' for 'sm_75'
+ptxas info    : Function properties for topk_c32_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_nullw_k16' for 'sm_75'
+ptxas info    : Function properties for topk_nullw_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_b_k16' for 'sm_75'
+ptxas info    : Function properties for topk_b_k16
+    128 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 58 registers, 128 bytes cumulative stack size, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a2_k16' for 'sm_75'
+ptxas info    : Function properties for topk_a2_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 60 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a_k16' for 'sm_75'
+ptxas info    : Function properties for topk_a_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 71 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_null_k16' for 'sm_75'
+ptxas info    : Function properties for topk_null_k16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_e_k8' for 'sm_75'
+ptxas info    : Function properties for topk_e_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_cw_k8' for 'sm_75'
+ptxas info    : Function properties for topk_cw_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c16_k8' for 'sm_75'
+ptxas info    : Function properties for topk_c16_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c32_k8' for 'sm_75'
+ptxas info    : Function properties for topk_c32_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_nullw_k8' for 'sm_75'
+ptxas info    : Function properties for topk_nullw_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_b_k8' for 'sm_75'
+ptxas info    : Function properties for topk_b_k8
+    64 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 44 registers, 64 bytes cumulative stack size, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a2_k8' for 'sm_75'
+ptxas info    : Function properties for topk_a2_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 36 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a_k8' for 'sm_75'
+ptxas info    : Function properties for topk_a_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 42 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_null_k8' for 'sm_75'
+ptxas info    : Function properties for topk_null_k8
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_e_k4' for 'sm_75'
+ptxas info    : Function properties for topk_e_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_cw_k4' for 'sm_75'
+ptxas info    : Function properties for topk_cw_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c16_k4' for 'sm_75'
+ptxas info    : Function properties for topk_c16_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_c32_k4' for 'sm_75'
+ptxas info    : Function properties for topk_c32_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_nullw_k4' for 'sm_75'
+ptxas info    : Function properties for topk_nullw_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_b_k4' for 'sm_75'
+ptxas info    : Function properties for topk_b_k4
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 28 registers, 32 bytes cumulative stack size, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a2_k4' for 'sm_75'
+ptxas info    : Function properties for topk_a2_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 35 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_a_k4' for 'sm_75'
+ptxas info    : Function properties for topk_a_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, 404 bytes cmem[0]
+ptxas info    : Compiling entry function 'topk_null_k4' for 'sm_75'
+ptxas info    : Function properties for topk_null_k4
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, 404 bytes cmem[0]

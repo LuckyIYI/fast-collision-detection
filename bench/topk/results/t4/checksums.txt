@@ -1,0 +1,11 @@
+synthetic L=32 pIn=0.05 iid Q=1024 7dd3687d0786260d
+synthetic L=32 pIn=0.25 iid Q=1024 c0a34a6228ef02b3
+synthetic L=32 pIn=1.0 iid Q=1024 10ec477c7b1e0c74
+synthetic L=128 pIn=0.05 iid Q=1024 c430cb26d87c0977
+synthetic L=128 pIn=0.25 iid Q=1024 120dc9af7ff41a98
+synthetic L=128 pIn=1.0 iid Q=1024 53102b797c30d339
+synthetic L=512 pIn=0.05 iid Q=1024 e4b2c4d388bf9309
+synthetic L=512 pIn=0.25 iid Q=1024 0a6702055f2182ee
+synthetic L=512 pIn=1.0 iid Q=1024 4fd2d72c94d4fd21
+synthetic L=128 pIn=1.0 desc Q=1024 e2cfc934757535c9
+edge cases Q=208 946689beddf467ec

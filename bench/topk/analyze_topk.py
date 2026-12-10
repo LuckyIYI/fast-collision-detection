@@ -43,7 +43,10 @@ def load(paths):
         for r in csv.DictReader(open(p)):
             w = r["workload"]
             s[w][(r["variant"], int(r["k"]))].append((pi, float(r["ns_per_cand"]), float(r["ns_per_query"])))
-            meta[w] = (int(r["queries"]), int(r["cands"]))
+            if r.get("queries") and r.get("cands"):
+                meta[w] = (int(r["queries"]), int(r["cands"]))
+            elif w not in meta and float(r["ns_per_cand"]) > 0:  # CUDA runner: no counts, keep the mean stream length
+                meta[w] = (0, float(r["ns_per_query"]) / float(r["ns_per_cand"]))
     return s, meta
 
 
@@ -118,7 +121,9 @@ def main():
         q, n = meta[w]
         variants = [v for v in ORDER if any((v, k) in d for k in KS)]
         ks = [k for k in KS if any((v, k) in d for v in variants)]
-        out.append(f"### {w}\n\n{q} queries, {n} candidates (mean stream {n / max(1, q):.1f}); {npass} passes, "
+        mean = n / max(1, q) if q else n
+        counts = f"{q} queries, {n} candidates (mean stream {mean:.1f})" if q else f"mean stream {mean:.1f}"
+        out.append(f"### {w}\n\n{counts}; {npass} passes, "
                    f"{len(d[(variants[0], ks[0])])} samples per cell.\n")
         out.append("Median ns per candidate (pooled over passes); in brackets the spread of the per-pass medians, (max - min) / median.\n")
         out.append("| variant | " + " | ".join(f"K={k}" for k in ks) + " |\n|---|" + "---:|" * len(ks))
@@ -172,7 +177,7 @@ def main():
         sym = {"bitonic faster": "B", "scalar faster": "S", "tie": "="}
         vstr = " ".join(sym.get(v_best.get(k), "-") for k in ks)
         estr = " ".join(sym.get(v_eq.get(k), "-") for k in ks)
-        summary.append(f"| {w} | {n / max(1, q):.1f} | `{vstr}` | {cb} | {ca} | {cc} | `{estr}` | {ce} |")
+        summary.append(f"| {w} | {mean:.1f} | `{vstr}` | {cb} | {ca} | {cc} | `{estr}` | {ce} |")
     print("Verdicts at K = " + "/".join(str(k) for k in KS) + ", best bitonic (c32/c16/cw) vs best scalar (a/a2/b): "
           "B = bitonic faster, S = scalar faster, = = tie. The last two columns are a sensitivity check: c32 moved from "
           "the 32-lane team floor (nullw) onto the one-thread floor (null), to remove the memory-mapping gap (see analyze_topk.py).\n")
