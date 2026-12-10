@@ -53,6 +53,7 @@ Table~\ref{tab:wing_ablation} validates Corollary~1 on an RTX~5080 (12-scene Sui
 \subsection{Scaling the Cache Size $K$}
 \label{sec:kscaling}
 
+\begin{sloppypar}
 Every result above uses $K=4$: each thread keeps its list with the unrolled scalar-register insertion of \code{StTop4} and \code{StVtTop4}, and CUDA \STNCHash{} merges the lists of 4 lanes per query by XOR shuffles (Table~\ref{tab:impl}).
 Table~\ref{tab:pareto} uses only this default path.
 Thick layered stacks or per-meshlet Top-$M$ candidate lists may need a larger $K$, so \code{bench/topk} (\#107) isolates list maintenance.
@@ -61,6 +62,7 @@ The scalar kernels run one query per thread: (a)~today's nested-branch \code{StT
 The bitonic kernels run CAGRA-style~\cite{ootomo2024cagra} batched SIMD-group/warp bitonic merges on 32, 16, or $\min(K,32)$ lanes.
 Table~\ref{tab:kscaling} reports where the best bitonic kernel overtakes the best scalar one.
 Unlike Table~\ref{tab:pareto}, these are contributor measurements on an Apple~M5 and a Tesla~T4, not maintainer-verified scoreboard runs.
+\end{sloppypar}
 
 \begin{table*}[t]
   \centering
@@ -98,10 +100,12 @@ List maintenance is still not the bottleneck there: on M5 all three scalar kerne
 \subsection{External Baselines on Suite~v3}
 \label{sec:baselines}
 
+\begin{sloppypar}
 Table~\ref{tab:baselines} re-scores two reference baselines on the 13 Suite~v3 scenes with the same frozen oracle as Table~\ref{tab:pareto}.
 Both compile the canonical scene source and write the pairs of their first timed run, which \code{fcd-bench} \code{--score-pairs} grades (\#94).
 \emph{Metal hardware RT} (\code{baselines/}\allowbreak\code{metal\_rt}) refits a Metal acceleration structure over $r$-inflated face and edge AABBs every substep and keeps an exact distance-ranked Top-4 per query from hardware intersection-query traversal, a fixed-radius neighbor search on ray-tracing hardware in the spirit of RTNN~\cite{zhu2022rtnn}.
 \emph{BVTT front tracking} (\code{baselines/}\allowbreak\code{bvtt\_front}) follows incremental front-based culling~\cite{tang2018icloth}: it refits binary face and edge BVHs, expands a persistent front of node pairs, and emits every VT and EE pair within $r$ from fixed-capacity front and pair buffers.
+\end{sloppypar}
 
 Metal RT reaches Tier~3 critical recall (97.9\% VT and EE) but only 80.5\% / 78.6\% Top-4 recall.
 It skips only incident primitives, whereas the oracle also discards targets in the query's 1-ring unless they are closer than 2.4\,mm; on fine meshes, where $r$ exceeds the edge length, such near-adjacent pairs fill its four slots.
