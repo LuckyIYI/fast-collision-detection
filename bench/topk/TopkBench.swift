@@ -678,7 +678,7 @@ if opt.time {
     let ts = ISO8601DateFormatter().string(from: Date())
     var csv = "timestamp,batch,workload,round,variant,k,reps,ms_per_dispatch,ns_per_cand,ns_per_query,queries,cands,util_before_round,quiet_wait_s,gate_met\n"
     var summary = "# Top-K scaling on \(dev.name) (\(ts))\n\n"
-    summary += "Median over \(opt.rounds) interleaved rounds; each sample is one command buffer of back-to-back dispatches covering >= \(opt.targetMs) ms (2..\(opt.reps) dispatches), right behind an untimed >= \(opt.warmMs) ms warm-up command buffer of the same kernel. Quiet gate: \(opt.quietGate.map { "< \($0)% for \(opt.quietSecs) s before each workload, 4 s before each later round" } ?? "off"). ns per candidate = GPU time / stream candidates. (+-x%) = half the min-max spread across rounds.\n\n"
+    summary += "Median over \(opt.rounds) interleaved rounds; each sample is one command buffer of back-to-back dispatches sized to about \(opt.targetMs) ms from a one-dispatch probe (2..\(opt.reps) dispatches; the probe runs cold, so samples are often shorter), right behind an untimed warm-up command buffer of the same kernel sized to about \(opt.warmMs) ms. Quiet gate: \(opt.quietGate.map { "< \($0)% for \(opt.quietSecs) s before each workload, 4 s before each later round" } ?? "off"). ns per candidate = GPU time / stream candidates. (+-x%) = half the min-max spread across rounds.\n\n"
     var rng = SystemRandomNumberGenerator()
     for (bi, w) in workloads.enumerated() where w.kind != "edge cases" {
         let gw = GpuWorkload(gpu, w)

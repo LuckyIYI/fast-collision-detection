@@ -345,8 +345,8 @@ int main(int argc, char** argv) {
 
     if (opt.time) {
         std::string csv = "workload,round,variant,k,reps,ms_per_dispatch,ns_per_cand,ns_per_query\n";
-        std::string summary = fmt("# Top-K scaling on %s (sm_%d%d)\n\nMedian over %d interleaved rounds; each sample is one series of back-to-back launches covering >= %.0f ms "
-                                  "(2..%d launches) right behind >= %.0f ms of untimed launches of the same kernel, timed with cudaEvents. ns per candidate = GPU time / stream candidates. (+-x%%) = half the min-max spread across rounds.\n\n",
+        std::string summary = fmt("# Top-K scaling on %s (sm_%d%d)\n\nMedian over %d interleaved rounds; each sample is one series of back-to-back launches sized to about %.0f ms from a one-launch probe "
+                                  "(2..%d launches) right behind about %.0f ms of untimed launches of the same kernel (also probe-sized), timed with cudaEvents. ns per candidate = GPU time / stream candidates. (+-x%%) = half the min-max spread across rounds.\n\n",
                                   prop.name, prop.major, prop.minor, opt.rounds, opt.targetMs, opt.reps, opt.warmMs);
         for (size_t wi = 0; wi < workloads.size(); ++wi) {
             const tk::Workload& w = workloads[wi];
