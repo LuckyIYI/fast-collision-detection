@@ -236,7 +236,7 @@
 
     <div class="abstract">
       <strong>Abstract.</strong>
-      Real-time cloth and thin-shell solvers execute many small substeps per frame (e.g., &Delta;<em>t</em> = 1/300 s), yet conventional broad-phase pipelines (BVH, LBVH, exact spatial hashes) discard all state and solve a global spatial search from scratch every substep.
+      Real-time cloth and thin-shell solvers execute many small substeps per frame (e.g., &Delta;<em>t</em> = 1/300 s), yet conventional broad-phase pipelines (BVH, LBVH, exact spatial hashes) rebuild or refit their structure and repeat a global spatial search every substep.
       Because mesh trajectories are temporally coherent and contacts persist across substeps, we formulate self-collision detection as a fixed-budget <em>spatio-temporal Top-K filter</em>: each primitive maintains its <em>K</em>=4 nearest non-adjacent targets across time and refines them via bounded temporal reuse, topological propagation, and amortized spatial discovery.
       We analyze the resulting recall&ndash;latency behavior through persistence (Little's law), Lipschitz critical-contact slack, a topological discovery-latency bound, and the <em>Wing Lemma</em> for triangulated sheets.
       Across our 12-scene Suite v3 benchmark on Apple M5 (Metal) and NVIDIA Tesla T4 (CUDA &amp; Warp), our two spatio-temporal architectures&mdash;core <strong><span class="mono">st-knn</span></strong> and the 2-level FP16 <strong><span class="mono">meshlet-knn</span></strong> branch&mdash;achieve up to <strong>99.9% VT / 99.9% EE critical recall</strong> (<strong>99.7% / 99.5% Top-4</strong>) and run <strong>1.8&times;&ndash;2.8&times; faster</strong> than our optimized exact FP16 BVH8 (and <strong>11&times;&ndash;15&times; faster</strong> than uniform-grid hashing and overflow-free Newton/Warp) with zero invalid pairs.
@@ -246,7 +246,7 @@
     <h2>1. Method: Unified Spatio-Temporal Top-K Principle</h2>
     <p>
       Let <em>Q</em> be the set of query primitives (vertices for VT, or edges for EE) and <em>T</em> be the set of target primitives (triangles for VT, or edges for EE) on a deforming mesh with positions <strong>x</strong><sub><em>t</em></sub> at substep <em>t</em>.
-      Each query <em>q</em> &isin; <em>Q</em> maintains a persistent sorted cache <em>C</em><sub><em>t</em></sub>(<em>q</em>) &sube; <em>T</em> of at most <em>K</em> admissible (non-incident) targets ranked by exact squared distance <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>).
+      Each query <em>q</em> &isin; <em>Q</em> maintains a persistent sorted cache <em>C</em><sub><em>t</em></sub>(<em>q</em>) &sube; <em>T</em> of at most <em>K</em> admissible (non-incident) targets ranked by exact distance <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>) (compared in squared form).
       At each substep <em>t</em>, every query forms a bounded candidate pool <em>P</em><sub><em>t</em></sub>(<em>q</em>) and updates its cache in parallel:
     </p>
 
@@ -262,14 +262,14 @@
           &nbsp;&cup;&nbsp;
           <span style="color:#1d4ed8;"><em>S</em><sub><em>t</em></sub>(<em>q</em>)</span>
           &nbsp;&cup;&nbsp;
-          <span style="color:#c2410c;"><em>N</em><sub><em>T</em></sub>(<em>C</em><sub><em>t</em></sub>(<em>q</em>))</span>
+          <span style="color:#c2410c;"><em>N</em><sub><em>T</em></sub>(<em>C&#771;</em><sub><em>t</em></sub>(<em>q</em>))</span>
         </div>
         <span class="eq-num">(1)</span>
       </div>
       <div class="eq-row">
         <div>
           <em>C</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; TopK<sub><em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>)</sub>&thinsp;(<em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>)),
-          &qquad
+          &emsp;&emsp;
           <em>A</em><sub><em>t</em></sub>(<em>q</em>) &nbsp;=&nbsp; { (<em>q</em>, <em>p</em>) : <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>), &nbsp; <em>d</em><sub><em>t</em></sub>(<em>q</em>, <em>p</em>) &lt; <em>r</em> }
         </div>
         <span class="eq-num">(2)</span>
@@ -282,7 +282,7 @@
       <strong>(2) Reverse feedback</strong> <em>R</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) symmetrizes proximity across substeps;
       <strong>(3) Query-mesh propagation</strong> <em>N</em><sub><em>Q</em></sub>(<em>q</em>) floods discoveries across adjacent queries (Graph-JFA);
       <strong>(4) Amortized spatial discovery</strong> <em>S</em><sub><em>t</em></sub>(<em>q</em>) seeds newly arriving sheets on scheduled or CFL-triggered substeps; and
-      <strong>(5) Target-mesh refinement</strong> <em>N</em><sub><em>T</em></sub> expands local neighbors of cached hits best-first to track sliding contacts.
+      <strong>(5) Target-mesh refinement</strong> <em>N</em><sub><em>T</em></sub> expands local neighbors of cached hits best-first to track sliding contacts; <em>C&#771;</em><sub><em>t</em></sub>(<em>q</em>) is the Top-<em>K</em> of the first four sources.
       By adjusting the sampling budget (stride <em>s</em>, probe count, and frontier depth), the same formulation spans three recall-target Pareto tiers:
       <span class="badge t1">Tier 1 Exact 100%</span>, <span class="badge t2">Tier 2 High-Recall &ge;99.5%</span>, and <span class="badge t3">Tier 3 Fast &ge;95.0%</span>.
     </p>
@@ -508,7 +508,7 @@
         <strong>Lemma 1 (Monotone Persistence).</strong>
         Let <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>) be the true admissible Top-<em>K</em> of <em>q</em> within radius <em>r</em> (for EE, restricted to canonical partners <em>p</em> &gt; <em>q</em>).
         If <em>p</em> &isin; <em>C</em><sub><em>t</em>&minus;1</sub>(<em>q</em>) and <em>p</em> &isin; <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), then <em>p</em> &isin; <em>C</em><sub><em>t</em></sub>(<em>q</em>).
-        <em>Proof:</em> Temporal reuse places <em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>); by definition of <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), fewer than <em>K</em> admissible targets (hence fewer than <em>K</em> proposals) are strictly closer than <em>p</em>, and Eq.&nbsp;(2) ranks by exact distance. &#8718;
+        <em>Proof:</em> Temporal reuse places <em>p</em> &isin; <em>P</em><sub><em>t</em></sub>(<em>q</em>); by definition of <em>T</em><sup>*</sup><sub><em>t</em></sub>(<em>q</em>), fewer than <em>K</em> admissible targets (hence fewer than <em>K</em> proposals, since every proposal is filtered for admissibility before ranking) are strictly closer than <em>p</em>, and Eq.&nbsp;(2) ranks by exact distance (with distinct distances; ties have measure zero for generic positions). &#8718;
       </p>
     </div>
 
@@ -522,9 +522,9 @@
       <div class="eq-row">
         <div>
           missed share of <em>T</em><sup>*</sup> &nbsp;=&nbsp; <em>&beta;</em> &middot; <em>&tau;&#772;</em>,
-          &qquad
-          <em>&tau;</em>(<em>&Delta;</em>, <em>&rho;</em>, <em>s</em>) &nbsp;&le;&nbsp;
-          <em>s</em><sub>eff</sub>(<em>&delta;</em>) + max&thinsp;&lpar;&lceil;<em>&Delta;</em>/<em>w</em>&rceil;,&; <strong>1</strong><sub><em>&rho;</em>&gt;1</sub>&middot;2&rpar; + 1
+          &emsp;&emsp;
+          <em>&tau;</em><sub>max</sub>(<em>&Delta;</em>, <em>&rho;</em>, <em>&delta;</em>) &nbsp;&le;&nbsp;
+          <em>s</em><sub>eff</sub>(<em>&delta;</em>) + max&thinsp;&lpar;&lceil;<em>&Delta;</em>/<em>w</em>&rceil;, <strong>1</strong><sub><em>&rho;</em>&gt;1</sub>&middot;2&rpar; + 1
         </div>
         <span class="eq-num">(3&ndash;4)</span>
       </div>
@@ -532,19 +532,19 @@
 
     <p>
       Here <em>&beta;</em> is the birth rate of new members in <em>T</em><sup>*</sup> per substep (0.4% on 8K Tight Twist to 100% on 8K Fast Flick), <em>&tau;&#772;</em> is the mean discovery delay, and Eq.&nbsp;(4) bounds worst-case delay in terms of 1-ring degree <em>&Delta;</em>, edge-to-diameter ratio <em>&rho;</em> = &ell;<sub>max</sub>/(2<em>r</em>), normalized displacement <em>&delta;</em> = max<sub><em>v</em></sub>&Vert;&Delta;<strong>x</strong><sub><em>v</em></sub>&Vert;/<em>r</em>, expansion width <em>w</em>=4, and CFL-gated effective stride <em>s</em><sub>eff</sub>(<em>&delta;</em>) (which drops to 0 when <em>&delta;</em> &gt; <em>&delta;</em><sub>CFL</sub>).
-      Moreover, if no vertex moves more than <em>&mu;</em> per substep, pair distance changes by at most 2<em>&mu;</em>; thus any critical contact (<em>d</em> &lt; <em>r</em>/2) has already spent at least <em>r</em>/(4<em>&mu;</em>) substeps inside radius <em>r</em>, absorbing discovery latency before penetration can occur.
+      Moreover, if no vertex moves more than <em>&mu;</em> per substep, pair distance changes by at most 2<em>&mu;</em>; thus any critical contact (<em>d</em> &lt; <em>r</em>/2) has already been observed inside radius <em>r</em> for at least &lfloor;<em>r</em>/(4<em>&mu;</em>)&rfloor; substeps, absorbing discovery latency before penetration can occur while <em>&mu;</em> &lt; <em>r</em>/4.
     </p>
 
     <div class="theorem">
       <p>
         <strong>Lemma 2 (Wing Lemma for Triangulated Sheets).</strong>
         Let the <em>wings</em> <em>W</em>(<em>f</em>) of an edge <em>f</em> be the other two edges of each triangle incident to <em>f</em> (&le;4 edges).
-        For a query edge <em>e</em> and planar triangulated sheet <em>S</em>, every edge <em>g</em> &isin; <em>S</em> other than the nearest edge to <em>e</em> has a strictly closer edge in <em>W</em>(<em>g</em>) (or, if <em>g</em>'s closest point is a vertex <em>v</em>, is tied with an edge at <em>v</em> that has one).
-        <em>Proof:</em> On the plane of <em>S</em>, <em>&phi;</em>(<em>y</em>) = dist(<em>y</em>, <em>e</em>) is convex. Along the open segment from the nearest edge's closest point <em>a</em> to <em>g</em>'s closest point <em>z</em>, <em>&phi;</em> &lt; <em>&phi;</em>(<em>z</em>), so the last triangle crossed before <em>z</em> enters through a strictly closer wing of <em>g</em> (or reaches <em>v</em> along a strictly closer incident edge, whose cyclic walk around <em>v</em> yields a tied edge with a strictly closer wing). &#8718;
+        For a query edge <em>e</em> and a convex planar triangulated sheet <em>S</em>, every edge <em>g</em> &isin; <em>S</em> farther from <em>e</em> than the nearest edge has a strictly closer edge in <em>W</em>(<em>g</em>). If <em>g</em>'s closest point is a vertex <em>v</em>, <em>g</em> may instead be tied with an edge at <em>v</em> that has one.
+        <em>Proof:</em> On the plane of <em>S</em>, <em>&phi;</em>(<em>y</em>) = dist(<em>y</em>, <em>e</em>) is convex. Along the open segment from the nearest edge's closest point <em>a</em> to <em>g</em>'s closest point <em>z</em>, which lies in <em>S</em> because <em>S</em> is convex, <em>&phi;</em> &lt; <em>&phi;</em>(<em>z</em>), so the last triangle crossed before <em>z</em> enters through a strictly closer wing of <em>g</em> (or reaches <em>v</em> along a strictly closer incident edge, whose cyclic walk around <em>v</em> yields a tied edge with a strictly closer wing). &#8718;
       </p>
       <p>
         <strong>Consequence (Exact <em>K</em>&minus;1 Best-First Frontier).</strong>
-        Every new Top-<em>K</em> member on a sheet already represented in <em>C</em><sub><em>t</em></sub> is a wing of a strictly closer member. Expanding the four wings of the closest unexpanded entry <em>K</em>&minus;1 = 3 times finds all sliding successors in the exact substep they enter <em>T</em><sup>*</sup>, eliminating the &lceil;<em>&Delta;</em>/<em>w</em>&rceil; rotation delay (cutting EE critical misses by <strong>63%</strong> and EE Top-4 misses by <strong>50%</strong> on Suite v3; a 4th expansion adds &lt;0.01% crit recall, confirming saturation at <em>K</em>&minus;1). On deformed cloth, the same holds whenever the local patch does not fold concavely around <em>e</em> tighter than <em>d</em><sub>1</sub> (curvature radius <em>R</em> &gt; <em>d</em><sub>1</sub>); a tighter U-fold simply acts as two separate sheets, each needing one seed.
+        Every new Top-<em>K</em> member on a sheet whose nearest edge is already in <em>C</em><sub><em>t</em></sub> is a wing of a strictly closer member. Starting from that nearest edge, expanding the four wings of the closest unexpanded entry <em>K</em>&minus;1 = 3 times finds all sliding successors in the exact substep they enter <em>T</em><sup>*</sup>, eliminating the &lceil;<em>&Delta;</em>/<em>w</em>&rceil; rotation delay (cutting EE critical misses by <strong>63%</strong> and EE Top-4 misses by <strong>50%</strong> on Suite v3; a 4th expansion adds &lt;0.01% crit recall, confirming saturation at <em>K</em>&minus;1). The kernels expand once for each of the first three entries the list holds before the frontier, which is <em>K</em>&minus;1 whenever the list holds three or more. The chain counts every wing as a candidate: the kernels evaluate only wings with a larger index than <em>e</em> (canonical <em>p</em> &gt; <em>q</em>) and pass the others to that edge through reverse feedback, and an edge <em>e</em> on the sheet itself excludes its 1-ring, so a chain through such a wing is not followed within the substep. On deformed cloth the planar argument applies locally. Away from the sheet boundary, two local minima of the distance to <em>e</em> are separated by a point that curves toward <em>e</em> with curvature radius <em>R</em> below that point's distance to <em>e</em>. That distance exceeds the nearest distance <em>d</em><sub>1</sub>, so a fold with <em>R</em> &gt; <em>d</em><sub>1</sub> that wraps past vertical can also hold two minima. Each side of such a fold acts as a separate sheet that needs its own seed.
       </p>
     </div>
 
