@@ -185,7 +185,8 @@ class CollisionDetector:
         if not handle:
             raise RuntimeError(
                 "Failed to initialize FastCollision GPU detector "
-                "(no GPU device, an empty mesh, or a face index >= vertex count)."
+                "(no GPU device, an empty mesh, a face index >= vertex count, "
+                "or a NaN / infinite rest position)."
             )
         self._handle = handle
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))

@@ -398,7 +398,8 @@ final class MeshletKnn {
             reordEdgeInfo[re] = SIMD4<UInt32>(rv0, rv1, origE, 0)
             let p0 = restP[ov0], p1 = restP[ov1], len = simd_length(p1 - p0)
             if len > vThreshLen {
-                let k = min(32, max(1, Int(ceil(len / vSpaceLen)) - 1))
+                // Capped before the conversion: Int() traps on a ratio past its range.
+                let k = min(32, max(1, Int(ceil(min(len / vSpaceLen, 64))) - 1))
                 longRecs.append(LongEdgeRec(re: re, rv0: rv0, rv1: rv1, count: k,
                                             midpoint: (p0 + p1) * 0.5, comp: mesh.compIds[ov0], p0: p0, p1: p1))
             }

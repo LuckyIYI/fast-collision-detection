@@ -39,6 +39,18 @@ static __device__ __forceinline__ int3 gridFloor3(float3 p, float invCell) {
     );
 }
 
+// Cell of a point for the multi-cell paths, which subtract two cells and loop from one to the
+// other. Without the clamp a vertex flung far from the rest of its primitive overflows the span
+// (so a huge range passes the small-span test), and a cell at INT_MAX never ends the loop.
+static __device__ __forceinline__ int3 gridFloor3Clamped(float3 p, float invCell) {
+    const float lim = 536870912.0f; // 2^29
+    return make_int3(
+        static_cast<int>(fminf(fmaxf(floorf(p.x * invCell), -lim), lim)),
+        static_cast<int>(fminf(fmaxf(floorf(p.y * invCell), -lim), lim)),
+        static_cast<int>(fminf(fmaxf(floorf(p.z * invCell), -lim), lim))
+    );
+}
+
 static __device__ __forceinline__ float gridTriangleDistSq(
     float3 p, float3 a, float3 b, float3 c
 ) {
@@ -172,8 +184,8 @@ __global__ void grid_count_prims_kernel(
 
         uint32_t mode = 0u;
         if (maxHE > u.maxHalfExtentF) {
-            const int3 cMin = gridFloor3(bMin, u.invCellF);
-            const int3 cMax = gridFloor3(bMax, u.invCellF);
+            const int3 cMin = gridFloor3Clamped(bMin, u.invCellF);
+            const int3 cMax = gridFloor3Clamped(bMax, u.invCellF);
             const int sx = cMax.x - cMin.x + 1;
             const int sy = cMax.y - cMin.y + 1;
             const int sz = cMax.z - cMin.z + 1;
@@ -191,8 +203,8 @@ __global__ void grid_count_prims_kernel(
             const uint32_t h = gridHash3(gridFloor3(mid, u.invCellF)) & u.hashMask;
             atomicAdd(&faceCounts[h], 1u);
         } else if (mode == 1u) {
-            const int3 cMin = gridFloor3(bMin, u.invCellF);
-            const int3 cMax = gridFloor3(bMax, u.invCellF);
+            const int3 cMin = gridFloor3Clamped(bMin, u.invCellF);
+            const int3 cMax = gridFloor3Clamped(bMax, u.invCellF);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -214,8 +226,8 @@ __global__ void grid_count_prims_kernel(
 
         uint32_t mode = 0u;
         if (maxHE > u.maxHalfExtentE) {
-            const int3 cMin = gridFloor3(bMin, u.invCellE);
-            const int3 cMax = gridFloor3(bMax, u.invCellE);
+            const int3 cMin = gridFloor3Clamped(bMin, u.invCellE);
+            const int3 cMax = gridFloor3Clamped(bMax, u.invCellE);
             const int sx = cMax.x - cMin.x + 1;
             const int sy = cMax.y - cMin.y + 1;
             const int sz = cMax.z - cMin.z + 1;
@@ -232,8 +244,8 @@ __global__ void grid_count_prims_kernel(
             const uint32_t h = gridHash3(gridFloor3(mid, u.invCellE)) & u.hashMask;
             atomicAdd(&edgeCounts[h], 1u);
         } else if (mode == 1u) {
-            const int3 cMin = gridFloor3(bMin, u.invCellE);
-            const int3 cMax = gridFloor3(bMax, u.invCellE);
+            const int3 cMin = gridFloor3Clamped(bMin, u.invCellE);
+            const int3 cMax = gridFloor3Clamped(bMax, u.invCellE);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -392,8 +404,8 @@ __global__ void grid_scatter_prims_kernel(
                 faceSorted[pos] = rec;
             }
         } else {
-            const int3 cMin = gridFloor3(bMin, u.invCellF);
-            const int3 cMax = gridFloor3(bMax, u.invCellF);
+            const int3 cMin = gridFloor3Clamped(bMin, u.invCellF);
+            const int3 cMax = gridFloor3Clamped(bMax, u.invCellF);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -425,8 +437,8 @@ __global__ void grid_scatter_prims_kernel(
                 edgeSorted[pos] = rec;
             }
         } else {
-            const int3 cMin = gridFloor3(bMin, u.invCellE);
-            const int3 cMax = gridFloor3(bMax, u.invCellE);
+            const int3 cMin = gridFloor3Clamped(bMin, u.invCellE);
+            const int3 cMax = gridFloor3Clamped(bMax, u.invCellE);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -767,8 +779,8 @@ __global__ void grid_query_both_kernel(
                 }
             } else {
                 const float pad = sqrtf(worstD2) + u.maxHalfExtentE;
-                const int3 qMin = gridFloor3(make_float3(eMin.x - pad, eMin.y - pad, eMin.z - pad), u.invCellE);
-                const int3 qMax = gridFloor3(make_float3(eMax.x + pad, eMax.y + pad, eMax.z + pad), u.invCellE);
+                const int3 qMin = gridFloor3Clamped(make_float3(eMin.x - pad, eMin.y - pad, eMin.z - pad), u.invCellE);
+                const int3 qMax = gridFloor3Clamped(make_float3(eMax.x + pad, eMax.y + pad, eMax.z + pad), u.invCellE);
                 if (qMax.x - qMin.x < 6 && qMax.y - qMin.y < 6 && qMax.z - qMin.z < 6) {
                     for (int cz = qMin.z; cz <= qMax.z; ++cz)
                         for (int cy = qMin.y; cy <= qMax.y; ++cy)

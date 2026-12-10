@@ -54,6 +54,8 @@ public func fcd_create(
     let faceArr = Array(UnsafeBufferPointer(start: faces, count: Int(faceCount) * 3))
     // CollisionMesh traps on a face index past the vertex arrays; a C caller gets NULL instead.
     guard CollisionMesh.facesAreInRange(faceArr, vertexCount: Int(vertexCount)) else { return nil }
+    // A NaN or infinite rest position has no place in the rest-pose orderings built next.
+    guard CollisionMesh.positionsAreFinite(posArr) else { return nil }
     let mesh = CollisionMesh(restPositions: posArr, faces: faceArr)
 
     var cfg = CollisionConfig()

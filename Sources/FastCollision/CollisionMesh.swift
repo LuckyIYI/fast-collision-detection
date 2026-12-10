@@ -27,6 +27,12 @@ public struct CollisionMesh {
         faces.allSatisfy { Int($0) < vertexCount }
     }
 
+    /// Whether every coordinate is finite. The engine cannot be built from a rest pose with a NaN or
+    /// an infinity (`FastCollisionEngine.init` throws); check untrusted positions with this first.
+    public static func positionsAreFinite(_ positions: [Float]) -> Bool {
+        positions.allSatisfy { $0.isFinite }
+    }
+
     private static func copyU32(_ ptr: UnsafePointer<UInt32>?, count: Int) -> [UInt32] {
         guard let ptr = ptr, count > 0 else { return [] }
         return Array(UnsafeBufferPointer(start: ptr, count: count))

@@ -2265,7 +2265,8 @@ MeshletKnnCuda::MeshletKnnCuda(
         const Vec3f& p1 = restP[ov1];
         const float len = std::sqrt(vec3DistSq(p0, p1));
         if (len > vThreshLen) {
-            const uint32_t k = std::min<uint32_t>(32u, std::max<uint32_t>(1u, static_cast<uint32_t>(std::ceil(len / vSpaceLen)) - 1u));
+            // Capped before the conversion: a ratio past uint32_t is undefined to convert.
+            const uint32_t k = std::min<uint32_t>(32u, std::max<uint32_t>(1u, static_cast<uint32_t>(std::ceil(std::min(len / vSpaceLen, 64.0f))) - 1u));
             longRecs.push_back({ re, rv0, rv1, k, mesh.compIds[ov0],
                                  { (p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f, (p0.z + p1.z) * 0.5f }, p0, p1 });
         }

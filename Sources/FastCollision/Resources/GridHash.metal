@@ -72,6 +72,14 @@ inline uint gridCellTag(int3 c) {
            (as_type<uint>(c.z) * 3266489917u);
 }
 
+// Cell of a point for the multi-cell paths, which subtract two cells and loop from one to the
+// other. Without the clamp a vertex flung far from the rest of its primitive overflows the span
+// (so a huge range passes the small-span test), and a cell at INT_MAX never ends the loop.
+inline int3 gridCellClamped(float3 p, float invCell) {
+    const float lim = 536870912.0f; // 2^29
+    return int3(min(max(floor(p * invCell), float3(-lim)), float3(lim)));
+}
+
 inline float gridTriangleDistSq(float3 p, float3 a, float3 b, float3 c) {
     float3 ab = b - a;
     float3 ac = c - a;
@@ -195,8 +203,8 @@ kernel void grid_count_prims(
 
         uint mode = 0u;
         if (maxHE > u.maxHalfExtentF) {
-            int3 cMin = int3(floor(bMin * u.invCellF));
-            int3 cMax = int3(floor(bMax * u.invCellF));
+            int3 cMin = gridCellClamped(bMin, u.invCellF);
+            int3 cMax = gridCellClamped(bMax, u.invCellF);
             int3 span = cMax - cMin + int3(1);
             mode = (span.x <= 3 && span.y <= 3 && span.z <= 3 && (span.x * span.y * span.z) <= GRID_MAX_CELLS_3D) ? 1u : 2u;
         }
@@ -212,8 +220,8 @@ kernel void grid_count_prims(
             uint h = gridHash3(cell) & u.hashMask;
             atomic_fetch_add_explicit(&faceCounts[h], 1u, memory_order_relaxed);
         } else if (mode == 1u) {
-            int3 cMin = int3(floor(bMin * u.invCellF));
-            int3 cMax = int3(floor(bMax * u.invCellF));
+            int3 cMin = gridCellClamped(bMin, u.invCellF);
+            int3 cMax = gridCellClamped(bMax, u.invCellF);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -236,8 +244,8 @@ kernel void grid_count_prims(
 
         uint mode = 0u;
         if (maxHE > u.maxHalfExtentE) {
-            int3 cMin = int3(floor(bMin * u.invCellE));
-            int3 cMax = int3(floor(bMax * u.invCellE));
+            int3 cMin = gridCellClamped(bMin, u.invCellE);
+            int3 cMax = gridCellClamped(bMax, u.invCellE);
             int3 span = cMax - cMin + int3(1);
             mode = (span.x <= 3 && span.y <= 3 && span.z <= 3 && (span.x * span.y * span.z) <= GRID_MAX_CELLS_3D) ? 1u : 2u;
         }
@@ -252,8 +260,8 @@ kernel void grid_count_prims(
             uint h = gridHash3(cell) & u.hashMask;
             atomic_fetch_add_explicit(&edgeCounts[h], 1u, memory_order_relaxed);
         } else if (mode == 1u) {
-            int3 cMin = int3(floor(bMin * u.invCellE));
-            int3 cMax = int3(floor(bMax * u.invCellE));
+            int3 cMin = gridCellClamped(bMin, u.invCellE);
+            int3 cMax = gridCellClamped(bMax, u.invCellE);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -384,8 +392,8 @@ kernel void grid_scatter_prims(
                 faceSorted[pos] = rec;
             }
         } else {
-            int3 cMin = int3(floor(bMin * u.invCellF));
-            int3 cMax = int3(floor(bMax * u.invCellF));
+            int3 cMin = gridCellClamped(bMin, u.invCellF);
+            int3 cMax = gridCellClamped(bMax, u.invCellF);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -415,8 +423,8 @@ kernel void grid_scatter_prims(
                 edgeSorted[pos] = rec;
             }
         } else {
-            int3 cMin = int3(floor(bMin * u.invCellE));
-            int3 cMax = int3(floor(bMax * u.invCellE));
+            int3 cMin = gridCellClamped(bMin, u.invCellE);
+            int3 cMax = gridCellClamped(bMax, u.invCellE);
             for (int cz = cMin.z; cz <= cMax.z; ++cz)
                 for (int cy = cMin.y; cy <= cMax.y; ++cy)
                     for (int cx = cMin.x; cx <= cMax.x; ++cx) {
@@ -739,8 +747,8 @@ kernel void grid_query_both(
                 }
             } else {
                 float3 pad = float3(sqrt(worstD2) + u.maxHalfExtentE);
-                int3 qMin = int3(floor((eMin - pad) * u.invCellE));
-                int3 qMax = int3(floor((eMax + pad) * u.invCellE));
+                int3 qMin = gridCellClamped(eMin - pad, u.invCellE);
+                int3 qMax = gridCellClamped(eMax + pad, u.invCellE);
                 int3 qSpan = qMax - qMin + int3(1);
                 if (qSpan.x <= 6 && qSpan.y <= 6 && qSpan.z <= 6) {
                     for (int cz = qMin.z; cz <= qMax.z; ++cz)

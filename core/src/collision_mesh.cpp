@@ -481,6 +481,14 @@ bool CollisionMesh::facesAreInRange(const uint32_t* facesPtr, uint32_t fCount, u
     return true;
 }
 
+bool CollisionMesh::positionsAreFinite(const float* positions, uint32_t vCount) {
+    const size_t count = static_cast<size_t>(vCount) * 3;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(positions[i])) return false;
+    }
+    return true;
+}
+
 namespace {
 // Open-addressing (linear probing) map from an undirected edge key to an edge ID. Vertex IDs are below
 // UINT32_MAX, so no key equals kNoKey.

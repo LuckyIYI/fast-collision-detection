@@ -33,6 +33,7 @@ struct CollisionMesh {
     /// Whether every index in `facesPtr[0 .. fCount * 3)` names one of `vCount` vertices,
     /// as the constructor requires (it reads and writes past its vertex arrays otherwise).
     static bool facesAreInRange(const uint32_t* facesPtr, uint32_t fCount, uint32_t vCount);
+    static bool positionsAreFinite(const float* positions, uint32_t vCount);
 
     CollisionMesh() = default;
     CollisionMesh(

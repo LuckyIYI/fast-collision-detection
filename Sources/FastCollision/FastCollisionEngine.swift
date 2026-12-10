@@ -277,10 +277,12 @@ public final class FastCollisionEngine {
                 r = (r | (r << 2))  & 0x09249249
                 return r
             }
+            // Float.minimum/maximum drop a NaN (an extent past Float.max gives inf * 0), as fminf/fmaxf
+            // do in the CUDA build; UInt32(NaN) traps.
             func morton(_ x: Float, _ y: Float, _ z: Float) -> UInt32 {
-                let ix = UInt32(min(max((x - minX) * invX, 0.0), 1.0) * 1023.0)
-                let iy = UInt32(min(max((y - minY) * invY, 0.0), 1.0) * 1023.0)
-                let iz = UInt32(min(max((z - minZ) * invZ, 0.0), 1.0) * 1023.0)
+                let ix = UInt32(Float.minimum(Float.maximum((x - minX) * invX, 0.0), 1.0) * 1023.0)
+                let iy = UInt32(Float.minimum(Float.maximum((y - minY) * invY, 0.0), 1.0) * 1023.0)
+                let iz = UInt32(Float.minimum(Float.maximum((z - minZ) * invZ, 0.0), 1.0) * 1023.0)
                 return expand10(ix) | (expand10(iy) << 1) | (expand10(iz) << 2)
             }
             var vKeys = [(UInt32, UInt32)]()
@@ -442,6 +444,12 @@ public final class FastCollisionEngine {
     }
 
     public init(device: MTLDevice, queue: MTLCommandQueue? = nil, mesh: CollisionMesh, config: CollisionConfig = CollisionConfig()) throws {
+        // The rest pose orders every backend's primitives; a NaN or an infinity there traps in the
+        // Morton quantization (grid-hash, meshlet-knn) or leaves st-knn with no usable cell size.
+        guard CollisionMesh.positionsAreFinite(mesh.restPositions) else {
+            throw NSError(domain: "FastCollision", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "CollisionMesh rest positions must be finite"])
+        }
         self.device = device
         self.queue = queue ?? device.makeCommandQueue()!
         self.mesh = mesh
@@ -542,9 +550,9 @@ public final class FastCollisionEngine {
             }
             @inline(__always)
             func morton3D(_ x: Float, _ y: Float, _ z: Float) -> UInt32 {
-                let ix = UInt32(min(max(x * 1023.0, 0.0), 1023.0))
-                let iy = UInt32(min(max(y * 1023.0, 0.0), 1023.0))
-                let iz = UInt32(min(max(z * 1023.0, 0.0), 1023.0))
+                let ix = UInt32(Float.minimum(Float.maximum(x * 1023.0, 0.0), 1023.0))
+                let iy = UInt32(Float.minimum(Float.maximum(y * 1023.0, 0.0), 1023.0))
+                let iz = UInt32(Float.minimum(Float.maximum(z * 1023.0, 0.0), 1023.0))
                 return (expandBits(ix) << 2) | (expandBits(iy) << 1) | expandBits(iz)
             }
             var minX = Float.greatestFiniteMagnitude, minY = minX, minZ = minX

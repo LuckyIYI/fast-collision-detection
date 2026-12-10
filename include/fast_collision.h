@@ -40,7 +40,8 @@ void fcd_default_config(FcdBackend backend, float query_radius, FcdConfig* out_c
 // rest_positions: float[vertex_count * 3] (x, y, z)
 // faces:          uint32_t[face_count * 3] (v0, v1, v2), each index < vertex_count
 // Returns NULL on failure (e.g., no GPU device) and on invalid input: a NULL rest_positions
-// or faces, a zero vertex_count or face_count, or a face index >= vertex_count.
+// or faces, a zero vertex_count or face_count, a face index >= vertex_count, or a rest
+// position that is NaN or infinite.
 FcdDetector* fcd_create(
     const float* rest_positions,
     uint32_t vertex_count,
@@ -83,7 +84,9 @@ void fcd_get_edges(const FcdDetector* det, uint32_t* out_edges);
 // query_radius: > 0 overrides config.query_radius for this step
 // out_vt_v/f:   optional output arrays of length >= max_vt from fcd_get_pair_capacity (may be NULL to query counts/timing only)
 // out_ee_0/1:   optional output arrays of length >= max_ee from fcd_get_pair_capacity
-// Returns 0 on success.
+// Returns 0 on success, non-zero for a NULL det or positions.
+// A NaN, infinite or far-flung position (a solver blow-up) is not an error: the call returns,
+// and which pairs involving that vertex are reported is unspecified.
 int32_t fcd_detect(
     FcdDetector* det,
     const float* positions,
