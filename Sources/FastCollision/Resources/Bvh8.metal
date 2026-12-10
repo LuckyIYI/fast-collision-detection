@@ -39,7 +39,14 @@ inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r
 }
 
 inline float bvhEdgeDistSqFast(float3 p1, float3 d1, float a, float invA, float3 p2, float3 q2) {
+#if BVH8_DENSE_TOP4
+    // Nearly parallel partners can swap rank when a*e - b*b cancels.
+    float3 d2 = q2 - p2;
+    float e = dot(d2, d2);
+    return fcd_edge_dist_sq_st(p1, d1, a, invA, p2, d2, e, e > 0.0f ? 1.0f / e : 0.0f);
+#else
     return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);
+#endif
 }
 
 inline half3 bvh4RoundDownHalf3(float3 v) {

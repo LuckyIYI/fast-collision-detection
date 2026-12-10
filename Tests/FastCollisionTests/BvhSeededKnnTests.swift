@@ -22,12 +22,46 @@ final class BvhSeededKnnTests: XCTestCase {
         let mesh = CollisionMesh(restPositions: positions, faces: faces)
         let config = CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: 0.02, bvhTopK: 16)
         let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
-        for backend in [CollisionBackend.bvhSeededKnnWide, .bvh8, .bvhSeededKnnWide] {
-            engine.config.backend = backend
+        // At 0.1 the median rest edge fits inside the critical distance. Switching
+        // back to 0.02 also exercises the first wide-bank refresh after a dense run.
+        for radius: Float in [0.02, 0.1, 0.02] {
+            engine.config.queryRadius = radius
+            for backend in [CollisionBackend.bvhSeededKnnWide, .bvh8, .bvhSeededKnnWide] {
+                engine.config.backend = backend
+                let result = engine.detect(positions: positions)
+                let partners = zip(result.vtV, result.vtF).compactMap { $0 == 0 ? $1 : nil }
+                let count = backend == .bvh8 ? 16 : 4
+                XCTAssertEqual(partners.sorted(), (1...count).map(UInt32.init))
+            }
+        }
+    }
+
+    func testDenseWideFindsNewNearParallelContactAtCurrentPose() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
+        // Two edges cross in projection, 20 micrometres apart. Their endpoints are
+        // farther apart than the query radius; the closest points lie in the interiors.
+        let pose: [Float] = [
+            0, 0, 0, 1, 0, 0, 0.5, -0.5, 0,
+            0, -0.0002, 0.00002, 1, 0.0002, 0.00002, 0.5, 0.5, 0.00002
+        ]
+        let mesh = CollisionMesh(restPositions: pose.map { $0 * 0.00001 }, faces: [0, 1, 2, 3, 4, 5])
+        let engine = try FastCollisionEngine(device: device, mesh: mesh,
+            config: CollisionConfig(backend: .bvhSeededKnnWide, queryRadius: 0.0001, hashStride: 0))
+        func id(_ a: UInt32, _ b: UInt32) throws -> UInt32 {
+            let i = try XCTUnwrap((0..<mesh.edgeCount).first {
+                let u = mesh.edges[2 * $0], v = mesh.edges[2 * $0 + 1]
+                return min(u, v) == a && max(u, v) == b
+            })
+            return UInt32(i)
+        }
+        let a = try id(0, 1), b = try id(3, 4)
+        var separated = pose
+        for i in [11, 14, 17] { separated[i] += 0.1 }
+        for (positions, expected) in [(separated, false), (pose, true), (separated, false)] {
             let result = engine.detect(positions: positions)
-            let partners = zip(result.vtV, result.vtF).compactMap { $0 == 0 ? $1 : nil }
-            let count = backend == .bvh8 ? 16 : 4
-            XCTAssertEqual(partners.sorted(), (1...count).map(UInt32.init))
+            XCTAssertEqual(zip(result.ee0, result.ee1).contains {
+                $0 == min(a, b) && $1 == max(a, b)
+            }, expected)
         }
     }
 

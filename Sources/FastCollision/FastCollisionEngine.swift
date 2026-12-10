@@ -15,7 +15,7 @@ public enum CollisionBackend: Int32 {
     case meshletKnn = 3
     /// Metal hybrid: refresh eight nearby partners with BVH8, then track four on the current pose.
     case bvhSeededKnn = 4
-    /// Retains a larger neighborhood between BVH refreshes for stronger contact recall.
+    /// Uses a wide temporal shortlist, or current-pose BVH Top-4 for fine meshes.
     case bvhSeededKnnWide = 5
 
     fileprivate var seedWidth: Int {
@@ -36,7 +36,7 @@ public struct CollisionConfig {
     public var hashStride: Int
     /// BVH8: refit + query every N steps (1 = exact every step, 2 = 2-step amortized).
     public var bvhStride: Int
-    /// BVH-seeded kNN: rebuild the shortlist after this many detections (default 12).
+    /// Rebuild a cached BVH shortlist after this many detections (default 12).
     public var seedRefreshInterval: Int
     /// BVH8: nearest candidates kept per query (0 = auto: 4 * bvhStride, capped at 16).
     /// Amortized steps reuse the last pair list, so it has to hold the contacts that
@@ -211,8 +211,7 @@ public final class FastCollisionEngine {
     private lazy var bvh8Buffers = Bvh8Buffers(
         device: device, mesh: mesh,
         faceU: bvh8FaceU, edgeU: bvh8EdgeU,
-        faceTotalNodes: Int(bvh8FaceTotalNodes), edgeTotalNodes: Int(bvh8EdgeTotalNodes),
-        topK: initialTopK
+        faceTotalNodes: Int(bvh8FaceTotalNodes), edgeTotalNodes: Int(bvh8EdgeTotalNodes)
     )
 
     private var seedTopology: Int { (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0) }
@@ -225,6 +224,14 @@ public final class FastCollisionEngine {
         activeSeedPipelines = result
         return result
     }
+    // When a typical edge fits inside the critical distance (r/2), local partners can
+    // fill the entire bank while another patch slides past. Search the current pose.
+    private let initialQueryRadius: Float
+    private let denseAtInitialRadius: Bool
+    private lazy var medianEdgeLengthSquared = mesh.bvhTopology.medianRestEdgeLengthSquared(mesh: mesh)
+    private lazy var densePipelines = initialPipelines.seedCandidates != nil && initialPipelines.topK == 4
+        ? initialPipelines : try! CollisionPipelines.load(device: device, topK: 4, swept: false, seedTopology: seedTopology)
+
     private var allocatedSeedBank: BvhSeedBank?
     private var seedBank: BvhSeedBank {
         let width = config.backend.seedWidth
@@ -364,6 +371,21 @@ public final class FastCollisionEngine {
     private var meshletDetectCount: UInt32 = 0
     private var lastMeshletDetectStep: UInt32 = 0
 
+    // A wider exact query must not read the tail of a shorter query's previous list.
+    private var savedBvhSlots = [Int: (vt: MTLBuffer, ee: MTLBuffer)]()
+
+    private func bvhWarmSlots(width: Int) -> (vt: MTLBuffer, ee: MTLBuffer) {
+        if let slots = savedBvhSlots[width] { return slots }
+        func empty(_ count: Int) -> MTLBuffer {
+            let buffer = device.makeBuffer(length: max(1, count * width) * 4, options: .storageModeShared)!
+            memset(buffer.contents(), 0xff, buffer.length)
+            return buffer
+        }
+        let slots = (vt: empty(mesh.vertexCount), ee: empty(mesh.edgeCount))
+        savedBvhSlots[width] = slots
+        return slots
+    }
+
     private final class Bvh8Buffers {
         let faceVerts: MTLBuffer
         let edgeVerts: MTLBuffer
@@ -379,30 +401,10 @@ public final class FastCollisionEngine {
         let faceScratchB: MTLBuffer
         let edgeScratchA: MTLBuffer
         let edgeScratchB: MTLBuffer
-        // Previous detection's Top-K ordered slots per VT / EE query (warm start), 0xFFFFFFFF = none.
-        private let device: MTLDevice
-        private let vertexSlots, edgeSlots: Int
-        private(set) lazy var prevVt = Self.emptySlots(device, vertexSlots)
-        private(set) lazy var prevEe = Self.emptySlots(device, edgeSlots)
-
-        private static func emptySlots(_ device: MTLDevice, _ slots: Int) -> MTLBuffer {
-            let result = device.makeBuffer(length: max(1, slots) * 4, options: .storageModeShared)!
-            memset(result.contents(), 0xff, result.length)
-            return result
-        }
-
-        func resetWarmStart() {
-            memset(prevVt.contents(), 0xFF, prevVt.length)
-            memset(prevEe.contents(), 0xFF, prevEe.length)
-        }
-
         init(device: MTLDevice, mesh: CollisionMesh,
              faceU: FcdBvh8Params, edgeU: FcdBvh8Params,
-             faceTotalNodes: Int, edgeTotalNodes: Int, topK: Int) {
+             faceTotalNodes: Int, edgeTotalNodes: Int) {
             let v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount
-            self.device = device
-            vertexSlots = v * topK
-            edgeSlots = e * topK
 
             let topology = mesh.bvhTopology.load(device: device, mesh: mesh, faceU: faceU, edgeU: edgeU)
             faceVerts = topology.faceVerts
@@ -525,6 +527,10 @@ public final class FastCollisionEngine {
         let rp = mesh.restPositions
         var edgeSpanSum: Double = 0
         var longEdgeCount = 0
+        initialQueryRadius = qR
+        let criticalRadius = qR * 0.5
+        let criticalRadiusSq = criticalRadius * criticalRadius
+        var shortEdgeCount = 0
         for i in 0..<e {
             let u0 = Int(mesh.edges[i * 2])
             let u1 = Int(mesh.edges[i * 2 + 1])
@@ -532,10 +538,15 @@ public final class FastCollisionEngine {
             let dx = rp[u0 * 3] - rp[u1 * 3]
             let dy = rp[u0 * 3 + 1] - rp[u1 * 3 + 1]
             let dz = rp[u0 * 3 + 2] - rp[u1 * 3 + 2]
-            if dx * dx + dy * dy + dz * dz > longEdgeThreshSq {
+            let lengthSq = dx * dx + dy * dy + dz * dz
+            if lengthSq <= criticalRadiusSq { shortEdgeCount += 1 }
+            if lengthSq > longEdgeThreshSq {
                 longEdgeCount += 1
             }
         }
+        // The upper median is inside the critical radius exactly when a majority fits.
+        // Most callers keep the initial radius, so this case needs no sorted length array.
+        denseAtInitialRadius = qR > 0 && qR.isFinite && shortEdgeCount > e / 2
         let avgEdgeSpan = e > 0 ? edgeSpanSum / Double(e) : 0.0
         let multiScale = e > 0 && longEdgeCount * 100 >= e
         let incoherent = v >= 1024 && !multiScale && avgEdgeSpan > 4.0 * sqrt(Double(v))
@@ -752,7 +763,9 @@ public final class FastCollisionEngine {
         let width = normalizedConfig.backend.seedWidth
         let seeded = width > 0
         let topology = (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0)
-        initialPipelines = try CollisionPipelines.load(device: device, topK: seeded ? width : initialTopK,
+        let dense = width == 16 && denseAtInitialRadius
+        let queryWidth = dense ? 4 : (seeded ? width : initialTopK)
+        initialPipelines = try CollisionPipelines.load(device: device, topK: queryWidth,
                                                       swept: !seeded && initialSwept,
                                                       seedTopology: seeded ? topology : nil)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
@@ -790,7 +803,10 @@ public final class FastCollisionEngine {
         memset(bufEeRevA.contents(), 0xFF, e * 4 * 4)
         memset(bufEeRevB.contents(), 0xFF, e * 4 * 4)
         memset(bufBvh8FastFlag.contents(), 0, 16)
-        if config.backend == .bvh8 { bvh8Buffers.resetWarmStart() }
+        for slots in savedBvhSlots.values {
+            memset(slots.vt.contents(), 0xff, slots.vt.length)
+            memset(slots.ee.contents(), 0xff, slots.ee.length)
+        }
         if config.backend == .gridHash { gridHashBuffers.resetWarmStart() }
         memset(bufStDoHashFlag.contents(), 0, 16)
         let indPtr = bufStIndirectArgs.contents().assumingMemoryBound(to: UInt32.self)
@@ -846,8 +862,11 @@ public final class FastCollisionEngine {
         let maxVt = UInt32(seeded ? max(0, min(requestedVt, vtCapacity, min(vtPairV.length, vtPairF.length) / 4)) : requestedVt)
         let maxEe = UInt32(seeded ? max(0, min(requestedEe, eeCapacity, min(eePair0.length, eePair1.length) / 4)) : requestedEe)
 
-        let refreshSeeds = seeded && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
-        if seeded {
+        let criticalRadius = qR * 0.5
+        let dense = width == 16 && (qR == initialQueryRadius ? denseAtInitialRadius :
+            (qR > 0 && qR.isFinite && criticalRadius * criticalRadius >= medianEdgeLengthSquared))
+        let refreshSeeds = seeded && !dense && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
+        if seeded && !dense {
             lastSeedRadius = qR
             seedAge = refreshSeeds ? 1 : seedAge + 1
         } else {
@@ -871,8 +890,8 @@ public final class FastCollisionEngine {
             return true
         }
 
-        if config.backend == .bvh8 || refreshSeeds {
-            let stride = refreshSeeds ? 1 : max(1, config.bvhStride)
+        if config.backend == .bvh8 || dense || refreshSeeds {
+            let stride = seeded ? 1 : max(1, config.bvhStride)
             let step = stepCounter
             // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
             // After a detour through another backend its saved positions are many steps old,
@@ -898,7 +917,14 @@ public final class FastCollisionEngine {
             let curPos4 = ping ? bvh.pos4A : bvh.pos4B
             let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
             // The live stride picks the refit variant; it may have changed since init.
-            let pipelines = refreshSeeds ? seedPipelines : ((stride > 1) == self.pipelines.swept ? self.pipelines : otherSweepPipelines)
+            let pipelines: CollisionPipelines
+            if dense {
+                pipelines = densePipelines
+            } else if refreshSeeds {
+                pipelines = seedPipelines
+            } else {
+                pipelines = (stride > 1) == self.pipelines.swept ? self.pipelines : otherSweepPipelines
+            }
 
             let fTg = (f + 511) / 512
             let eTg = (e + 511) / 512
@@ -968,8 +994,9 @@ public final class FastCollisionEngine {
             enc.setBuffer(eePair1, offset: 0, index: 13)
             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
             enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
-            enc.setBuffer(refreshSeeds ? seedBank.vtSlots : bvh.prevVt, offset: 0, index: 16)
-            enc.setBuffer(refreshSeeds ? seedBank.eeSlots : bvh.prevEe, offset: 0, index: 17)
+            let slots = refreshSeeds ? (vt: seedBank.vtSlots, ee: seedBank.eeSlots) : bvhWarmSlots(width: pipelines.topK)
+            enc.setBuffer(slots.vt, offset: 0, index: 16)
+            enc.setBuffer(slots.ee, offset: 0, index: 17)
             var warmStart: UInt32 = 1
             enc.setBytes(&warmStart, length: 4, index: 18)
             enc.setBuffer(sweptRanges, offset: 0, index: 19)
@@ -1051,8 +1078,8 @@ public final class FastCollisionEngine {
                 enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
                 enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
                 // The corrective CFL pass searches at the full radius, as in cuda/src/bvh8.cu.
-                enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
-                enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+                enc.setBuffer(slots.vt, offset: 0, index: 16)
+                enc.setBuffer(slots.ee, offset: 0, index: 17)
                 var noWarmStart: UInt32 = 0
                 enc.setBytes(&noWarmStart, length: 4, index: 18)
                 enc.setBuffer(sweptRanges, offset: 0, index: 19)

@@ -8,6 +8,27 @@ final class Bvh8TopologyCache {
     private let lock = NSLock()
     private var topology: Bvh8Topology?
 
+    private var medianEdgeLengthSquared: Float?
+
+    /// Cached across detectors sharing this rest mesh. Long stitches do not skew the median.
+    func medianRestEdgeLengthSquared(mesh: CollisionMesh) -> Float {
+        lock.lock()
+        defer { lock.unlock() }
+        if let medianEdgeLengthSquared { return medianEdgeLengthSquared }
+        let positions = mesh.restPositions
+        var lengths = (0..<mesh.edgeCount).map { i -> Float in
+            let a = 3 * Int(mesh.edges[2 * i]), b = 3 * Int(mesh.edges[2 * i + 1])
+            let x = positions[a] - positions[b], y = positions[a + 1] - positions[b + 1]
+            let z = positions[a + 2] - positions[b + 2]
+            let squared = x * x + y * y + z * z
+            return squared.isFinite ? squared : .infinity
+        }
+        lengths.sort()
+        let median = lengths.isEmpty ? Float.infinity : lengths[lengths.count / 2]
+        medianEdgeLengthSquared = median
+        return median
+    }
+
     func load(device: MTLDevice, mesh: CollisionMesh,
               faceU: FcdBvh8Params, edgeU: FcdBvh8Params) -> Bvh8Topology {
         lock.lock()

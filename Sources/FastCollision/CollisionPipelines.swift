@@ -141,6 +141,7 @@ final class CollisionPipelines {
         let bvhOpts = opts.copy() as! MTLCompileOptions
         bvhOpts.preprocessorMacros = [
             "BVH8_TOP_K": NSNumber(value: topK),
+            "BVH8_DENSE_TOP4": NSNumber(value: seeded && topK == 4 ? 1 : 0),
             "BVH8_SEED_THREADS": NSNumber(value: seeded && topK == 16 ? Self.wideSeedQueryThreads : 0),
             "BVH8_SWEPT": NSNumber(value: swept ? 1 : 0)
         ]
