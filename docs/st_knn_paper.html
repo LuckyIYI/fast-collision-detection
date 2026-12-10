@@ -239,7 +239,7 @@
       Real-time cloth, thin-shell, and particle solvers execute many small substeps per frame (e.g., &Delta;<em>t</em> = 1/300 s), yet conventional broad-phase pipelines (BVH, LBVH, exact spatial hashes) rebuild or refit their structure and repeat a global spatial search every substep.
       Because trajectories are temporally coherent and contacts persist across substeps, we formulate dynamic proximity queries as <strong>Spatio-Temporal Neighbor Caching (STNC)</strong>: each primitive maintains a persistent fixed-<em>K</em> (<span class="mono">K=4</span>) cache of nearest admissible targets refreshed every substep by graph propagation, bidirectional reverse-neighbor hints, and amortized CFL-gated spatial reseeding.
       We analyze the resulting recall&ndash;latency behavior through persistence (Little's law), Lipschitz critical-contact slack, a topological discovery-latency bound, and the <em>Wing Lemma</em> for triangulated sheets.
-      Across our 13-scene Suite v3 benchmark on Apple M5 (Metal) and NVIDIA Tesla T4 (CUDA &amp; Warp), our two STNC instantiations&mdash;<strong>STNC-Hash</strong> (code backend <span class="mono">st-knn</span>) and <strong>STNC-Meshlet</strong> (2-level FP16 meshlet discovery, code backend <span class="mono">meshlet-knn</span>)&mdash;achieve up to <strong>99.9% VT / 99.9% EE critical recall</strong> (<strong>99.8% / 99.6% Top-4</strong>) and run <strong>1.5&times;&ndash;2.2&times; faster</strong> than our optimized exact FP16 BVH8 (and <strong>4.5&times;&ndash;5.5&times; faster</strong> than our Aaltonen-style flattened uniform-grid hash, or <strong>10&times;+ faster</strong> than overflow-free Newton/Warp) with zero invalid pairs.
+      Across our 13-scene Suite v3 benchmark on Apple M5 (Metal) and NVIDIA Tesla T4 (CUDA &amp; Warp), our two STNC instantiations&mdash;<strong>STNC-Hash</strong> (code backend <span class="mono">st-knn</span>) and <strong>STNC-Meshlet</strong> (2-level FP16 meshlet discovery, code backend <span class="mono">meshlet-knn</span>)&mdash;achieve up to <strong>99.9% VT / 99.9% EE critical recall</strong> (<strong>99.8% / 99.6% Top-4</strong>) and, on Metal and CUDA, run <strong>1.3&times;&ndash;2.2&times; faster</strong> than our optimized exact FP16 BVH8 (and <strong>3.4&times;&ndash;5.5&times; faster</strong> than our Aaltonen-style flattened uniform-grid hash, or <strong>10&times;+ faster</strong> than overflow-free Newton/Warp) with zero invalid pairs.
     </div>
 
     <!-- ==================== SECTION 1: METHOD ==================== -->
@@ -907,6 +907,9 @@
         </tr>
       </tbody>
     </table>
+    <p>
+      *Newton/Warp was measured on an NVIDIA A100 over 12 scenes (<a href="https://github.com/LuckyIYI/fast-collision-detection/pull/68">#68</a>). On that GPU, <span class="mono">st-knn s=2</span> took 1.918 ms, so overflow-free Newton/Warp is about 18&times; slower.
+    </p>
 
     <h3>4.3 Wing-Lemma Ablation (STNC-Hash <span class="mono">st-knn s=2</span>, RTX 5080, 12 Scenes)</h3>
     <table class="impl num">
