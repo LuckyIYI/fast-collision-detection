@@ -1,0 +1,21 @@
+scene,N,mean_deg,algo,gpu_ms,speedup_vs_grid,topk_recall,crit_recall,all_recall,invalid
+32K Shearing Clouds,32768,9.35,grid-hash (exact),0.1703,1.000,100.000,100.000,77.569,0
+32K Shearing Clouds,32768,9.35,stnc (octant s=4),0.0962,1.770,99.816,99.996,77.536,0
+32K Shearing Clouds,32768,9.35,stnc (1-cell s=2),0.0834,2.041,99.690,99.994,77.511,0
+32K Shearing Clouds,32768,9.35,stnc (init-only / no-reseed),0.0742,2.293,98.649,99.621,77.087,0
+32K Shearing Clouds,32768,9.35,stnc (octant s=4, no-rev),0.0878,1.939,99.435,99.530,77.500,0
+32K Colliding Clusters,32768,13.30,grid-hash (exact),0.3186,1.000,100.000,99.995,58.952,0
+32K Colliding Clusters,32768,13.30,stnc (octant s=4),0.0983,3.240,99.621,99.850,58.927,0
+32K Colliding Clusters,32768,13.30,stnc (1-cell s=2),0.0866,3.678,99.578,99.864,58.915,0
+32K Colliding Clusters,32768,13.30,stnc (init-only / no-reseed),0.0766,4.157,95.328,96.280,57.946,0
+32K Colliding Clusters,32768,13.30,stnc (octant s=4, no-rev),0.0887,3.592,93.072,92.870,58.392,0
+32K Swirling Vortex,32768,6.11,grid-hash (exact),0.1894,1.000,100.000,100.000,94.067,0
+32K Swirling Vortex,32768,6.11,stnc (octant s=4),0.0870,2.177,99.797,99.988,93.898,0
+32K Swirling Vortex,32768,6.11,stnc (1-cell s=2),0.0743,2.548,99.621,99.994,93.748,0
+32K Swirling Vortex,32768,6.11,stnc (init-only / no-reseed),0.0652,2.907,96.717,99.164,91.175,0
+32K Swirling Vortex,32768,6.11,stnc (octant s=4, no-rev),0.0785,2.412,98.744,98.878,93.151,0
+64K Dense Granular Pile,65536,7.19,grid-hash (exact),0.2930,1.000,100.000,100.000,89.615,0
+64K Dense Granular Pile,65536,7.19,stnc (octant s=4),0.2154,1.360,99.952,100.000,89.580,0
+64K Dense Granular Pile,65536,7.19,stnc (1-cell s=2),0.1862,1.574,99.855,100.000,89.503,0
+64K Dense Granular Pile,65536,7.19,stnc (init-only / no-reseed),0.1651,1.775,99.064,99.994,88.879,0
+64K Dense Granular Pile,65536,7.19,stnc (octant s=4, no-rev),0.1974,1.484,99.928,99.970,89.569,0
