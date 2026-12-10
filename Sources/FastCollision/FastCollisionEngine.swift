@@ -15,6 +15,16 @@ public enum CollisionBackend: Int32 {
     case meshletKnn = 3
     /// Metal hybrid: refresh eight nearby partners with BVH8, then track four on the current pose.
     case bvhSeededKnn = 4
+    /// Retains a larger neighborhood between BVH refreshes for stronger contact recall.
+    case bvhSeededKnnWide = 5
+
+    fileprivate var seedWidth: Int {
+        switch self {
+        case .bvhSeededKnn: return 8
+        case .bvhSeededKnnWide: return 16
+        default: return 0
+        }
+    }
 }
 
 public struct CollisionConfig {
@@ -206,12 +216,20 @@ public final class FastCollisionEngine {
     )
 
     private var seedTopology: Int { (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0) }
-    private lazy var seedPipelines = initialPipelines.seedCandidates != nil ? initialPipelines :
-        try! CollisionPipelines.load(device: device, topK: 8, swept: false, seedTopology: seedTopology)
+    private lazy var activeSeedPipelines: CollisionPipelines? =
+        initialPipelines.seedCandidates == nil ? nil : initialPipelines
+    private var seedPipelines: CollisionPipelines {
+        let width = config.backend.seedWidth
+        if let activeSeedPipelines, activeSeedPipelines.topK == width { return activeSeedPipelines }
+        let result = try! CollisionPipelines.load(device: device, topK: width, swept: false, seedTopology: seedTopology)
+        activeSeedPipelines = result
+        return result
+    }
     private var allocatedSeedBank: BvhSeedBank?
     private var seedBank: BvhSeedBank {
-        if let allocatedSeedBank { return allocatedSeedBank }
-        let bank = BvhSeedBank(device: device, mesh: mesh, vertices: bvh8Buffers.vertOrder,
+        let width = config.backend.seedWidth
+        if let allocatedSeedBank, allocatedSeedBank.width == width { return allocatedSeedBank }
+        let bank = BvhSeedBank(device: device, mesh: mesh, width: width, vertices: bvh8Buffers.vertOrder,
                                faces: bvh8Buffers.faceVerts, edges: bvh8Buffers.edgeVerts,
                                vertPerm: bufStVertPerm, facePerm: bufStFacePerm, edgePerm: bufStEdgePerm)
         allocatedSeedBank = bank
@@ -731,9 +749,10 @@ public final class FastCollisionEngine {
         gridU.cellSizeF = cF
         gridU.cellSizeE = cE
 
-        let seeded = normalizedConfig.backend == .bvhSeededKnn
+        let width = normalizedConfig.backend.seedWidth
+        let seeded = width > 0
         let topology = (stRemap ? 2 : 0) | (stCompactTopo ? 1 : 0)
-        initialPipelines = try CollisionPipelines.load(device: device, topK: seeded ? 8 : initialTopK,
+        initialPipelines = try CollisionPipelines.load(device: device, topK: seeded ? width : initialTopK,
                                                       swept: !seeded && initialSwept,
                                                       seedTopology: seeded ? topology : nil)
         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
@@ -820,13 +839,14 @@ public final class FastCollisionEngine {
         // pose without increasing writes into a caller's original allocation.
         let vtCapacity = swept ? min(resultVtCapacity, min(vtPairV.length, vtPairF.length) / 4) : maxVtPairs
         let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
-        let seeded = config.backend == .bvhSeededKnn
+        let width = config.backend.seedWidth
+        let seeded = width > 0
         let requestedVt = overrideMaxVt ?? vtCapacity
         let requestedEe = overrideMaxEe ?? eeCapacity
         let maxVt = UInt32(seeded ? max(0, min(requestedVt, vtCapacity, min(vtPairV.length, vtPairF.length) / 4)) : requestedVt)
         let maxEe = UInt32(seeded ? max(0, min(requestedEe, eeCapacity, min(eePair0.length, eePair1.length) / 4)) : requestedEe)
 
-        let refreshSeeds = seeded && (lastSeedRadius != qR || seedAge >= max(1, config.seedRefreshInterval))
+        let refreshSeeds = seeded && (lastSeedRadius != qR || allocatedSeedBank?.width != width || seedAge >= max(1, config.seedRefreshInterval))
         if seeded {
             lastSeedRadius = qR
             seedAge = refreshSeeds ? 1 : seedAge + 1
@@ -862,8 +882,10 @@ public final class FastCollisionEngine {
             }
             var bvhPingIdx: UInt32 = 0
             var runCflPass: Int32 = 0
+            let padding: Float = config.backend == .bvhSeededKnnWide ? 1.75 : 1.25
+            let searchRadius = refreshSeeds ? padding * qR : qR
             guard fcd_core_prepare_bvh8_step(
-                &stepCounter, &bvhDetectCount, UInt32(stride), refreshSeeds ? 1.25 * qR : qR,
+                &stepCounter, &bvhDetectCount, UInt32(stride), searchRadius,
                 refreshSeeds ? 0 : maxVt, refreshSeeds ? 0 : maxEe,
                 &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass
             ) != 0 else {

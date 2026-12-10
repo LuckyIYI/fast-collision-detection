@@ -152,6 +152,8 @@ final class CollisionPipelines {
             fcv.setConstantValue(&c, type: .bool, index: 2)
             var useSeeds = seeded
             fcv.setConstantValue(&useSeeds, type: .bool, index: 3)
+            var width = UInt32(seeded ? topK : 0)
+            fcv.setConstantValue(&width, type: .uint, index: 4)
             let fn = try stLib.makeFunction(name: name, constantValues: fcv)
             return try device.makeComputePipelineState(function: fn)
         }

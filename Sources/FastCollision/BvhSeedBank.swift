@@ -3,15 +3,16 @@ import simd
 
 /// Maps a BVH-ordered shortlist to ST's internal IDs. Only the shortlist changes per refresh.
 final class BvhSeedBank {
-    private static let width = 8
+    let width: Int
     private let vertices, faces, edges: MTLBuffer
     let vtSlots, eeSlots, vtBank, eeBank, eeRemote, components: MTLBuffer
     let hasMultipleComponents: Bool
     private let vertexCount, edgeCount: Int
 
-    init(device: MTLDevice, mesh: CollisionMesh, vertices vertexOrder: MTLBuffer,
+    init(device: MTLDevice, mesh: CollisionMesh, width: Int, vertices vertexOrder: MTLBuffer,
          faces faceOrder: MTLBuffer, edges edgeOrder: MTLBuffer,
          vertPerm: MTLBuffer?, facePerm: MTLBuffer?, edgePerm: MTLBuffer?) {
+        self.width = width
         vertexCount = mesh.vertexCount
         edgeCount = mesh.edgeCount
         func inverse(_ perm: MTLBuffer?, count: Int) -> [UInt32]? {
@@ -52,10 +53,10 @@ final class BvhSeedBank {
             let center = (position(t.x) + position(t.y)) * 0.5
             return SIMD4(center, Float(bitPattern: ei?[Int(t.z)] ?? t.z))
         }
-        vtSlots = buffer(vertexCount * Self.width * 4)
-        eeSlots = buffer(edgeCount * Self.width * 4)
-        vtBank = buffer(vertexCount * Self.width * 4)
-        eeBank = buffer(edgeCount * Self.width * 4)
+        vtSlots = buffer(vertexCount * width * 4)
+        eeSlots = buffer(edgeCount * width * 4)
+        vtBank = buffer(vertexCount * width * 4)
+        eeBank = buffer(edgeCount * width * 4)
         // The mesh labels every component using the complete edge adjacency.
         let firstLabel = mesh.faces.first.map { mesh.compIds[Int($0)] }
         hasMultipleComponents = mesh.faces.contains { mesh.compIds[Int($0)] != firstLabel }

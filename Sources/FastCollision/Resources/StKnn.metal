@@ -17,7 +17,7 @@ constant bool kAlwaysHash  [[function_constant(0)]];
 constant bool kRemap       [[function_constant(1)]];
 constant bool kCompactTopo [[function_constant(2)]];
 constant bool kBvhSeeds [[function_constant(3)]];
-constant uint seedCount = 8u;
+constant uint seedCount [[function_constant(4)]];
 
 typedef FcdStParams StMetalParams;
 typedef FcdStFaceGeo StFaceGeo;

@@ -15,7 +15,7 @@ final class BvhSeededKnnTests: XCTestCase {
         let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
         let pose = triangles(0.012)
         func compareWithFresh(file: StaticString = #filePath, line: UInt = #line) throws {
-            let fresh = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+            let fresh = try FastCollisionEngine(device: device, mesh: mesh, config: engine.config)
             let expected = fresh.detect(positions: pose, queryRadius: 0.015)
             let actual = engine.detect(positions: pose, queryRadius: 0.015)
             func pairs(_ a: [UInt32], _ b: [UInt32]) -> Set<UInt64> {
@@ -37,6 +37,12 @@ final class BvhSeededKnnTests: XCTestCase {
         _ = engine.detect(positions: triangles(0.12))
         engine.config.backend = .bvhSeededKnn
         try compareWithFresh()
+        // A different seed width must refresh, even with the same pose radius and a fresh shortlist.
+        for backend in [CollisionBackend.bvhSeededKnnWide, .bvhSeededKnn, .bvhSeededKnnWide] {
+            _ = engine.detect(positions: triangles(0.12), queryRadius: 0.015)
+            engine.config.backend = backend
+            try compareWithFresh()
+        }
         engine.reset()
         try compareWithFresh()
         XCTAssertEqual(engine.stepCounter, 1)

@@ -61,6 +61,10 @@ var algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhS
     ("meshlet-knn (s=6)",       .meshletKnn, 1, 1, false, false),
     ("meshlet-knn (s=6, high)", .meshletKnn, 1, 1, true,  false),
 ]
+if args.contains("--include-seeded") {
+    algoSpecs.append(("bvh-seeded-knn (hash s=2)", .bvhSeededKnn, 2, 1, false, false))
+    algoSpecs.append(("bvh-seeded-knn-wide (hash s=2)", .bvhSeededKnnWide, 2, 1, false, false))
+}
 if external { algoSpecs = [(externalLabel, .stKnn, 1, 1, false, false)] }
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()

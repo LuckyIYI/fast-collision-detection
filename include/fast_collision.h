@@ -16,7 +16,8 @@ typedef enum FcdBackend {
     FCD_BACKEND_GRID_HASH = 2, // Counting-sort uniform-grid spatial hash (exact baseline)
     FCD_BACKEND_MESHLET_KNN = 3, // Meshlet Top-K discovery + temporal re-verification (Metal only)
 #if defined(__APPLE__)
-    FCD_BACKEND_BVH_SEEDED_KNN = 4 // BVH-seeded temporal Top-4 search (Metal)
+    FCD_BACKEND_BVH_SEEDED_KNN = 4, // BVH-seeded temporal Top-4 search (Metal)
+    FCD_BACKEND_BVH_SEEDED_KNN_WIDE = 5 // Larger persistent neighborhood (Metal)
 #endif
 } FcdBackend;
 
