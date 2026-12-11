@@ -180,7 +180,7 @@ The baseline harnesses average GPU time over every substep, including the first 
 \subsection{Unified Ablations, Closed-Loop Simulation \& Scaling}
 % TODO (Coalition, Paper RFC #114):
 % - Full operator ablation table on M5 & T4 (13 scenes)
-% - Closed-loop validation in cloth/XPBD/IPC solvers (NeDO is done, see below)
+% - Closed-loop validation in XPBD/IPC solvers (NeDO and Newton VBD are done, see below)
 % - Mesh-scale sweep (4K -> 500K vertices); K-scaling (#107) is in Sec. kscaling above
 % - Apples-to-apples Suite v3 (13-scene) external baselines: GIPC, Newton/Warp (Metal RT and BVTT recall are in Sec. baselines above; their reference-hardware timing is still open)
 \emph{In progress (see Paper RFC~\#114): unified operator ablations on Suite~v3 (13 scenes), closed-loop validation in further simulators, mesh-scale sweeps, and Suite~v3 re-scoring of the remaining external baselines (GIPC LBVH, Newton/Warp).}
@@ -221,3 +221,51 @@ configuration we recommend.
     \bottomrule
   \end{tabular}
 \end{table}
+
+\paragraph{Closed-loop validation (Newton VBD).}
+NeDO's scene is contact-dense throughout.
+To find where four slots suffice, we repeat the test in Newton's Vertex Block Descent (VBD) cloth solver~\cite{chen2024vbd} on four scenes of about 32{,}000 vertices: a sheet dropped on its edge (\emph{crumple}), five sheets dropped on a ball (\emph{stack}), the crumple on a finer mesh with a wider search radius (\emph{fine crumple}), and a sheet wrung by two ends (\emph{twist}).
+The solver is unmodified (10 substeps per frame, 4 iterations); only its contact list changes, and it searches twice per substep by default.
+After every frame a separate double-precision test counts penetrations, cloth edges that pass through a triangle they share no vertex with.
+Newton's own detector, which keeps every pair in range, never penetrates.
+
+Table~\ref{tab:vbd-closedloop} separates two regimes.
+On crumple and stack, where the search radius $r$ is below the mean edge length, \STNCHash{} and exact BVH8 with four slots stay penetration-free; \STNCMeshlet{} leaves a few penetrations in crumple.
+On fine crumple, where $r$ is about twice the mean edge length, and on twist, every four-slot detector penetrates in nearly every run, exact BVH8 included, so the slot budget is too small there.
+Twelve slots never penetrate in our runs; eight do so in one twist run.
+
+\emph{Searching more often} is a second remedy.
+Searching before every solver iteration (five times per substep) cuts fine crumple from 47 of 48 four-slot runs penetrating to 4 of 48, for 14--27\% more time per frame; exact BVH8 with 16 slots costs $2.2\times$ its four-slot time.
+It reduces twist penetrations by more than an order of magnitude but does not remove them.
+Repeating the \STNCHash{} search four times at the same positions still penetrates in 7 of 12 fine-crumple runs, so most of the benefit needs the cloth to move between searches.
+Each search also resets VBD's bound on vertex motion, so part of the benefit may come from the solver rather than from the fresher list.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Newton VBD closed loop (NVIDIA~A10, about 32{,}000 vertices).} Runs with any penetration out of all runs, with the worst run's peak count in parentheses; $r/h$ is the search radius over the mean edge length at rest. Crumple and stack run for 300 frames, fine crumple for 60 and twist for 1{,}000. ``Every iteration'' searches before each solver iteration instead of twice per substep. The last column is the fine-crumple frame time; Newton's is omitted because its contact buffers had to be enlarged for that scene (on crumple it takes 304\,ms, against 60--68\,ms with four slots).}
+  \label{tab:vbd-closedloop}
+  \small
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    \textbf{Detector (slots)} & \textbf{Crumple} & \textbf{Stack} & \textbf{Fine crumple} & \textbf{Twist} & \textbf{ms / frame} \\
+    & $r/h=0.55$ & $r/h=0.24$ & $r/h=1.97$ & $r/h=0.55$ & (fine crumple) \\
+    \midrule
+    Newton (all pairs) & 0 / 1 & 0 / 1 & 0 / 2 & 0 / 1 & --- \\
+    BVH8 exact (16) & 0 / 1 & 0 / 1 & 0 / 12 & 0 / 2 & 158 \\
+    BVH8 exact (12) & --- & --- & 0 / 12 & 0 / 2 & 127 \\
+    BVH8 exact (8) & 0 / 1 & 0 / 1 & 0 / 12 & 1 / 2 (2) & 101 \\
+    \midrule
+    BVH8 exact (4) & 0 / 3 & 0 / 3 & 11 / 12 (42) & 2 / 2 (469) & 71 \\
+    \STNCHash{} (4) & 0 / 3 & 0 / 3 & 12 / 12 (92) & 2 / 2 (673) & 66 \\
+    \STNCMeshlet{}, high recall (4) & 2 / 3 (8) & 0 / 3 & 12 / 12 (328) & 2 / 2 (807) & 64 \\
+    \STNCMeshlet{} (4) & 2 / 3 (8) & 0 / 3 & 12 / 12 (287) & 2 / 2 (757) & 64 \\
+    \midrule
+    \emph{Every iteration:} BVH8 exact (4) & 0 / 3 & 0 / 3 & 0 / 12 & 2 / 2 (15) & 90 \\
+    \emph{Every iteration:} \STNCHash{} (4) & 0 / 3 & 0 / 3 & 1 / 12 (8) & 2 / 2 (18) & 78 \\
+    \emph{Every iteration:} \STNCMeshlet{}, high recall (4) & 0 / 3 & 0 / 3 & 0 / 12 & 2 / 2 (36) & 74 \\
+    \emph{Every iteration:} \STNCMeshlet{} (4) & 0 / 3 & 0 / 3 & 3 / 12 (4) & 2 / 2 (22) & 72 \\
+    \midrule
+    No self-contact (control) & 1 / 1 & 1 / 1 & 1 / 1 & 1 / 1 & 10 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
