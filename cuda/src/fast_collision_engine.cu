@@ -213,7 +213,11 @@ public:
         config.query_radius = fcd_core_resolve_query_radius(config.query_radius);
         if (config.bvh_stride == 0u) config.bvh_stride = 1u;
 
+#ifdef FCD_BVH_TOP_K
+        bvhTopK = static_cast<int>(fcd_core_resolve_bvh_top_k(config.bvh_stride, FCD_BVH_TOP_K));
+#else
         bvhTopK = static_cast<int>(fcd_core_resolve_bvh_top_k(config.bvh_stride, 0u));
+#endif
         const uint32_t v = mesh.vertexCount;
         const uint32_t f = mesh.faceCount;
         const uint32_t e = mesh.edgeCount;

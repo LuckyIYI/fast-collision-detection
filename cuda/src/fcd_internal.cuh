@@ -15,6 +15,12 @@ static constexpr uint32_t CAND_K = FCD_CAND_K;
 static constexpr uint32_t HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
 static constexpr float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
 
+#ifdef FCD_EE_BOTH_SIDES
+static constexpr bool EE_BOTH_SIDES = true;
+#else
+static constexpr bool EE_BOTH_SIDES = false;
+#endif
+
 using StCudaParams = FcdStParams;
 using StFaceGeo = FcdStFaceGeo;
 using StEdgeGeo = FcdStEdgeGeo;

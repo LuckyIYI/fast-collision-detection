@@ -930,7 +930,7 @@ __device__ __forceinline__ bool evalEdgeCand(
     uint32_t oe, const StEdgeGeo* __restrict__ edgeGeo,
     StTop4& top
 ) {
-    if (top.d3 == 0.0f || oe == INVALID_ID || oe <= e || top.contains(oe)) return false;
+    if (top.d3 == 0.0f || oe == INVALID_ID || oe == e || (!EE_BOTH_SIDES && oe < e) || top.contains(oe)) return false;
     const float4 g0 = __ldg(&edgeGeo[oe].p0);
     const float4 g1 = __ldg(&edgeGeo[oe].p1);
     const uint32_t v0 = __float_as_uint(g0.w);
@@ -1220,7 +1220,8 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                 if (fe < e) {
                     laneSentRev = true;
                     atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
-                } else {
+                }
+                if (EE_BOTH_SIDES || fe >= e) {
                     dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
@@ -1242,7 +1243,8 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                     if (fe < e) {
                         laneSentRev = true;
                         atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + sub + k) & 3u)], e);
-                    } else {
+                    }
+                    if (EE_BOTH_SIDES || fe >= e) {
                         dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                     }
                 }
@@ -1290,7 +1292,8 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                         if (openSlot) {
                             atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
                         }
-                    } else {
+                    }
+                    if (EE_BOTH_SIDES || fe >= e) {
                         dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                     }
                 }
@@ -1321,7 +1324,8 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
             if (ne != INVALID_ID) {
                 if (ne < e) {
                     atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + sub) & 3u)], e);
-                } else {
+                }
+                if (EE_BOTH_SIDES || ne >= e) {
                     dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                 }
             }
@@ -1358,7 +1362,8 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
                     if (ne != INVALID_ID) {
                         if (ne < e) {
                             atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + j + sub) & 3u)], e);
-                        } else {
+                        }
+                        if (EE_BOTH_SIDES || ne >= e) {
                             dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                         }
                     }
@@ -1395,7 +1400,7 @@ __global__ void __launch_bounds__(128, !kFastMode ? 7 : 0) st_prop_ee_kernel(
         eeCandOut[e * CAND_STRIDE + sub] = outE;
     }
 
-    const uint32_t emitCnt = (active && outE != INVALID_ID && outE > e) ? 1u : 0u;
+    const uint32_t emitCnt = (active && outE != INVALID_ID && (EE_BOTH_SIDES || outE > e)) ? 1u : 0u;
     uint32_t dst = 0u;
     warpReserveSlots(emitCnt, pairCounts + 1, dst);
     if (emitCnt != 0u && dst < u.maxEePairs) {
@@ -1532,7 +1537,8 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                 const uint32_t fe = __ldg(faceEdges + f * 3u + ek);
                 if (fe < e) {
                     atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + fi + ek) & 3u)], e);
-                } else {
+                }
+                if (EE_BOTH_SIDES || fe >= e) {
                     dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
@@ -1571,7 +1577,8 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                     if (openSlot) {
                         atomicExch(&eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)], e);
                     }
-                } else {
+                }
+                if (EE_BOTH_SIDES || fe >= e) {
                     dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
@@ -1625,7 +1632,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                 const uint32_t s = lane / 3u;
                 const uint32_t k = lane - s * 3u;
                 const uint32_t fe = __ldg(faceEdges + __ldg(faceHashSlots + h0 * 8u + s) * 3u + k);
-                if (fe > e) {
+                if (EE_BOTH_SIDES || fe > e) {
                     dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                 }
             }
@@ -1636,7 +1643,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                     const uint32_t s = lane / 3u;
                     const uint32_t k = lane - s * 3u;
                     const uint32_t fe = __ldg(faceEdges + __ldg(faceHashSlots + h1 * 8u + s) * 3u + k);
-                    if (fe > e) {
+                    if (EE_BOTH_SIDES || fe > e) {
                         dirty |= evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, top);
                     }
                 }
@@ -1677,7 +1684,8 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                 if (ne != INVALID_ID) {
                     if (ne < e) {
                         atomicExch(&eeRevOut[ne * 4u + ((eeRevSlot + j + lane) & 3u)], e);
-                    } else {
+                    }
+                    if (EE_BOTH_SIDES || ne >= e) {
                         dirty = evalEdgeCand<kAdj>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, top);
                     }
                 }
@@ -1692,7 +1700,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
         if (lane < 4u) {
             eeCandOut[e * CAND_STRIDE + lane] = outE;
         }
-        const uint32_t emitCnt = (lane < 4u && outE != INVALID_ID && outE > e) ? 1u : 0u;
+        const uint32_t emitCnt = (lane < 4u && outE != INVALID_ID && (EE_BOTH_SIDES || outE > e)) ? 1u : 0u;
         uint32_t dst = 0u;
         warpReserveSlots(emitCnt, pairCounts + 1, dst);
         if (emitCnt != 0u && dst < u.maxEePairs) {

@@ -1148,7 +1148,7 @@ __device__ __forceinline__ void msTestEeCand(
     if (!doRevScatter && top.worst == 0.0f) return;
     const uint4 oInfo = __ldg(reordEdgeInfo + oe);
     const bool isHi = (oInfo.z > qe.origE);
-    if (!isHi && !doRevScatter) return;
+    if (!EE_BOTH_SIDES && !isHi && !doRevScatter) return;
     const uint32_t v0 = oInfo.x, v1 = oInfo.y;
     if (qe.u0 == v0 || qe.u0 == v1 || qe.u1 == v0 || qe.u1 == v1) return;
 
@@ -1158,14 +1158,14 @@ __device__ __forceinline__ void msTestEeCand(
     const float3 gap = f3_max(f3_max(f3_sub(qe.loP, f3_max(q0, q1)), f3_sub(f3_min(q0, q1), qe.hiP)), make_float3(0.0f, 0.0f, 0.0f));
     const float gap2 = f3_dot(gap, gap);
     if (!isHi) {
-        if (gap2 < revGateSq && eeRevOut) {
+        if (doRevScatter && gap2 < revGateSq && eeRevOut) {
             if (qe.stableHints) {
                 atomicMin(eeRevOut + oe * 4u + (revSlot & 3u), msEncodeHint(qe.re, qe.step));
             } else {
                 atomicExch(eeRevOut + oe * 4u + (revSlot & 3u), qe.re);
             }
         }
-        return;
+        if constexpr (!EE_BOTH_SIDES) return;
     }
     if (gap2 >= top.worst) return;
 
@@ -1341,7 +1341,7 @@ __device__ __forceinline__ void msEmitEeTop4(
         for (uint32_t k = 0u; k < 4u; ++k) {
             if (ids[k] != MS_INVALID_ID) {
                 const uint32_t o = __ldg(reordEdgeInfo + (ids[k] & MS_ID_MASK)).z;
-                if (o > origE) {
+                if (EE_BOTH_SIDES || o > origE) {
                     if (cnt == 0u) eB0 = o; else if (cnt == 1u) eB1 = o; else if (cnt == 2u) eB2 = o; else eB3 = o;
                     ++cnt;
                 }
@@ -1436,7 +1436,7 @@ __global__ void ms_query_ee_kernel(
                         prevF = fSlot;
                         const bool doScat = (fj <= 1u);
                         const uint4 fe4 = __ldg(meshletFaceReordEdges4 + fSlot);
-                        if (fe4.w <= origE && !doScat) continue;
+                        if (!EE_BOTH_SIDES && fe4.w <= origE && !doScat) continue;
                         const uint32_t rs = revSlot + ((qi + fj) & 3u);
                         msTestEeQuad(fe4, 3u, qe, u.edgeCount, u.vertexCount, revGateSq, rs, doScat, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
                     }
@@ -1524,7 +1524,8 @@ __global__ void ms_reuse_ee_kernel(
             const uint32_t vt1x = rawVt1.x & MS_ID_MASK;
             const uint4 fe0 = (vt0x < maxSlot) ? __ldg(meshletFaceReordEdges4 + vt0x) : make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
             const uint4 fe1 = (vt1x < maxSlot && vt1x != vt0x) ? __ldg(meshletFaceReordEdges4 + vt1x) : make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
-            const bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
+            const bool fe0Ok = EE_BOTH_SIDES ? vt0x < maxSlot : fe0.w > origE;
+            const bool fe1Ok = EE_BOTH_SIDES ? (vt1x < maxSlot && vt1x != vt0x) : fe1.w > origE;
             const bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
             const bool evenStep = ((curStep & 1u) == 0u);
 
@@ -1532,23 +1533,21 @@ __global__ void ms_reuse_ee_kernel(
             if (skip && (vt0x < maxSlot || vt1x < maxSlot)) {
                 const uint32_t vt0y = rawVt0.y & MS_ID_MASK;
                 const uint32_t vt1y = rawVt1.y & MS_ID_MASK;
-                skip = (vt0y >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0y).w <= origE)
-                    && (vt1y >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1y).w <= origE);
+                const auto noTargets = [&](uint32_t slot) {
+                    return slot >= maxSlot || (!EE_BOTH_SIDES && __ldg(meshletFaceReordEdges4 + slot).w <= origE);
+                };
+                skip = noTargets(vt0y) && noTargets(vt1y);
                 if constexpr (HIGH_RECALL) {
                     if (skip) {
                         const uint32_t vt0Third = (evenStep ? rawVt0.z : rawVt0.w) & MS_ID_MASK;
                         const uint32_t vt1Third = (evenStep ? rawVt1.z : rawVt1.w) & MS_ID_MASK;
-                        skip = (vt0Third >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0Third).w <= origE)
-                            && (vt1Third >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1Third).w <= origE);
+                        skip = noTargets(vt0Third) && noTargets(vt1Third);
                     }
                 } else {
                     if (skip) {
                         const uint32_t vt0z = rawVt0.z & MS_ID_MASK, vt0w = rawVt0.w & MS_ID_MASK;
                         const uint32_t vt1z = rawVt1.z & MS_ID_MASK, vt1w = rawVt1.w & MS_ID_MASK;
-                        skip = (vt0z >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0z).w <= origE)
-                            && (vt0w >= maxSlot || __ldg(meshletFaceReordEdges4 + vt0w).w <= origE)
-                            && (vt1z >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1z).w <= origE)
-                            && (vt1w >= maxSlot || __ldg(meshletFaceReordEdges4 + vt1w).w <= origE);
+                        skip = noTargets(vt0z) && noTargets(vt0w) && noTargets(vt1z) && noTargets(vt1w);
                     }
                 }
             }
@@ -1596,7 +1595,7 @@ __global__ void ms_reuse_ee_kernel(
                         prevF = fSlot;
                         const bool doScat = HIGH_RECALL && ((fj == 0u) || (fj == 1u && evenStep));
                         uint4 fe = (fSlot == vt0x) ? fe0 : ((fSlot == vt1x) ? fe1 : __ldg(meshletFaceReordEdges4 + fSlot));
-                        if (fe.w <= origE && !doScat) continue;
+                        if (!EE_BOTH_SIDES && fe.w <= origE && !doScat) continue;
                         if (qi == 1u && fj == 0u && fe0Ok) {
                             if (fe.x == fe0.x || fe.x == fe0.y || fe.x == fe0.z) fe.x = MS_INVALID_ID;
                             if (fe.y == fe0.x || fe.y == fe0.y || fe.y == fe0.z) fe.y = MS_INVALID_ID;
@@ -2503,7 +2502,7 @@ MeshletKnnCuda::MeshletKnnCuda(
             for (uint32_t r1v : ring1) {
                 if (r1v == a || r1v == b) continue;
                 for (uint32_t candOrigE : origVertEdges[r1v]) {
-                    if (candOrigE <= origE) continue;
+                    if (candOrigE == origE || (!EE_BOTH_SIDES && candOrigE < origE)) continue;
                     const uint32_t ea = mesh.edges[candOrigE * 2u], eb = mesh.edges[candOrigE * 2u + 1u];
                     if (ea == a || ea == b || eb == a || eb == b) continue;
                     if (vMark1[ea] == stamp && vMark1[eb] == stamp) {
@@ -2540,7 +2539,7 @@ MeshletKnnCuda::MeshletKnnCuda(
         auto scanRing2 = [&](bool bothInRing2) {
             for (uint32_t r2i : ring2) {
                 for (uint32_t candOrigE : origVertEdges[r2i]) {
-                    if (candOrigE <= origE) continue;
+                    if (candOrigE == origE || (!EE_BOTH_SIDES && candOrigE < origE)) continue;
                     const uint32_t ea = mesh.edges[candOrigE * 2u], eb = mesh.edges[candOrigE * 2u + 1u];
                     if (bothInRing2 ? (vMark2[ea] != stamp || vMark2[eb] != stamp)
                                     : (vMark1[ea] == stamp || vMark1[eb] == stamp)) continue;
