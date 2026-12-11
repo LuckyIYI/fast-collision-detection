@@ -10,8 +10,12 @@
 namespace fcd {
 
 static constexpr uint32_t INVALID_ID = FCD_INVALID_ID;
-static constexpr uint32_t CAND_STRIDE = FCD_CAND_STRIDE;
-static constexpr uint32_t CAND_K = FCD_CAND_K;
+#ifndef FCD_ST_KNN_SLOTS
+#define FCD_ST_KNN_SLOTS FCD_CAND_K
+#endif
+static_assert(FCD_ST_KNN_SLOTS == 4 || FCD_ST_KNN_SLOTS == 8,
+              "CUDA ST-KNN supports four or eight slots");
+static constexpr uint32_t CAND_STRIDE = FCD_ST_KNN_SLOTS;
 static constexpr uint32_t HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
 static constexpr float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
 

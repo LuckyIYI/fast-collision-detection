@@ -221,10 +221,10 @@ public:
         const uint32_t v = mesh.vertexCount;
         const uint32_t f = mesh.faceCount;
         const uint32_t e = mesh.edgeCount;
-        // st-knn emits up to 4 pairs per query, bvh8 up to bvhTopK (>= 4). Size for the
-        // larger regardless of the starting backend so fcd_set_backend can't overflow.
-        maxVtPairs = fcd_core_resolve_max_pairs(v, config.max_vt_pairs, static_cast<uint32_t>(bvhTopK));
-        maxEePairs = fcd_core_resolve_max_pairs(e, config.max_ee_pairs, static_cast<uint32_t>(bvhTopK));
+        // Size for the largest backend so fcd_set_backend can reuse the output buffers.
+        const uint32_t pairSlots = std::max(CAND_STRIDE, static_cast<uint32_t>(bvhTopK));
+        maxVtPairs = fcd_core_resolve_max_pairs(v, config.max_vt_pairs, pairSlots);
+        maxEePairs = fcd_core_resolve_max_pairs(e, config.max_ee_pairs, pairSlots);
 
         int devCount = 0;
         if (cudaGetDeviceCount(&devCount) != cudaSuccess || devCount <= 0) return;
@@ -288,14 +288,16 @@ public:
         // ST-kNN step rewrites all of it before reading, so it is left uninitialised.
         d_stFaceGeo     = allocDevice<StFaceGeo>(std::max<uint32_t>(1u, f));
         d_stEdgeGeo     = allocDevice<StEdgeGeo>(std::max<uint32_t>(1u, e));
-        d_vtCandA       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
-        d_vtCandB       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
-        d_eeCandA       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
-        d_eeCandB       = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
-        d_vtRevA        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
-        d_vtRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(v) * 4u));
-        d_eeRevA        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
-        d_eeRevB        = allocDevice<uint32_t>(std::max<size_t>(1, static_cast<size_t>(e) * 4u));
+        const size_t vtSlots = std::max<size_t>(1, static_cast<size_t>(v) * CAND_STRIDE);
+        const size_t eeSlots = std::max<size_t>(1, static_cast<size_t>(e) * CAND_STRIDE);
+        d_vtCandA       = allocDevice<uint32_t>(vtSlots);
+        d_vtCandB       = allocDevice<uint32_t>(vtSlots);
+        d_eeCandA       = allocDevice<uint32_t>(eeSlots);
+        d_eeCandB       = allocDevice<uint32_t>(eeSlots);
+        d_vtRevA        = allocDevice<uint32_t>(vtSlots);
+        d_vtRevB        = allocDevice<uint32_t>(vtSlots);
+        d_eeRevA        = allocDevice<uint32_t>(eeSlots);
+        d_eeRevB        = allocDevice<uint32_t>(eeSlots);
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
         // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
         d_stDoHashFlag    = allocZeroDevice<uint32_t>(6);
@@ -632,8 +634,8 @@ public:
     bool reset() {
         ScopedCudaDevice guard(deviceId);
         if (!guard.ok) return false;
-        const size_t vtBytes = std::max<size_t>(1, static_cast<size_t>(mesh.vertexCount) * 4u) * sizeof(uint32_t);
-        const size_t eeBytes = std::max<size_t>(1, static_cast<size_t>(mesh.edgeCount) * 4u) * sizeof(uint32_t);
+        const size_t vtBytes = std::max<size_t>(1, static_cast<size_t>(mesh.vertexCount) * CAND_STRIDE) * sizeof(uint32_t);
+        const size_t eeBytes = std::max<size_t>(1, static_cast<size_t>(mesh.edgeCount) * CAND_STRIDE) * sizeof(uint32_t);
         bool ok = true;
         ok = cudaOk(cudaMemsetAsync(d_vtCandA, 0xFF, vtBytes, stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_vtCandB, 0xFF, vtBytes, stream)) && ok;
