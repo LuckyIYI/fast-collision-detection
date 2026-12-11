@@ -27,7 +27,7 @@ case "${FCD_ST_KNN_SLOTS:-4}" in
             echo "FCD_ST_KNN_SLOTS=8 requires FCD_CUDA_NEDO=1" >&2
             exit 2
         fi
-        OUT_DIR=".build/cuda-nedo-k8"
+        OUT_DIR="${OUT_DIR}-k8"
         EXTRA_FLAGS+=(-DFCD_ST_KNN_SLOTS=8)
         ;;
     *) echo "FCD_ST_KNN_SLOTS must be 4 or 8" >&2; exit 2 ;;

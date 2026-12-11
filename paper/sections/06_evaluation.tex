@@ -200,7 +200,7 @@ construction, and repeating the \STNC{} query two or four times per call (consec
 search quality. The scene is dense: within the contact radius, 57\% of edges have more than eight partners and 30\%
 more than sixteen. Eight slots reduce the failure rate but do not remove it (5 of 60 runs, all after step 3{,}600,
 where the partner-count tail is widest).
-On one H100 the detector costs 0.22, 0.42 and 0.52\,ms per step for \STNC{} with 4 and 8 slots and exact BVH8 with
+On one H100 detection alone (before the pairs are converted to NeDO's lists) costs 0.22, 0.42 and 0.52\,ms per step for \STNC{} with 4 and 8 slots and exact BVH8 with
 16 slots, against about 5.5\,ms for the whole solver step; in this contact-dense regime exact Top-16 is the
 configuration we recommend.
 

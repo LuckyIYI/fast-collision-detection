@@ -29,8 +29,8 @@ solver's 1-ring and outside the 8 mm radius. The number of slots is fixed when t
 import argparse
 import ctypes
 import json
-import os
 from pathlib import Path
+import shutil
 import sys
 import time
 from unittest.mock import patch
@@ -44,7 +44,15 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "python"))
 DEFAULT_SLOTS = {"bvh8": 16, "st-knn": 4}
-RADIUS = 0.008
+
+
+def build_dir(detector, slots):
+    """Output directory of scripts/build_cuda.sh for this detector and slot count."""
+    if detector == "st-knn" and slots == 8:
+        return ".build/cuda-nedo-k8"
+    if detector == "bvh8" and slots != 16:
+        return f".build/cuda-nedo-bvh{slots}"
+    return ".build/cuda-nedo"
 
 
 @wp.kernel
@@ -163,7 +171,7 @@ def make_query_class(fc, lib, backend, slots, spans):
                 query_radius=radius, bvh_stride=1, max_vt_pairs=self.max_vt, max_ee_pairs=self.max_ee)
 
             # Match edge IDs by their unordered vertex endpoints.
-            n_a, n_b = np.sort(edges, axis=1).T
+            n_a, n_b = np.sort(edges.astype(np.int64), axis=1).T
             keys = n_a * nv + n_b
             order = np.argsort(keys)
             f_a, f_b = np.sort(self.fcd.edges.astype(np.int64), axis=1).T
@@ -224,7 +232,10 @@ def make_query_class(fc, lib, backend, slots, spans):
                 raise RuntimeError(f"fcd_nedo_convert returned {status}")
 
         def pairs(self, summary, contact_pairs):
-            nvt, _, nee, _ = summary
+            # The adapter stores pair-buffer overflow flags in NeDO's unused grid row maxima.
+            nvt, vt_overflow, nee, ee_overflow = (int(x) for x in summary)
+            if vt_overflow or ee_overflow:
+                raise RuntimeError(f"FastCollision pair buffers overflowed (VT {vt_overflow}, EE {ee_overflow})")
             v, f, a, b = self.out
             return contact_pairs(v[:nvt].clone(), f[:nvt].clone(), a[:nee].clone(), b[:nee].clone())
 
@@ -249,7 +260,7 @@ def rollout(args, config, out):
     from nedo.solver.solver import Solver
     from nedo.state import ContactPairs
 
-    spans, step_ms, detect_ms = [], [], []
+    spans, step_ms, detect_ms, fcd_calls = [], [], [], [0]
     original_step_many = Solver.step_many
     original_collect = collision_hash.Detector.collect_pairs
 
@@ -258,6 +269,7 @@ def rollout(args, config, out):
         start = time.perf_counter()
         result = original_step_many(self, state, controls, **kwargs)
         torch.cuda.synchronize()
+        fcd_calls[0] += len(spans)
         step_ms.extend([(time.perf_counter() - start) * 1e3 / len(controls)] * len(controls))
         detect_ms.extend([sum(b.elapsed_time(e) for b, e in spans) / len(controls)] * len(controls))
         spans.clear()
@@ -285,8 +297,10 @@ def rollout(args, config, out):
     result = json.loads((out / "result.json").read_text())
     if result["status"] != "complete":
         raise RuntimeError(f"Incomplete NeDO rollout: {result}")
+    if args.detector != "grid" and fcd_calls[0] == 0:
+        raise RuntimeError("FastCollision never ran; NeDO's own detector did")
     skip = min(200, len(step_ms) // 4)
-    return {"steps": result["steps"], "step_ms_median": float(np.median(step_ms[skip:])),
+    return {"steps": result["steps"], "fcd_calls": fcd_calls[0], "step_ms_median": float(np.median(step_ms[skip:])),
             "detect_ms_median": float(np.median(detect_ms[skip:])) if args.detector != "grid" else None}
 
 
@@ -305,41 +319,53 @@ def main():
     args.slots = args.slots or DEFAULT_SLOTS.get(args.detector)
     if args.slots not in {"bvh8": (4, 8, 16), "st-knn": (4, 8), "grid": (None,)}[args.detector]:
         parser.error(f"unsupported slot count for {args.detector}")
-    if args.lib is None:
-        build = ".build/cuda-nedo"
-        if args.detector == "st-knn" and args.slots == 8:
-            build += "-k8"
-        elif args.detector == "bvh8" and args.slots != 16:
-            build += f"-bvh{args.slots}"
-        args.lib = ROOT / build / "libFastCollisionCUDA.so"
     if args.detector != "grid":
-        args.lib = args.lib.resolve(strict=True)
+        # The slot count is fixed at build time, so the library must come from the matching build.
+        expected = ROOT / build_dir(args.detector, args.slots)
+        args.lib = (args.lib or expected / "libFastCollisionCUDA.so").resolve(strict=True)
+        if args.lib.parent.name != expected.name:
+            parser.error(f"--detector {args.detector} --slots {args.slots} needs a library from {expected.name}, "
+                         f"got {args.lib}")
     sys.path.insert(0, str(args.nedo))
-    os.environ.setdefault("PYTHONHASHSEED", "0")
     tag = args.detector if args.detector == "grid" else f"{args.detector}-{args.slots}"
     args.output.mkdir(parents=True, exist_ok=True)
     config = write_config(args.nedo, args.output)
 
+    # A run fails if it ever crosses, has a non-finite frame (the cloth blew up) or aborts.
     runs = []
     for i in range(args.runs):
         out = args.output / f"{tag}-run{i}"
-        row = rollout(args, config, out)
-        npz = np.load(out / "rollout.npz")
-        per_frame = count_crossings(npz["positions"], npz["faces"])
-        row.update(run=i, max_crossings=int(per_frame.max()), nonfinite_frames=int((per_frame < 0).sum()),
-                   first_crossing_step=int(npz["saved_steps"][np.argmax(per_frame > 0)]) if (per_frame > 0).any() else None)
-        if not args.keep_frames:
-            (out / "rollout.npz").unlink()
+        if out.exists():
+            shutil.rmtree(out)
+        try:
+            row = rollout(args, config, out)
+        except Exception as error:  # A solver blow-up can surface as any exception; record it and go on.
+            row = {"run": i, "status": "aborted", "error": f"{type(error).__name__}: {error}"}
+        else:
+            npz = np.load(out / "rollout.npz")
+            per_frame = count_crossings(npz["positions"], npz["faces"])
+            crossed = per_frame > 0
+            row.update(run=i, status="complete", max_crossings=int(per_frame.max(initial=0)),
+                       nonfinite_frames=int((per_frame < 0).sum()),
+                       first_crossing_step=int(npz["saved_steps"][np.argmax(crossed)]) if crossed.any() else None)
+            if not args.keep_frames:
+                (out / "rollout.npz").unlink()
         runs.append(row)
         print(json.dumps(row), flush=True)
 
-    crossing = sum(r["max_crossings"] > 0 for r in runs)
-    summary = {"detector": args.detector, "slots": args.slots, "gpu": torch.cuda.get_device_name(),
-               "runs": len(runs), "runs_crossing": crossing,
-               "worst_run_max_crossings": max(r["max_crossings"] for r in runs), "per_run": runs}
-    (args.output / f"{tag}-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"{tag}: {crossing}/{len(runs)} runs cross, worst max "
-          f"{summary['worst_run_max_crossings']} on {summary['gpu']}")
+        done = [r for r in runs if r["status"] == "complete"]
+        summary = {"detector": args.detector, "slots": args.slots, "gpu": torch.cuda.get_device_name(),
+                   "runs": len(runs), "runs_crossing": sum(r["max_crossings"] > 0 for r in done),
+                   "runs_nonfinite": sum(r["nonfinite_frames"] > 0 for r in done),
+                   "runs_aborted": len(runs) - len(done),
+                   "worst_run_max_crossings": max((r["max_crossings"] for r in done), default=None),
+                   "per_run": runs}
+        summary["runs_failed"] = sum(r["status"] != "complete" or r["max_crossings"] > 0 or r["nonfinite_frames"] > 0
+                                     for r in runs)
+        (args.output / f"{tag}-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"{tag}: {summary['runs_crossing']}/{len(runs)} runs cross ({summary['runs_nonfinite']} with non-finite "
+          f"frames, {summary['runs_aborted']} aborted), worst max {summary['worst_run_max_crossings']} "
+          f"on {summary['gpu']}")
 
 
 if __name__ == "__main__":
