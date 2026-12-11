@@ -232,22 +232,8 @@ inline void msTop4PromoteTop2(thread Top4& t) {
 
 // Promote closest non-local entry into slot 0 (falling back to closest overall) so
 // neighbor propagation carries non-local contacts across reuse steps.
-inline void msTop4PromoteTop4(thread Top4& t) {
-    msTop4PromoteTop2(t);
-    if (t.b3 != MS_INVALID_ID && t.d3 < t.d2) { uint tb = t.b2; float td = t.d2; t.b2 = t.b3; t.d2 = t.d3; t.b3 = tb; t.d3 = td; }
-    if (t.b4 != MS_INVALID_ID && t.d4 < t.d2) { uint tb = t.b2; float td = t.d2; t.b2 = t.b4; t.d2 = t.d4; t.b4 = tb; t.d4 = td; }
-    if (t.b5 != MS_INVALID_ID && t.d5 < t.d2) { uint tb = t.b2; float td = t.d2; t.b2 = t.b5; t.d2 = t.d5; t.b5 = tb; t.d5 = td; }
-    if (t.b6 != MS_INVALID_ID && t.d6 < t.d2) { uint tb = t.b2; float td = t.d2; t.b2 = t.b6; t.d2 = t.d6; t.b6 = tb; t.d6 = td; }
-    if (t.b7 != MS_INVALID_ID && t.d7 < t.d2) { uint tb = t.b2; float td = t.d2; t.b2 = t.b7; t.d2 = t.d7; t.b7 = tb; t.d7 = td; }
-    if (t.b4 != MS_INVALID_ID && t.d4 < t.d3) { uint tb = t.b3; float td = t.d3; t.b3 = t.b4; t.d3 = t.d4; t.b4 = tb; t.d4 = td; }
-    if (t.b5 != MS_INVALID_ID && t.d5 < t.d3) { uint tb = t.b3; float td = t.d3; t.b3 = t.b5; t.d3 = t.d5; t.b5 = tb; t.d5 = td; }
-    if (t.b6 != MS_INVALID_ID && t.d6 < t.d3) { uint tb = t.b3; float td = t.d3; t.b3 = t.b6; t.d3 = t.d6; t.b6 = tb; t.d6 = td; }
-    if (t.b7 != MS_INVALID_ID && t.d7 < t.d3) { uint tb = t.b3; float td = t.d3; t.b3 = t.b7; t.d3 = t.d7; t.b7 = tb; t.d7 = td; }
-    msUpdateWorst(t);
-}
-
 inline void msPromoteDiverseSlot0(thread Top4& t, float r2) {
-    msTop4PromoteTop4(t);
+    msTop4PromoteBest(t);
     if (t.b0 != MS_INVALID_ID && (t.b0 & MS_LOCAL_BIT) != 0u) {
         uint bestNl = 0u;
         float bestD = r2;
