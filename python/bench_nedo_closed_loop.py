@@ -46,6 +46,10 @@ sys.path.insert(0, str(ROOT / "python"))
 DEFAULT_SLOTS = {"bvh8": 16, "st-knn": 4}
 
 
+class FatalBenchError(RuntimeError):
+    """A broken benchmark setup rather than a failed rollout; it stops the batch."""
+
+
 def build_dir(detector, slots):
     """Output directory of scripts/build_cuda.sh for this detector and slot count."""
     if detector == "st-knn" and slots == 8:
@@ -235,7 +239,7 @@ def make_query_class(fc, lib, backend, slots, spans):
             # The adapter stores pair-buffer overflow flags in NeDO's unused grid row maxima.
             nvt, vt_overflow, nee, ee_overflow = (int(x) for x in summary)
             if vt_overflow or ee_overflow:
-                raise RuntimeError(f"FastCollision pair buffers overflowed (VT {vt_overflow}, EE {ee_overflow})")
+                raise FatalBenchError(f"FastCollision pair buffers overflowed (VT {vt_overflow}, EE {ee_overflow})")
             v, f, a, b = self.out
             return contact_pairs(v[:nvt].clone(), f[:nvt].clone(), a[:nee].clone(), b[:nee].clone())
 
@@ -298,7 +302,7 @@ def rollout(args, config, out):
     if result["status"] != "complete":
         raise RuntimeError(f"Incomplete NeDO rollout: {result}")
     if args.detector != "grid" and fcd_calls[0] == 0:
-        raise RuntimeError("FastCollision never ran; NeDO's own detector did")
+        raise FatalBenchError("FastCollision never ran; NeDO's own detector did")
     skip = min(200, len(step_ms) // 4)
     return {"steps": result["steps"], "fcd_calls": fcd_calls[0], "step_ms_median": float(np.median(step_ms[skip:])),
             "detect_ms_median": float(np.median(detect_ms[skip:])) if args.detector != "grid" else None}
@@ -311,7 +315,7 @@ def main():
                         help="grid is NeDO's own untruncated detector")
     parser.add_argument("--slots", type=int, help="slots per query; must match the build (default 16 / 4)")
     parser.add_argument("--lib", type=Path, help="library built with FCD_CUDA_NEDO=1 (default: matching .build dir)")
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=3, choices=range(1, 1001), metavar="N")
     parser.add_argument("--output", type=Path, default=Path("nedo_closed_loop"))
     parser.add_argument("--keep-frames", action="store_true", help="keep each run's rollout.npz")
     args = parser.parse_args()
@@ -339,7 +343,11 @@ def main():
             shutil.rmtree(out)
         try:
             row = rollout(args, config, out)
+        except FatalBenchError:
+            raise
         except Exception as error:  # A solver blow-up can surface as any exception; record it and go on.
+            if "CUDA" in str(error) or "cuda" in type(error).__name__.lower():
+                raise  # A CUDA error leaves the context unusable for the remaining runs.
             row = {"run": i, "status": "aborted", "error": f"{type(error).__name__}: {error}"}
         else:
             npz = np.load(out / "rollout.npz")
