@@ -4,6 +4,7 @@
 #include "collision_mesh.hpp"
 #include "fcd_internal.cuh"
 #include "meshlet_knn.cuh"
+#include "meshlet_ccd.cuh"
 
 #include <algorithm>
 #include <cassert>
@@ -181,8 +182,19 @@ public:
     uint4*       d_gridPrevVt = nullptr;
     uint4*       d_gridPrevEe = nullptr;
 
-    // Meshlet-kNN state (lazily constructed on first use)
+    // Meshlet-kNN & Meshlet-CCD state (lazily constructed on first use)
     std::unique_ptr<MeshletKnnCuda> meshletKnn;
+    std::unique_ptr<MeshletCcdCuda> meshletCcd;
+    float*    d_standalonePos1 = nullptr;
+    uint32_t* d_ccdVtV = nullptr;
+    uint32_t* d_ccdVtF = nullptr;
+    uint32_t* d_ccdEe0 = nullptr;
+    uint32_t* d_ccdEe1 = nullptr;
+    uint32_t* d_ccdCounters = nullptr;
+    uint32_t  ccdVtCap = 0;
+    uint32_t  ccdEeCap = 0;
+    FcdCcdMode ccdMode = FCD_CCD_MODE_ST_HULL;
+    uint32_t  lastCcdActivePairs = 0;
 
     // Standalone synchronous buffers + stream + events
     float*    d_standalonePos = nullptr;
@@ -492,6 +504,12 @@ public:
         cudaFree(d_gridPrevVt);
         cudaFree(d_gridPrevEe);
         cudaFree(d_standalonePos);
+        cudaFree(d_standalonePos1);
+        cudaFree(d_ccdVtV);
+        cudaFree(d_ccdVtF);
+        cudaFree(d_ccdEe0);
+        cudaFree(d_ccdEe1);
+        cudaFree(d_ccdCounters);
         cudaFree(d_standaloneVtV);
         cudaFree(d_standaloneVtF);
         cudaFree(d_standaloneEe0);
@@ -671,6 +689,7 @@ public:
         stepCounter = 0u;
         stDetectCount = 0u;
         bvhDetectCount = 0u;
+        if (meshletCcd) meshletCcd->reset(stream);
         return ok;
     }
 
@@ -928,6 +947,143 @@ public:
         }
         return 0;
     }
+
+    uint32_t ccdActivePairCapacity() {
+        if (!meshletCcd) meshletCcd = std::make_unique<MeshletCcdCuda>(mesh);
+        return meshletCcd ? meshletCcd->activePairCapacity() : 0u;
+    }
+
+    bool reserveCcdActivePairs(uint32_t minPairs) {
+        if (!meshletCcd) meshletCcd = std::make_unique<MeshletCcdCuda>(mesh);
+        return meshletCcd && meshletCcd->reserveActivePairs(minPairs);
+    }
+
+    bool ensureCcdOutputCapacities(uint32_t vtCap, uint32_t eeCap) {
+        if (vtCap > ccdVtCap) {
+            const uint32_t doubled = (ccdVtCap <= UINT32_MAX / 2u) ? (ccdVtCap * 2u) : vtCap;
+            const uint32_t target = std::max(vtCap, doubled);
+            uint32_t* newV = allocDevice<uint32_t>(target);
+            uint32_t* newF = allocDevice<uint32_t>(target);
+            if (!newV || !newF) {
+                cudaFree(newV);
+                cudaFree(newF);
+                return false;
+            }
+            cudaFree(d_ccdVtV);
+            cudaFree(d_ccdVtF);
+            d_ccdVtV = newV;
+            d_ccdVtF = newF;
+            ccdVtCap = target;
+        }
+        if (eeCap > ccdEeCap) {
+            const uint32_t doubled = (ccdEeCap <= UINT32_MAX / 2u) ? (ccdEeCap * 2u) : eeCap;
+            const uint32_t target = std::max(eeCap, doubled);
+            uint32_t* new0 = allocDevice<uint32_t>(target);
+            uint32_t* new1 = allocDevice<uint32_t>(target);
+            if (!new0 || !new1) {
+                cudaFree(new0);
+                cudaFree(new1);
+                return false;
+            }
+            cudaFree(d_ccdEe0);
+            cudaFree(d_ccdEe1);
+            d_ccdEe0 = new0;
+            d_ccdEe1 = new1;
+            ccdEeCap = target;
+        }
+        return true;
+    }
+
+    int32_t encodeDetectCCD(
+        const float* d_pos0, const float* d_pos1, float queryRadius,
+        uint32_t* d_vtV, uint32_t* d_vtF, uint32_t* d_ee0, uint32_t* d_ee1,
+        uint32_t* d_counters, uint32_t capVt, uint32_t capEe, cudaStream_t s
+    ) {
+        if (std::isnan(queryRadius)) return FCD_STATUS_ERROR;
+        if (!meshletCcd) meshletCcd = std::make_unique<MeshletCcdCuda>(mesh);
+        float qR = (queryRadius >= 0.0f) ? queryRadius : config.query_radius;
+        cudaError_t err = meshletCcd->encodeDetectCCD(
+            d_pos0, d_pos1, qR, static_cast<uint32_t>(ccdMode),
+            d_vtV, d_vtF, d_ee0, d_ee1, d_counters, capVt, capEe, s);
+        return cudaOk(err) ? 1 : FCD_STATUS_ERROR;
+    }
+
+    int32_t detectCCDRaw(
+        const float* pos0Ptr, const float* pos1Ptr, float queryRadius,
+        uint32_t* outVtV, uint32_t* outVtF, uint32_t* outEe0, uint32_t* outEe1,
+        uint32_t vtCap, uint32_t eeCap, FcdDetectStats* outStats
+    ) {
+        if (std::isnan(queryRadius)) return FCD_STATUS_ERROR;
+        if ((outVtV == nullptr) != (outVtF == nullptr)) return FCD_STATUS_ERROR;
+        if ((outEe0 == nullptr) != (outEe1 == nullptr)) return FCD_STATUS_ERROR;
+
+        const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);
+        if (!d_standalonePos1) d_standalonePos1 = allocDevice<float>(static_cast<size_t>(mesh.vertexCount) * 3u);
+        if (!d_ccdCounters) d_ccdCounters = allocZeroDevice<uint32_t>(4);
+        if (!d_standalonePos1 || !d_ccdCounters) return FCD_STATUS_ERROR;
+
+        const uint32_t writeVtCap = (outVtV && outVtF) ? vtCap : 0u;
+        const uint32_t writeEeCap = (outEe0 && outEe1) ? eeCap : 0u;
+        if (!ensureCcdOutputCapacities(writeVtCap, writeEeCap)) return FCD_STATUS_ERROR;
+        if (!meshletCcd) meshletCcd = std::make_unique<MeshletCcdCuda>(mesh);
+
+        if (!cudaOk(cudaMemcpyAsync(d_standalonePos, pos0Ptr, posBytes, cudaMemcpyHostToDevice, stream)) ||
+            !cudaOk(cudaMemcpyAsync(d_standalonePos1, pos1Ptr, posBytes, cudaMemcpyHostToDevice, stream))) {
+            return FCD_STATUS_ERROR;
+        }
+
+        uint32_t hCnt[3] = {0u, 0u, 0u};
+        double gpuMs = 0.0;
+        while (true) {
+            const uint32_t curActiveCap = meshletCcd->activePairCapacity();
+            cudaEventRecord(evStart, stream);
+            int32_t rc = encodeDetectCCD(
+                d_standalonePos, d_standalonePos1, queryRadius,
+                writeVtCap > 0u ? d_ccdVtV : nullptr,
+                writeVtCap > 0u ? d_ccdVtF : nullptr,
+                writeEeCap > 0u ? d_ccdEe0 : nullptr,
+                writeEeCap > 0u ? d_ccdEe1 : nullptr,
+                d_ccdCounters, writeVtCap, writeEeCap, stream
+            );
+            cudaEventRecord(evStop, stream);
+            cudaMemcpyAsync(hCnt, d_ccdCounters, 3 * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+            if (!cudaOk(cudaStreamSynchronize(stream)) || rc < 0) return FCD_STATUS_ERROR;
+
+            float ms = 0.0f;
+            cudaEventElapsedTime(&ms, evStart, evStop);
+            gpuMs = static_cast<double>(ms);
+
+            if (hCnt[2] > curActiveCap) {
+                if (!meshletCcd->reserveActivePairs(hCnt[2])) return FCD_STATUS_ERROR;
+                continue;
+            }
+            break;
+        }
+
+        const uint32_t totalVt = hCnt[0];
+        const uint32_t totalEe = hCnt[1];
+        lastCcdActivePairs = hCnt[2];
+        const uint32_t writtenVt = std::min(totalVt, vtCap);
+        const uint32_t writtenEe = std::min(totalEe, eeCap);
+        if (outVtV && outVtF && writtenVt > 0u) {
+            if (!cudaOk(cudaMemcpy(outVtV, d_ccdVtV, writtenVt * sizeof(uint32_t), cudaMemcpyDeviceToHost)) ||
+                !cudaOk(cudaMemcpy(outVtF, d_ccdVtF, writtenVt * sizeof(uint32_t), cudaMemcpyDeviceToHost))) {
+                return FCD_STATUS_ERROR;
+            }
+        }
+        if (outEe0 && outEe1 && writtenEe > 0u) {
+            if (!cudaOk(cudaMemcpy(outEe0, d_ccdEe0, writtenEe * sizeof(uint32_t), cudaMemcpyDeviceToHost)) ||
+                !cudaOk(cudaMemcpy(outEe1, d_ccdEe1, writtenEe * sizeof(uint32_t), cudaMemcpyDeviceToHost))) {
+                return FCD_STATUS_ERROR;
+            }
+        }
+        if (outStats) {
+            outStats->vt_count = totalVt;
+            outStats->ee_count = totalEe;
+            outStats->gpu_ms = gpuMs;
+        }
+        return (totalVt > vtCap || totalEe > eeCap) ? FCD_STATUS_BUFFER_OVERFLOW : FCD_STATUS_OK;
+    }
 };
 
 } // namespace fcd
@@ -1052,6 +1208,80 @@ FCD_API int32_t fcd_cuda_encode_detect(
         d_positions, query_radius, d_vt_v, d_vt_f, d_ee_0, d_ee_1,
         d_counters, override_max_vt, override_max_ee, stream
     );
+}
+
+FCD_API void fcd_set_ccd_mode(FcdDetector* det, FcdCcdMode mode) {
+    if (!det || !det->engine) return;
+    if (mode >= FCD_CCD_MODE_ST_HULL && mode <= FCD_CCD_MODE_ROOT_GJK) {
+        det->engine->ccdMode = mode;
+    }
+}
+
+FCD_API FcdCcdMode fcd_get_ccd_mode(const FcdDetector* det) {
+    if (!det || !det->engine) return FCD_CCD_MODE_ST_HULL;
+    return det->engine->ccdMode;
+}
+
+FCD_API uint32_t fcd_ccd_last_active_pairs(const FcdDetector* det) {
+    if (!det || !det->engine) return 0u;
+    return det->engine->lastCcdActivePairs;
+}
+
+FCD_API uint32_t fcd_ccd_active_pair_capacity(FcdDetector* det) {
+    if (!det || !det->engine) return 0u;
+    return det->engine->ccdActivePairCapacity();
+}
+
+FCD_API int32_t fcd_ccd_reserve_active_pairs(FcdDetector* det, uint32_t min_active_pairs) {
+    if (!det || !det->engine) return FCD_STATUS_ERROR;
+    return det->engine->reserveCcdActivePairs(min_active_pairs) ? FCD_STATUS_OK : FCD_STATUS_ERROR;
+}
+
+FCD_API int32_t fcd_detect_ccd(
+    FcdDetector* det,
+    const float* positions0,
+    const float* positions1,
+    float query_radius,
+    uint32_t* out_vt_v,
+    uint32_t* out_vt_f,
+    uint32_t* out_ee_0,
+    uint32_t* out_ee_1,
+    uint32_t vt_capacity,
+    uint32_t ee_capacity,
+    FcdDetectStats* out_stats
+) {
+    if (!det || !det->engine || !positions0 || !positions1) return FCD_STATUS_ERROR;
+    return det->engine->detectCCDRaw(
+        positions0, positions1, query_radius,
+        out_vt_v, out_vt_f, out_ee_0, out_ee_1,
+        vt_capacity, ee_capacity, out_stats);
+}
+
+FCD_API int32_t fcd_cuda_encode_detect_ccd(
+    FcdDetector* det,
+    const float* d_positions0,
+    const float* d_positions1,
+    float query_radius,
+    uint32_t* d_vt_v,
+    uint32_t* d_vt_f,
+    uint32_t* d_ee_0,
+    uint32_t* d_ee_1,
+    uint32_t* d_counters,
+    uint32_t max_vt_pairs,
+    uint32_t max_ee_pairs,
+    cudaStream_t stream
+) {
+    if (!det || !det->engine || !d_positions0 || !d_positions1 || !d_counters) {
+        return FCD_STATUS_ERROR;
+    }
+    if ((d_vt_v == nullptr) != (d_vt_f == nullptr)) return FCD_STATUS_ERROR;
+    if ((d_ee_0 == nullptr) != (d_ee_1 == nullptr)) return FCD_STATUS_ERROR;
+    if (max_vt_pairs > 0u && (!d_vt_v || !d_vt_f)) return FCD_STATUS_ERROR;
+    if (max_ee_pairs > 0u && (!d_ee_0 || !d_ee_1)) return FCD_STATUS_ERROR;
+    return det->engine->encodeDetectCCD(
+        d_positions0, d_positions1, query_radius,
+        d_vt_v, d_vt_f, d_ee_0, d_ee_1,
+        d_counters, max_vt_pairs, max_ee_pairs, stream);
 }
 
 FCD_API int32_t fcd_cuda_device_name(char* out_name, size_t max_len) {

@@ -20,6 +20,8 @@ public struct FcdDetectStatsC {
 
 final class FcdBox {
     let engine: FastCollisionEngine
+    var ccdMode: CcdMode = .stHull
+    var lastCcdActivePairs: UInt32 = 0
     init(_ engine: FastCollisionEngine) { self.engine = engine }
 }
 
@@ -211,4 +213,84 @@ public func fcd_detect_sized(
         ), as: FcdDetectStatsC.self)
     }
     return 0
+}
+
+@_cdecl("fcd_set_ccd_mode")
+public func fcd_set_ccd_mode(_ ptr: UnsafeMutableRawPointer?, _ rawMode: Int32) {
+    guard let ptr = ptr, let mode = CcdMode(rawValue: rawMode) else { return }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    box.ccdMode = mode
+}
+
+@_cdecl("fcd_get_ccd_mode")
+public func fcd_get_ccd_mode(_ ptr: UnsafeRawPointer?) -> Int32 {
+    guard let ptr = ptr else { return CcdMode.stHull.rawValue }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    return box.ccdMode.rawValue
+}
+
+@_cdecl("fcd_ccd_last_active_pairs")
+public func fcd_ccd_last_active_pairs(_ ptr: UnsafeRawPointer?) -> UInt32 {
+    guard let ptr = ptr else { return 0 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    return box.lastCcdActivePairs
+}
+
+@_cdecl("fcd_ccd_active_pair_capacity")
+public func fcd_ccd_active_pair_capacity(_ ptr: UnsafeMutableRawPointer?) -> UInt32 {
+    guard let ptr = ptr else { return 0 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    return UInt32(clamping: box.engine.ccdActivePairCapacity)
+}
+
+@_cdecl("fcd_ccd_reserve_active_pairs")
+public func fcd_ccd_reserve_active_pairs(_ ptr: UnsafeMutableRawPointer?, _ minActivePairs: UInt32) -> Int32 {
+    guard let ptr = ptr else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    return box.engine.reserveCcdActivePairs(Int(minActivePairs)) ? 0 : -1
+}
+
+@_cdecl("fcd_detect_ccd")
+public func fcd_detect_ccd(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ positions0: UnsafePointer<Float>?,
+    _ positions1: UnsafePointer<Float>?,
+    _ queryRadius: Float,
+    _ outVtV: UnsafeMutablePointer<UInt32>?,
+    _ outVtF: UnsafeMutablePointer<UInt32>?,
+    _ outEe0: UnsafeMutablePointer<UInt32>?,
+    _ outEe1: UnsafeMutablePointer<UInt32>?,
+    _ vtCapacity: UInt32,
+    _ eeCapacity: UInt32,
+    _ outStatsRaw: UnsafeMutableRawPointer?
+) -> Int32 {
+    guard let ptr = ptr, let positions0 = positions0, let positions1 = positions1,
+          !queryRadius.isNaN else {
+        return -1
+    }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    let qR = queryRadius >= 0 ? queryRadius : box.engine.config.queryRadius
+    guard let r = box.engine.detectCCDRaw(
+        positions0Ptr: positions0,
+        positions1Ptr: positions1,
+        queryRadius: qR,
+        mode: box.ccdMode,
+        outVtV: outVtV,
+        outVtF: outVtF,
+        outEe0: outEe0,
+        outEe1: outEe1,
+        vtOutputCapacity: Int(vtCapacity),
+        eeOutputCapacity: Int(eeCapacity)
+    ) else {
+        return -1
+    }
+    box.lastCcdActivePairs = UInt32(clamping: r.activeMeshletPairs)
+    if let raw = outStatsRaw {
+        raw.storeBytes(of: FcdDetectStatsC(
+            vt_count: UInt32(clamping: r.vtCount),
+            ee_count: UInt32(clamping: r.eeCount),
+            gpu_ms: r.gpuMs
+        ), as: FcdDetectStatsC.self)
+    }
+    return r.overflowed ? 1 : 0
 }

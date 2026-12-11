@@ -119,6 +119,51 @@ int32_t fcd_detect_sized(
 );
 #endif
 
+#define FCD_STATUS_OK               0
+#define FCD_STATUS_BUFFER_OVERFLOW  1
+#define FCD_STATUS_ERROR           (-1)
+
+typedef enum FcdCcdMode {
+    FCD_CCD_MODE_ST_HULL   = 0, /* Full 2-level co-moving space-time hull mid-phase (default) */
+    FCD_CCD_MODE_ROOT_GJK  = 1  /* Fast full-step [0, 1] co-moving GJK meshlet mid-phase */
+} FcdCcdMode;
+
+// Configure or query the CCD mid-phase / narrow-phase execution mode, and inspect
+// the active meshlet-pair candidate count emitted by the most recent `fcd_detect_ccd` call.
+void fcd_set_ccd_mode(FcdDetector* det, FcdCcdMode mode);
+FcdCcdMode fcd_get_ccd_mode(const FcdDetector* det);
+uint32_t fcd_ccd_last_active_pairs(const FcdDetector* det);
+
+// Query or grow the internal CCD active meshlet-pair candidate queue capacity.
+// Synchronous `fcd_detect_ccd` grows this queue automatically; zero-copy GPU encoder/stream
+// callers can inspect `counters[2]` against `fcd_ccd_active_pair_capacity` and reserve more.
+uint32_t fcd_ccd_active_pair_capacity(FcdDetector* det);
+int32_t fcd_ccd_reserve_active_pairs(FcdDetector* det, uint32_t min_active_pairs);
+
+// Run exact/conservative continuous collision detection (CCD) across linear trajectory [positions0, positions1].
+// query_radius: >= 0 contact thickness / offset radius (< 0 uses config.query_radius)
+// out_vt_v/f:   both non-NULL (writes up to vt_capacity pairs) or both NULL (count-only query)
+// out_ee_0/1:   both non-NULL (writes up to ee_capacity pairs) or both NULL (count-only query)
+// out_stats:    always receives the full, untruncated total vt_count and ee_count
+// Returns:
+//   FCD_STATUS_OK (0)              when all detected pairs fit within (vt_capacity, ee_capacity)
+//   FCD_STATUS_BUFFER_OVERFLOW (1) when vt_count > vt_capacity || ee_count > ee_capacity
+//                                  (reallocate to out_stats->vt_count / ee_count and retry)
+//   FCD_STATUS_ERROR (-1)          on invalid arguments or GPU / allocation error.
+int32_t fcd_detect_ccd(
+    FcdDetector* det,
+    const float* positions0,
+    const float* positions1,
+    float query_radius,
+    uint32_t* out_vt_v,
+    uint32_t* out_vt_f,
+    uint32_t* out_ee_0,
+    uint32_t* out_ee_1,
+    uint32_t vt_capacity,
+    uint32_t ee_capacity,
+    FcdDetectStats* out_stats
+);
+
 #ifdef __cplusplus
 }
 #endif

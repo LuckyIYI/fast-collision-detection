@@ -41,6 +41,30 @@ int32_t fcd_cuda_encode_detect(
     cudaStream_t stream
 );
 
+// Zero-copy GPU-resident Continuous Collision Detection (CCD) encoded directly into `stream`
+// (CUDA Graph capturable, zero host copies/sync).
+// `d_counters` holds uint32_t[3]:
+//   d_counters[0] = total VT pairs detected (unclamped)
+//   d_counters[1] = total EE pairs detected (unclamped)
+//   d_counters[2] = total active meshlet pairs emitted by mid-phase (unclamped)
+// If `d_counters[2] > fcd_ccd_active_pair_capacity(det)`, call `fcd_ccd_reserve_active_pairs`
+// and re-run; if `d_counters[0] > max_vt_pairs` or `d_counters[1] > max_ee_pairs`, resize
+// output device buffers and re-run. Output pointers may be NULL when the corresponding max_*_pairs == 0.
+int32_t fcd_cuda_encode_detect_ccd(
+    FcdDetector* det,
+    const float* d_positions0,
+    const float* d_positions1,
+    float query_radius,
+    uint32_t* d_vt_v,
+    uint32_t* d_vt_f,
+    uint32_t* d_ee_0,
+    uint32_t* d_ee_1,
+    uint32_t* d_counters,
+    uint32_t max_vt_pairs,
+    uint32_t max_ee_pairs,
+    cudaStream_t stream
+);
+
 // Query the active CUDA device name (returns 0 on success, -1 on failure).
 int32_t fcd_cuda_device_name(char* out_name, size_t max_len);
 
