@@ -3,6 +3,7 @@
 // distance < r, each pair once. 1-ring pairs come only from the static candidate lists (fcd keeps them only within
 // 2.4 mm), so fcd's own 1-ring pairs are dropped to avoid duplicates. Two-sided EE duplicates are removed with a
 // generation-stamped hash set, so no clearing is needed between calls (CUDA Graph capturable).
+#include <cfloat>
 #include <cstdint>
 #include <cuda_runtime.h>
 
@@ -13,44 +14,46 @@ __device__ inline double3 sub(double3 a, double3 b) { return make_double3(a.x - 
 __device__ inline double3 add(double3 a, double3 b) { return make_double3(a.x + b.x, a.y + b.y, a.z + b.z); }
 __device__ inline double3 mul(double3 a, double s) { return make_double3(a.x * s, a.y * s, a.z * s); }
 __device__ inline double dot3(double3 a, double3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+__device__ inline double3 cross3(double3 a, double3 b) {
+    return make_double3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
 __device__ inline double clamp01(double t) { return fmin(fmax(t, 0.0), 1.0); }
 
-// Ericson 5.1.5. Use double for the strict radius test on float input positions.
-__device__ double pointTriSq(double3 p, double3 a, double3 b, double3 c) {
-    double3 ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
-    double d1 = dot3(ab, ap), d2 = dot3(ac, ap);
-    if (d1 <= 0.0 && d2 <= 0.0) return dot3(ap, ap);
-    double3 bp = sub(p, b);
-    double d3 = dot3(ab, bp), d4 = dot3(ac, bp);
-    if (d3 >= 0.0 && d4 <= d3) return dot3(bp, bp);
-    double3 cp = sub(p, c);
-    double d5 = dot3(ab, cp), d6 = dot3(ac, cp);
-    if (d6 >= 0.0 && d5 <= d6) return dot3(cp, cp);
-    double va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2;
-    double3 d;
-    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
-        d = sub(ap, mul(ab, clamp01(d1 / fmax(dot3(ab, ab), 1e-30))));
-    } else if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
-        d = sub(ap, mul(ac, clamp01(d2 / fmax(dot3(ac, ac), 1e-30))));
-    } else if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
-        double3 bc = sub(c, b);
-        d = sub(bp, mul(bc, clamp01(dot3(bp, bc) / fmax(dot3(bc, bc), 1e-30))));
-    } else {
-        double den = fmax(va + vb + vc, 1e-30);
-        d = sub(ap, add(mul(ab, vb / den), mul(ac, vc / den)));
-    }
+__device__ inline double pointSegSq(double3 offset, double3 edge) {
+    const double lenSq = dot3(edge, edge);
+    const double t = lenSq > 0.0 ? clamp01(dot3(offset, edge) / lenSq) : 0.0;
+    const double3 d = sub(offset, mul(edge, t));
     return dot3(d, d);
+}
+
+// Classify the projected point against the triangle's oriented edges.
+__device__ double pointTriSq(double3 p, double3 a, double3 b, double3 c) {
+    const double3 ab = sub(b, a), bc = sub(c, b), ca = sub(a, c);
+    const double3 ap = sub(p, a), bp = sub(p, b), cp = sub(p, c);
+    const double3 normal = cross3(ab, sub(c, a));
+    const double areaSq = dot3(normal, normal);
+    if (areaSq > 0.0 && dot3(cross3(ab, ap), normal) >= 0.0 &&
+        dot3(cross3(bc, bp), normal) >= 0.0 && dot3(cross3(ca, cp), normal) >= 0.0) {
+        const double height = dot3(ap, normal);
+        return (height * height) / areaSq;
+    }
+    return fmin(fmin(pointSegSq(ap, ab), pointSegSq(bp, bc)), pointSegSq(cp, ca));
 }
 
 // Ericson 5.1.9.
 __device__ double segSegSq(double3 p1, double3 q1, double3 p2, double3 q2) {
     double3 d1 = sub(q1, p1), d2 = sub(q2, p2), r = sub(p1, p2);
     double a = dot3(d1, d1), e = dot3(d2, d2), f = dot3(d2, r), c = dot3(d1, r), b = dot3(d1, d2);
-    double den = a * e - b * b;
-    double s = den > 1e-20 ? clamp01((b * f - c * e) / den) : 0.0;
-    double t = (b * s + f) / fmax(e, 1e-30);
-    if (t < 0.0) s = clamp01(-c / fmax(a, 1e-30));
-    else if (t > 1.0) s = clamp01((b - c) / fmax(a, 1e-30));
+    if (a == 0.0) return pointSegSq(r, d2);
+    if (e == 0.0) return pointSegSq(sub(p2, p1), d1);
+    const double3 normal = cross3(d1, d2);
+    const double den = dot3(normal, normal);
+    constexpr double relativeTol = 32.0 * DBL_EPSILON;
+    double s = den > relativeTol * relativeTol * a * e
+        ? clamp01(dot3(cross3(d2, r), normal) / den) : 0.0;
+    double t = (b * s + f) / e;
+    if (t < 0.0) s = clamp01(-c / a);
+    else if (t > 1.0) s = clamp01((b - c) / a);
     t = clamp01(t);
     double3 dd = add(r, sub(mul(d1, s), mul(d2, t)));
     return dot3(dd, dd);
@@ -123,7 +126,7 @@ __device__ bool insertOnce(const Args& g, unsigned long long key) {
         }
         slot = (slot + 1u) & g.tableMask;
     }
-    return true;  // table full: keep the pair (a duplicate is harmless for counting, never hit at this load)
+    return false;
 }
 
 __global__ void kEe(Args g) {
@@ -148,8 +151,11 @@ __global__ void kEe(Args g) {
 }
 
 __global__ void kSummary(Args g) {
-    // NeDO GridQuery.summary layout: [vt_total, vt_max_row, ee_total, ee_max_row]; rows are unbounded here.
-    g.summary[0] = g.outCounts[0]; g.summary[1] = 0; g.summary[2] = g.outCounts[1]; g.summary[3] = 0;
+    // Keep NeDO's four-value readback, using the unused grid row maxima for overflow flags.
+    g.summary[0] = g.outCounts[0];
+    g.summary[1] = g.rawCounts[0] > g.maxVt || g.outCounts[0] > g.capVt;
+    g.summary[2] = g.outCounts[1];
+    g.summary[3] = g.rawCounts[1] > g.maxEe || g.outCounts[1] > g.capEe;
 }
 
 }  // namespace
@@ -162,13 +168,15 @@ extern "C" __attribute__((visibility("default"))) int32_t fcd_nedo_convert(
     double r2, uint32_t ne, unsigned long long* table, uint32_t tableMask, uint32_t* gen,
     int* outV, int* outF, int* outA, int* outB, uint32_t capVt, uint32_t capEe,
     uint32_t* outCounts, long long* summary, cudaStream_t stream) {
+    // Leave room for the generation stamp and at least one free hash slot.
+    if (ne >= (1u << (KEY_BITS / 2)) || tableMask < maxEe || (tableMask & (tableMask + 1u)) != 0u) return -1;
     Args g{x, rawCounts, vtV, vtF, ee0, ee1, maxVt, maxEe, faces, edges, fcd2nedo, adjOff, adjNbr,
            locV, locF, nLocVt, locA, locB, nLocEe, r2, ne, table, tableMask, gen,
            outV, outF, outA, outB, capVt, capEe, outCounts, summary};
     kBegin<<<1, 1, 0, stream>>>(g);
     const uint32_t nVt = maxVt + nLocVt, nEe = maxEe + nLocEe;
-    kVt<<<(nVt + 255) / 256, 256, 0, stream>>>(g);
-    kEe<<<(nEe + 255) / 256, 256, 0, stream>>>(g);
+    if (nVt) kVt<<<(nVt - 1) / 256 + 1, 256, 0, stream>>>(g);
+    if (nEe) kEe<<<(nEe - 1) / 256 + 1, 256, 0, stream>>>(g);
     if (summary) kSummary<<<1, 1, 0, stream>>>(g);
     return cudaGetLastError() == cudaSuccess ? 0 : -1;
 }
