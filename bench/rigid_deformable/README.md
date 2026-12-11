@@ -5,6 +5,8 @@ The CUDA backends, frozen oracle, and Suite v3 scenes are unchanged.
 
 See [the cross-body budget study](BUDGET.md) for a rolling-sphere ranking sweep and a two-sided, closed-loop guided pinch with deformable pads.
 
+The [separate contact cache experiment](../body_caches/README.md) compares global K=8 with independent self and external K=4 searches on CUDA Hash and Meshlet, including two-stream timing and the same guided pinch.
+
 ## Scope
 
 Three prescribed trajectories use closed, welded triangle boundaries of 3D bodies:

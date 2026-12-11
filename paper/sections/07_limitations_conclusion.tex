@@ -16,7 +16,7 @@ There, EE Top-4 falls to $89.9\%$ for the Tier-3 fast budget, $96.7\%$ for \STNC
 
 \paragraph{Boundary queries.}
 The closed solid boundaries in Section~\ref{sec:rigid-deformable} retain triangle adjacency. The experiments establish neither interior coverage nor solver stability.
-Since the public API has no inter-body-only mask, same-body candidates can occupy all $K$ slots even with exact search. The benchmark therefore reports cross-body coverage separately.
+Since the public API has no inter-body-only mask, same-body candidates can occupy all $K$ slots even with exact search. The two-cache prototype assumes fixed body labels. Its guided pinch uses only external VT forces, so it cannot establish the effect of lost self or EE contacts on stability.
 
 \paragraph{Conclusion.}
 \emph{Spatio-Temporal Neighbor Caching} (\STNC{}) maintains a bounded set of proximity candidates using graph propagation, reverse feedback, and CFL-gated spatial discovery.

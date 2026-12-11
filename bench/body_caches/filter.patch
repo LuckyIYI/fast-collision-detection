@@ -1,0 +1,163 @@
+--- a/st_knn.cu
++++ b/st_knn.cu
+@@ -1,3 +1,5 @@
+ #include "fcd_internal.cuh"
++
++#include "body.cuh"
+
+ namespace fcd {
+@@ -764,5 +766,5 @@
+     const uint32_t lb = __float_as_uint(gb.w);
+     const uint32_t lc = __float_as_uint(gc.w);
+-    if (v == la || v == lb || v == lc) return false;
++    if (!acceptBody(v, la) || (!BODY_CROSS && (v == la || v == lb || v == lc))) return false;
+     const float3 a = make_float3(ga.x, ga.y, ga.z);
+     const float3 b = make_float3(gb.x, gb.y, gb.z);
+@@ -776,7 +778,7 @@
+     const float d2 = triangleDistSq(a, b, c, p);
+     if (d2 < top.worstDist()) {
+-        const bool isLocal = ring.contains(la, v, vertAdj8Raw)
++        const bool isLocal = !BODY_CROSS && (ring.contains(la, v, vertAdj8Raw)
+                           || ring.contains(lb, v, vertAdj8Raw)
+-                          || ring.contains(lc, v, vertAdj8Raw);
++                          || ring.contains(lc, v, vertAdj8Raw));
+         if (isLocal && d2 >= LOCAL_CREASE_R2) return false;
+         return top.insert(f, d2, isLocal);
+@@ -1041,5 +1043,5 @@
+                     const uint32_t lb = __float_as_uint(gb.w);
+                     const uint32_t lc = __float_as_uint(gc.w);
+-                    if (v != la && v != lb && v != lc) {
++                    if (acceptBody(v, la) && (BODY_CROSS || (v != la && v != lb && v != lc))) {
+                         const float3 a = make_float3(ga.x, ga.y, ga.z);
+                         const float3 b = make_float3(gb.x, gb.y, gb.z);
+@@ -1052,7 +1054,7 @@
+                             const float d2 = triangleDistSq(a, b, c, p);
+                             if (d2 < top.worstDist()) {
+-                                const bool isLocal = ring.contains(la, v, vertAdj8Raw)
++                                const bool isLocal = !BODY_CROSS && (ring.contains(la, v, vertAdj8Raw)
+                                                   || ring.contains(lb, v, vertAdj8Raw)
+-                                                  || ring.contains(lc, v, vertAdj8Raw);
++                                                  || ring.contains(lc, v, vertAdj8Raw));
+                                 if (!isLocal || d2 < LOCAL_CREASE_R2) {
+                                     candPacked = adjF | (isLocal ? LOCAL_BIT : 0u);
+@@ -1186,5 +1188,5 @@
+     const uint32_t v0 = __float_as_uint(g0.w);
+     const uint32_t v1 = __float_as_uint(g1.w);
+-    if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) return false;
++    if (!acceptBody(u0, v0) || (!BODY_CROSS && (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1))) return false;
+     const float3 q0 = make_float3(g0.x, g0.y, g0.z);
+     const float3 q1 = make_float3(g1.x, g1.y, g1.z);
+@@ -1200,5 +1202,5 @@
+     const float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
+     if (dist2 < top.worstDist()) {
+-        if (dist2 >= LOCAL_CREASE_R2 &&
++        if (!BODY_CROSS && dist2 >= LOCAL_CREASE_R2 &&
+             (adjU0.contains(v0, u0, vertAdj8Raw) || adjU0.contains(v1, u0, vertAdj8Raw) ||
+              adjU1.contains(v0, u1, vertAdj8Raw) || adjU1.contains(v1, u1, vertAdj8Raw))) {
+--- a/meshlet_knn.cu
++++ b/meshlet_knn.cu
+@@ -7,4 +7,7 @@
+ #include <cstdint>
+ #include <vector>
++
++#define BODY_MESHLET
++#include "body.cuh"
+
+ namespace fcd {
+@@ -604,6 +607,6 @@
+     if (fv.w >= faceCount) return;
+     const uint32_t ra = fv.x, rb = fv.y, rc = fv.z;
+-    if (u0 == ra || u0 == rb || u0 == rc) return;
+-    if (isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
++    if (!acceptBody(u0, ra) || (!BODY_CROSS && (u0 == ra || u0 == rb || u0 == rc))) return;
++    if (!BODY_CROSS && isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
+     const float4 pa4 = __ldg(pos4 + ra), pb4 = __ldg(pos4 + rb), pc4 = __ldg(pos4 + rc);
+     const float3 pa = make_float3(pa4.x, pa4.y, pa4.z);
+@@ -621,5 +624,5 @@
+     if (td2 < top.worst) {
+         bool isLoc = false;
+-        if (reuse || td2 >= MS_CREASE_R2) {
++        if (!BODY_CROSS && (reuse || td2 >= MS_CREASE_R2)) {
+             if (!adjLoaded) { myAdj0 = msLoadAdj8(reordVertAdj8, u0); adjLoaded = true; }
+             isLoc = msIsLocalFace(isVirt, ra, rb, rc, myAdj0, u1, reordVertAdj8);
+@@ -694,5 +697,5 @@
+     const uint32_t locM1 = (myLoc.m1 != MS_INVALID_ID) ? (myLoc.m1 & MS_ID_MASK) : MS_INVALID_ID;
+     const bool isLoc0 = (m == locM0), isLoc1 = (m == locM1);
+-    const bool anyLoc = __any_sync(0xFFFFFFFFu, laneHit && (isLoc0 || isLoc1));
++    const bool anyLoc = !BODY_CROSS && __any_sync(0xFFFFFFFFu, laneHit && (isLoc0 || isLoc1));
+     if (laneHit) {
+         const __half2 loX2 = __half2half2(myLoX), loY2 = __half2half2(myLoY), loZ2 = __half2half2(myLoZ);
+@@ -728,5 +731,5 @@
+     if (!__any_sync(0xFFFFFFFFu, passMask != 0u)) return;
+
+-    const bool maybeLocal = isLoc0 || isLoc1 || !allLocCovered;
++    const bool maybeLocal = !BODY_CROSS && (isLoc0 || isLoc1 || !allLocCovered);
+     while (passMask != 0u && top.worst > 0.0f) {
+         const uint32_t fi = static_cast<uint32_t>(__ffs(static_cast<int>(passMask)) - 1);
+@@ -735,4 +738,5 @@
+         const uint4 fv = __ldg(meshletFaceReordVerts + slot);
+         const uint32_t ra = fv.x, rb = fv.y, rc = fv.z;
++        if (!acceptBody(myU0, ra)) continue;
+         if (maybeLocal) {
+             if (myU0 == ra || myU0 == rb || myU0 == rc) continue;
+@@ -798,5 +802,5 @@
+     const MeshletDirectNeighbors* __restrict__ reordVertAdj8
+ ) {
+-    if (b < maxSlot && d < MS_CREASE_R2) {
++    if (!BODY_CROSS && b < maxSlot && d < MS_CREASE_R2) {
+         const uint4 fv = __ldg(meshletFaceReordVerts + b);
+         if (msIsLocalFace(isVirt, fv.x, fv.y, fv.z, adj0, myU1, reordVertAdj8)) b |= MS_LOCAL_BIT;
+@@ -1151,6 +1155,6 @@
+     if (fv.w >= faceCount) return;
+     const uint32_t ra = fv.x, rb = fv.y, rc = fv.z;
+-    if (u0 == ra || u0 == rb || u0 == rc) return;
+-    if (isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
++    if (!acceptBody(u0, ra) || (!BODY_CROSS && (u0 == ra || u0 == rb || u0 == rc))) return;
++    if (!BODY_CROSS && isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
+     const float4 pa4 = __ldg(pos4 + ra), pb4 = __ldg(pos4 + rb), pc4 = __ldg(pos4 + rc);
+     const float td2 = fcd_tri_dist_sq_bounded_branchless(
+@@ -1390,4 +1394,5 @@
+         const uint4 oInfo = __ldg(reordEdgeInfo + oe);
+         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
++        if (!acceptBody(qe.u0, oInfo.x)) continue;
+         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
+         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
+@@ -1414,5 +1419,6 @@
+     if (!EE_BOTH_SIDES && !isHi && !doRevScatter) return;
+     const uint32_t v0 = oInfo.x, v1 = oInfo.y;
+-    if (qe.u0 == v0 || qe.u0 == v1 || qe.u1 == v0 || qe.u1 == v1) return;
++    if (!acceptBody(qe.u0, v0)) return;
++    if (!BODY_CROSS && (qe.u0 == v0 || qe.u0 == v1 || qe.u1 == v0 || qe.u1 == v1)) return;
+
+     const float4 q04 = __ldg(pos4 + v0), q14 = __ldg(pos4 + v1);
+@@ -1438,6 +1444,6 @@
+
+     const MeshletDirectNeighbors a0 = msLoadAdj8(reordVertAdj8, qe.u0);
+-    bool isLoc = msIsDirectNeighbor(v0, a0) || msIsDirectNeighbor(v1, a0);
+-    if (!isLoc) {
++    bool isLoc = !BODY_CROSS && (msIsDirectNeighbor(v0, a0) || msIsDirectNeighbor(v1, a0));
++    if (!BODY_CROSS && !isLoc) {
+         const MeshletDirectNeighbors a1 = msLoadAdj8(reordVertAdj8, qe.u1);
+         isLoc = msIsDirectNeighbor(v0, a1) || msIsDirectNeighbor(v1, a1);
+@@ -1470,4 +1476,5 @@
+     const uint4* __restrict__ reordEdgeInfo, const float4* __restrict__ pos4, Top4& top
+ ) {
++    if (BODY_CROSS) return;
+     float thresh = fminf(top.worst, MS_CREASE_R2);
+     if (thresh <= 0.0f) return;
+@@ -1478,4 +1485,5 @@
+         const uint4 oInfo = __ldg(reordEdgeInfo + oe);
+         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
++        if (!acceptBody(qe.u0, oInfo.x)) continue;
+         if (oInfo.x == qe.u0 || oInfo.x == qe.u1 || oInfo.y == qe.u0 || oInfo.y == qe.u1) continue;
+         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
+@@ -2327,4 +2335,9 @@
+     }
+     const FcdCoreMeshletView view = fcd_core_meshlet_view(built);
++    if (!uploadReordered(v, view.reord_to_orig_v)) {
++        fcd_core_meshlet_destroy(built);
++        valid = false;
++        return;
++    }
+     const uint32_t mCount = view.meshlet_count;
+     const uint32_t slotCount = view.slot_count;

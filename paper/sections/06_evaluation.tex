@@ -314,6 +314,37 @@ Raw counts, both timing batches, source revisions and the BVH8 pair audit accomp
   \label{fig:rigid-deformable-recall}
 \end{figure*}
 
+\paragraph{Separate self and external caches.}
+Can eight slots serve both types of contact?
+We split each VT and EE list into two independent four-slot searches (\path{bench/body_caches}).
+Both filter by body ID before insertion. Only the self search applies topology exclusions.
+Each search maintains its own history and discovery state. Unused slots cannot transfer between lists.
+On the larger rolling sphere, this recovers every critical cross-body VT Top-4 slot with \STNCMeshlet{}, but loses fifth and later contacts (Figure~\ref{fig:body-caches}a).
+Self-only critical VT Top-4 recall exceeds $99.9\%$ with either eight-slot policy.
+
+In a guided pinch, two compliant pads hold an 80\,g block under gravity.
+Both surfaces sample the opposite surface, each with half the quadrature weight.
+Only a returned external triangle covering a sample's normal projection can transmit force.
+With 16 subdivisions per pad edge, global $K=8$ misses every pad-to-block sample on an analytic replay, yet the opposite direction still supplies load.
+In closed loop the split reduces median peak slip from $1.032$ to $0.540$\,mm for \STNCMeshlet{} and from $0.992$ to $0.542$\,mm for \STNCHash{}.
+The analytic reference reaches $0.532$\,mm. At 12 subdivisions global $K=8$ is slightly closer to that grid's reference.
+
+On an RTX PRO 6000 Blackwell, using two CUDA streams reduces split detection time by $37$--$44\%$ relative to one stream across the three larger scenes, both body orders and three presets.
+Relative to global $K=8$, throughput is $1.18$--$1.26\times$ for the two \STNCMeshlet{} presets and $0.94$--$1.07\times$ for \STNCHash{} at stride two.
+These are medians over 20 warmed replays, excluding transfers and the solver.
+Duplicating detector state increases requested device allocations by $38$--$46\%$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/body_caches.pdf}
+  \caption{\textbf{Which external contacts reach the solver?} CUDA \STNCMeshlet{}, standard preset.
+  (a) Critical external VT recall on the sphere, pooled over three 48-frame runs in the original order. Global $K=8$ covers more pairs overall.
+  (b) On the same 1,200-step pinch trajectory for each policy, the split covers 236,872 of 236,874 eligible pad samples and 168,842 of 172,692 block samples.
+  (c) Median peak slip in five independent closed-loop runs per grid and policy, on a log scale with markers offset horizontally. The dashed reference uses direct grid interpolation.}
+  \Description{The split raises sphere external Top-4 recall from 97.7 to 100 percent but reduces all-critical coverage from 89.5 to 68.4 percent. It restores both sampling directions and follows the analytic slip curve across five pad grids.}
+  \label{fig:body-caches}
+\end{figure*}
+
 \subsection{Unified Ablations, Closed-Loop Simulation \& Scaling}
 % TODO (Coalition, Paper RFC #114):
 % - Full operator ablation table on M5 & T4 (13 scenes; claimed by @Frank-ZY-Dou)
