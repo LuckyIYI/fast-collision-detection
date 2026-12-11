@@ -809,7 +809,7 @@ __global__ void bvh8_query_both_kernel(
         const float4 p14 = active ? __ldg(pos4 + u1) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float3 p0 = make_float3(p04.x, p04.y, p04.z);
         const float3 p1 = make_float3(p14.x, p14.y, p14.z);
-        const uint32_t firstCandidate = EE_BOTH_SIDES ? 0u : ev.w;
+        const uint32_t firstCandidate = ev.w;
         const float3 d1 = f3_sub(p1, p0);
         const float aLen2 = f3_dot(d1, d1);
         const float invA = 1.0f / fmaxf(aLen2, 1.0e-12f);
@@ -916,7 +916,7 @@ __global__ void bvh8_query_both_kernel(
                         mask = bvh8TestChildrenStreamF32<false>(queryNodes + nodeIdx, qLo, qHi, r2T, nullptr);
                     }
                     const uint32_t cBase = curIdx << 3u;
-                    const uint32_t minChild = firstCandidate >> (3u * curLvl);
+                    const uint32_t minChild = EE_BOTH_SIDES ? 0u : firstCandidate >> (3u * curLvl);
                     if (minChild > cBase) {
                         const uint32_t skip = min(8u, minChild - cBase);
                         mask &= (0xFFu << skip);
@@ -938,7 +938,11 @@ __global__ void bvh8_query_both_kernel(
                         if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
                         mask &= original;
                     }
-                    if (!EE_BOTH_SIDES && mask != 0u) {
+                    if constexpr (EE_BOTH_SIDES) {
+                        const uint32_t childCount = edgeU.levelCount[curLvl - 1u];
+                        const uint32_t validChildren = cBase < childCount ? min(8u, childCount - cBase) : 0u;
+                        mask &= (1u << validChildren) - 1u;
+                    } else if (mask != 0u) {
                         // Discard subtrees whose largest original edge ID cannot own a pair with origE (PR #41).
                         const uint32_t internalIdx = nodeIdx - edgeU.levelCount[0];
                         const uint4* maxIDs = edgeChildMaxIDs + internalIdx * 2u;
@@ -968,18 +972,20 @@ __global__ void bvh8_query_both_kernel(
                     mask = bvh8TestChildrenStreamF32<false>(queryNodes + nodeIdx, qLo, qHi, r2T, nullptr);
                 }
                 const uint32_t pBase = curIdx << 3u;
-                if (firstCandidate > pBase) {
-                    const uint32_t skip = min(8u, firstCandidate - pBase);
-                    mask &= (0xFFu << skip);
-                }
                 if constexpr (EE_BOTH_SIDES) {
                     // The ID mask below also excludes padded leaves in the canonical traversal.
                     const uint32_t validSlots = pBase < edgeU.primCount ? min(8u, edgeU.primCount - pBase) : 0u;
                     mask &= (1u << validSlots) - 1u;
-                } else if (mask != 0u) {
-                    // Reject backward and padded slots before loading candidate endpoints (PR #46).
-                    const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount + curIdx * 2u;
-                    mask &= bvh8MaskGreater8(__ldg(leafIDs), __ldg(leafIDs + 1), origE);
+                } else {
+                    if (firstCandidate > pBase) {
+                        const uint32_t skip = min(8u, firstCandidate - pBase);
+                        mask &= (0xFFu << skip);
+                    }
+                    if (mask != 0u) {
+                        // Reject backward and padded slots before loading candidate endpoints (PR #46).
+                        const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount + curIdx * 2u;
+                        mask &= bvh8MaskGreater8(__ldg(leafIDs), __ldg(leafIDs + 1), origE);
+                    }
                 }
                 if (hasWarm && mask != 0u) bvh8ClearWarmSlots<TOP_K>(mask, pBase, topSlot);
                 if (mask != 0u) {
