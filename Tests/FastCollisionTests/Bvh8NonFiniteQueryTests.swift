@@ -30,14 +30,16 @@ final class Bvh8NonFiniteQueryTests: XCTestCase {
                 v != bad && v != badLower && !incident.contains(f)
             }.map { SIMD2($0, $1) })
         }
-        for value: Float in [.nan, .infinity] {
+        // -Inf on z alone keeps a face near the queries; without the candidate check its distance
+        // test returned a finite value.
+        for (value, axes): (Float, [Int]) in [(.nan, [0, 1, 2]), (.infinity, [0, 1, 2]), (-.infinity, [2])] {
             let config = CollisionConfig(backend: .bvh8, queryRadius: 0.0075, bvhStride: 1)
             let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
             let clean = try FastCollisionEngine(device: device, mesh: mesh, config: config)
             _ = engine.detect(positions: positions)
             _ = clean.detect(positions: positions)
             var broken = positions
-            for vertex in [bad, badLower] { for axis in 0..<3 { broken[Int(vertex) * 3 + axis] = value } }
+            for vertex in [bad, badLower] { for axis in axes { broken[Int(vertex) * 3 + axis] = value } }
             let result = engine.detect(positions: broken)
             let expected = clean.detect(positions: positions)
             XCTAssertFalse(expected.vtV.isEmpty)

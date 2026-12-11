@@ -34,6 +34,8 @@ inline half4 bvh4RoundUpHalf4(float4 v) {
     return select(h, as_type<half4>(step), float4(h) < v);
 }
 
+inline bool bvh8NonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
+
 inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
     return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
@@ -256,6 +258,8 @@ kernel void bvh8_refit_both_bottom(
 #endif
             lo = min(a, min(b, c));
             hi = max(a, max(b, c));
+            // An inverted box hides a face with a non-finite vertex from every query.
+            if (bvh8NonFinite3(a) || bvh8NonFinite3(b) || bvh8NonFinite3(c)) { lo = float3(INFINITY); hi = float3(-INFINITY); }
         } else {
             uint4 ev = edgeVertsOrdered[idx];
             float3 a = bvhReadV3(pos, ev.x);
@@ -269,6 +273,7 @@ kernel void bvh8_refit_both_bottom(
 #endif
             lo = min(a, b);
             hi = max(a, b);
+            if (bvh8NonFinite3(a) || bvh8NonFinite3(b)) { lo = float3(INFINITY); hi = float3(-INFINITY); }
         }
     }
     sLo[lid] = lo;
@@ -473,8 +478,6 @@ inline void bvh8UpdateEeBox(
     }
 }
 
-inline bool bvh8NonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
-
 inline uint bvh8BoxHitsStream(device const Bvh8Node* nd, half3 loH, half3 hiH) {
     bool4 h0 = (nd->minX0 <= hiH.x) & (nd->maxX0 >= loH.x)
              & (nd->minY0 <= hiH.y) & (nd->maxY0 >= loH.y)
@@ -665,6 +668,8 @@ inline void bvh8QueryBoth(
                 float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                 if (isAdj && d2 >= BVH_CREASE_R2) continue;
                 if (d2 < r2) {
+                    // Warm slots skip the refit boxes, which hide faces with a non-finite vertex.
+                    if (bvh8NonFinite3(pos4[a].xyz) || bvh8NonFinite3(pos4[b].xyz) || bvh8NonFinite3(pos4[cc].xyz)) continue;
                     topId[topCnt] = fv.w;
                     topSlot[topCnt] = sl;
                     topD2[topCnt] = d2;
@@ -885,6 +890,8 @@ inline void bvh8QueryBoth(
                     if (any(nearV0 | nearV1)) continue;
                 }
                 if (d2 < r2) {
+                    // Warm slots skip the refit boxes, which hide edges with a non-finite vertex.
+                    if (bvh8NonFinite3(pos4[v0].xyz) || bvh8NonFinite3(pos4[v1].xyz)) continue;
                     topId[topCnt] = ov.z;
                     topSlot[topCnt] = sl;
                     topD2[topCnt] = d2;

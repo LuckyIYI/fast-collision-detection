@@ -25,6 +25,13 @@ __device__ __forceinline__ float bvhTriDistSq(float3 a, float3 b, float3 c, floa
     return fcd_tri_dist_sq(a, b, c, p);
 }
 
+// Largest exponent field of the given components: 0x7f800000 iff one of them is NaN or Inf.
+__device__ __forceinline__ uint32_t bvhExpMax(float4 a, float4 b) {
+    const uint32_t e = 0x7f800000u;
+    return max(max(max(__float_as_uint(a.x) & e, __float_as_uint(a.y) & e), __float_as_uint(a.z) & e),
+               max(max(__float_as_uint(b.x) & e, __float_as_uint(b.y) & e), __float_as_uint(b.z) & e));
+}
+
 __device__ __forceinline__ float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
     return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
@@ -242,6 +249,11 @@ __global__ void bvh8_refit_both_bottom_kernel(
             }
             lo = f3_min(a, f3_min(b, c));
             hi = f3_max(a, f3_max(b, c));
+            // An inverted box hides a face with a non-finite vertex from every query.
+            if (f3_non_finite(a) || f3_non_finite(b) || f3_non_finite(c)) {
+                lo = make_float3(INFINITY, INFINITY, INFINITY);
+                hi = make_float3(-INFINITY, -INFINITY, -INFINITY);
+            }
         } else {
             const uint4 ev = __ldg(edgeVertsOrdered + idx);
             float3 a = readV3(pos, ev.x);
@@ -257,6 +269,10 @@ __global__ void bvh8_refit_both_bottom_kernel(
             }
             lo = f3_min(a, b);
             hi = f3_max(a, b);
+            if (f3_non_finite(a) || f3_non_finite(b)) {
+                lo = make_float3(INFINITY, INFINITY, INFINITY);
+                hi = make_float3(-INFINITY, -INFINITY, -INFINITY);
+            }
         }
     }
     sLo[lid] = lo;
@@ -643,10 +659,13 @@ __global__ void bvh8_query_both_kernel(
                 const float4 pa4 = __ldg(pos4 + a);
                 const float4 pb4 = __ldg(pos4 + b);
                 const float4 pc4 = __ldg(pos4 + cc);
+                const uint32_t expMax = max(bvhExpMax(pa4, pb4), bvhExpMax(pc4, pc4));
                 const float d2 = bvhTriDistSqBounded(
                     make_float3(pa4.x, pa4.y, pa4.z), make_float3(pb4.x, pb4.y, pb4.z),
                     make_float3(pc4.x, pc4.y, pc4.z), p, r2);
                 if (d2 < r2) {
+                    // Warm slots skip the refit boxes, which hide faces with a non-finite vertex.
+                    if (expMax == 0x7f800000u) continue;
                     if (d2 >= LOCAL_CREASE_R2
                         && (fcdRingHas<RingMore>(a, adj0, adj1, vertAdj8)
                          || fcdRingHas<RingMore>(b, adj0, adj1, vertAdj8)
@@ -878,9 +897,12 @@ __global__ void bvh8_query_both_kernel(
                 if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
                 const float4 q04 = __ldg(pos4 + v0);
                 const float4 q14 = __ldg(pos4 + v1);
+                const uint32_t expMax = bvhExpMax(q04, q14);
                 const float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA,
                     make_float3(q04.x, q04.y, q04.z), make_float3(q14.x, q14.y, q14.z));
                 if (d2 < r2) {
+                    // Warm slots skip the refit boxes, which hide edges with a non-finite vertex.
+                    if (expMax == 0x7f800000u) continue;
                     if (d2 >= LOCAL_CREASE_R2
                         && (fcdRingHas<RingMore>(v0, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v0, u1a0, u1a1, vertAdj8)
                          || fcdRingHas<RingMore>(v1, u0a0, u0a1, vertAdj8) || fcdRingHas<RingMore>(v1, u1a0, u1a1, vertAdj8))) continue;
