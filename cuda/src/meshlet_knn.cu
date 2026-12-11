@@ -1,4 +1,5 @@
 #include "meshlet_knn.cuh"
+#include "meshlet_hint_priority.h"
 
 #include <algorithm>
 #include <cmath>
@@ -692,6 +693,7 @@ __device__ __forceinline__ void msEmitVtTop4(
 // ============================================================================
 // Kernel 3: Cooperative SuperBox32 + MeshletBox32 + TriBox4 Discovery VT
 // ============================================================================
+template<bool HAS_VIRTUAL>
 __global__ void ms_query_vt_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
@@ -732,7 +734,7 @@ __global__ void ms_query_vt_kernel(
     const uint32_t vStart = span.x, vCnt = min(span.y, 32u);
     const bool slotActive = (lane < vCnt) && (vStart + lane < u.totalQueryCount);
     const uint32_t myRv = slotActive ? (vStart + lane) : min(vStart, u.totalQueryCount - 1u);
-    const bool isVirt = (myRv >= u.vertexCount);
+    const bool isVirt = HAS_VIRTUAL && (myRv >= u.vertexCount);
     uint32_t myU0 = myRv, myU1 = myRv;
     if (isVirt) {
         const uint4 vs = __ldg(virtSampleInfo + (myRv - u.vertexCount));
@@ -923,6 +925,7 @@ __device__ __forceinline__ void msReverifyOwnFace(
     if (td2 < thresh) msTop4Insert(top, packedSlot, td2);
 }
 
+template<bool HAS_VIRTUAL>
 __global__ void ms_reuse_vt_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
@@ -945,7 +948,7 @@ __global__ void ms_reuse_vt_kernel(
     if (u.vertexCount == 0u || u.totalQueryCount == 0u) return;
     const uint32_t maxSlot = u.meshletCount * 32u;
     const bool active = (rv < u.totalQueryCount);
-    const bool isVirt = (rv >= u.vertexCount);
+    const bool isVirt = HAS_VIRTUAL && (rv >= u.vertexCount);
     const uint4 own = active ? __ldg(vtTop4In + rv) : make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
     const uint32_t own0Id = (own.x != MS_INVALID_ID) ? (own.x & MS_ID_MASK) : MS_INVALID_ID;
     const uint32_t simdN1 = __shfl_xor_sync(0xFFFFFFFFu, own0Id, 1);
@@ -1061,24 +1064,33 @@ __global__ void ms_reuse_vt_kernel(
 // ============================================================================
 // EE Discovery & Reuse Helpers
 // ============================================================================
+using meshlet_detail::msEncodeHint;
+using meshlet_detail::msDecodeHint;
+
 struct QueryEdge {
-    uint32_t re, origE, u0, u1;
+    uint32_t re, origE, u0, u1, step;
+    bool stableHints;
     float3 p0, d1, loP, hiP;
     float aLenSq, invA;
 };
 
 __device__ __forceinline__ QueryEdge msLoadQueryEdge(
-    uint32_t re, uint32_t origE, uint32_t u0, uint32_t u1, const float4* __restrict__ pos4
+    uint32_t re, uint32_t origE, uint32_t u0, uint32_t u1, const float4* __restrict__ pos4,
+    uint32_t step, bool stableHints
 ) {
     const float4 p04 = __ldg(pos4 + u0), p14 = __ldg(pos4 + u1);
     const float3 p0 = make_float3(p04.x, p04.y, p04.z);
     const float3 p1 = make_float3(p14.x, p14.y, p14.z);
     const float3 d1 = f3_sub(p1, p0);
     const float aLenSq = f3_dot(d1, d1);
-    return { re, origE, u0, u1, p0, d1, f3_min(p0, p1), f3_max(p0, p1), aLenSq, (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f };
+    return { re, origE, u0, u1, step, stableHints, p0, d1, f3_min(p0, p1), f3_max(p0, p1),
+             aLenSq, (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f };
 }
 
-__device__ __forceinline__ uint4 msConsumeRev(uint32_t readRev, uint32_t re, uint4* __restrict__ eeRevIn, bool& hasRev) {
+__device__ __forceinline__ uint4 msConsumeRev(
+    uint32_t readRev, uint32_t re, uint4* __restrict__ eeRevIn,
+    bool& hasRev, uint32_t step, bool stableHints
+) {
     if (readRev == 0u) {
         hasRev = false;
         return make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
@@ -1086,7 +1098,10 @@ __device__ __forceinline__ uint4 msConsumeRev(uint32_t readRev, uint32_t re, uin
     const uint4 rev = eeRevIn[re];
     hasRev = (rev.x != MS_INVALID_ID) || (rev.y != MS_INVALID_ID) || (rev.z != MS_INVALID_ID) || (rev.w != MS_INVALID_ID);
     if (hasRev) eeRevIn[re] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
-    return rev;
+    if (!stableHints) return rev;
+    // The opposite parity buffer contains hints written in the preceding step.
+    return make_uint4(msDecodeHint(rev.x, step - 1u), msDecodeHint(rev.y, step - 1u),
+                      msDecodeHint(rev.z, step - 1u), msDecodeHint(rev.w, step - 1u));
 }
 
 __device__ __forceinline__ bool msHasVirtSeed(
@@ -1144,7 +1159,11 @@ __device__ __forceinline__ void msTestEeCand(
     const float gap2 = f3_dot(gap, gap);
     if (!isHi) {
         if (gap2 < revGateSq && eeRevOut) {
-            atomicExch(eeRevOut + oe * 4u + (revSlot & 3u), qe.re);
+            if (qe.stableHints) {
+                atomicMin(eeRevOut + oe * 4u + (revSlot & 3u), msEncodeHint(qe.re, qe.step));
+            } else {
+                atomicExch(eeRevOut + oe * 4u + (revSlot & 3u), qe.re);
+            }
         }
         return;
     }
@@ -1335,7 +1354,7 @@ __device__ __forceinline__ void msEmitEeTop4(
 // ============================================================================
 // Kernel 5: Discovery EE (runs on discovery & CFL-triggered steps)
 // ============================================================================
-template<bool HIGH_RECALL>
+template<bool HIGH_RECALL, bool HAS_VIRTUAL>
 __global__ void ms_query_ee_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
@@ -1371,7 +1390,7 @@ __global__ void ms_query_ee_kernel(
 
     if (re < u.edgeCount) {
         const uint4 eInfo = __ldg(reordEdgeInfo + re);
-        const uint32_t u0 = eInfo.x, u1 = eInfo.y, vCnt = eInfo.w & 0xFFu;
+        const uint32_t u0 = eInfo.x, u1 = eInfo.y, vCnt = HAS_VIRTUAL ? (eInfo.w & 0xFFu) : 0u;
         origE = eInfo.z;
         const uint32_t vBase = u.vertexCount + (eInfo.w >> 8u);
         if (u0 < u.vertexCount && u1 < u.vertexCount) {
@@ -1381,13 +1400,13 @@ __global__ void ms_query_ee_kernel(
             const uint4 vt1 = make_uint4(rawVt1.x & MS_ID_MASK, rawVt1.y & MS_ID_MASK, rawVt1.z & MS_ID_MASK, rawVt1.w & MS_ID_MASK);
             const uint4 own = __ldg(eeTop4In + re);
             bool hasRev = false;
-            const uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev);
+            const uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev, curStep, !HIGH_RECALL);
             const bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 
             if (vt0.x >= maxSlot && vt1.x >= maxSlot && own.x == MS_INVALID_ID && !hasRev && !hasVirt) {
                 eeTop4Out[re] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
             } else {
-                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
+                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
                 const float r2 = u.queryRadiusSq;
                 const float revGateSq = HIGH_RECALL ? r2 : (r2 * MS_EE_REVGATE_SCALE_SQ);
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
@@ -1457,7 +1476,7 @@ __global__ void ms_query_ee_kernel(
 // ============================================================================
 // Kernel 6: Amortized Reuse EE (clean CFL steps only)
 // ============================================================================
-template<bool HIGH_RECALL>
+template<bool HIGH_RECALL, bool HAS_VIRTUAL>
 __global__ void ms_reuse_ee_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
@@ -1492,12 +1511,12 @@ __global__ void ms_reuse_ee_kernel(
 
     if (active) {
         const uint4 eInfo = __ldg(reordEdgeInfo + re);
-        const uint32_t u0 = eInfo.x, u1 = eInfo.y, vCnt = eInfo.w & 0xFFu;
+        const uint32_t u0 = eInfo.x, u1 = eInfo.y, vCnt = HAS_VIRTUAL ? (eInfo.w & 0xFFu) : 0u;
         origE = eInfo.z;
         const uint32_t vBase = u.vertexCount + (eInfo.w >> 8u);
         if (u0 < u.vertexCount && u1 < u.vertexCount) {
             bool hasRev = false;
-            const uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev);
+            const uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev, curStep, !HIGH_RECALL);
             const uint32_t maxSlot = u.meshletCount * 32u;
             const uint4 rawVt0 = __ldg(vtTop4Slot + u0);
             const uint4 rawVt1 = __ldg(vtTop4Slot + u1);
@@ -1536,7 +1555,7 @@ __global__ void ms_reuse_ee_kernel(
             if (skip) {
                 if constexpr (HIGH_RECALL) {
                     if (vt0x < maxSlot || vt1x < maxSlot) {
-                        const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
+                        const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
                         const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
                         if (vt0x < maxSlot) msTestEeQuad(fe0, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
                         if (vt1x < maxSlot && vt1x != vt0x) msTestEeQuad(fe1, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot + 1u, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
@@ -1544,7 +1563,7 @@ __global__ void ms_reuse_ee_kernel(
                 }
                 eeTop4Out[re] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
             } else {
-                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
+                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
                 const float r2 = u.queryRadiusSq;
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
 
@@ -1845,7 +1864,8 @@ struct MeshletKnnCuda::Impl {
         cudaFree(d_eeRevB);
     }
 
-    void launchDag(
+    template<bool HAS_VIRTUAL>
+    void launchDagImpl(
         bool highRecall, uint32_t p, MeshletParams u, const float* d_pos,
         uint32_t* d_vtV, uint32_t* d_vtF, uint32_t* d_ee0, uint32_t* d_ee1, uint32_t* d_counters,
         cudaStream_t stream
@@ -1874,21 +1894,21 @@ struct MeshletKnnCuda::Impl {
             u, d_meshletReordVerts, d_pos4, d_superBoxes, d_meshletFaceCount,
             d_meshletFacesLocal, d_triBoxes, d_meshletBoxes32, d_doDiscFlag
         );
-        ms_query_vt_kernel<<<vtTg, MS_VT_SG_PER_TG * 32u, 0, stream>>>(
+        ms_query_vt_kernel<HAS_VIRTUAL><<<vtTg, MS_VT_SG_PER_TG * 32u, 0, stream>>>(
             u, d_pos4, d_clusterSpan, d_reordToOrigV, d_reordVertAdj8, vtIn,
             d_counters, d_vtV, d_vtF, d_triBoxes, d_meshletFaceReordVerts, d_vertLocalMask,
             d_meshletBoxes32, d_superBoxes, vtOut, d_prevPos4, d_faceAdj4,
             d_doDiscFlag, d_virtSampleInfo
         );
         if (highRecall) {
-            ms_query_ee_kernel<true><<<eeTg, MS_EE_TG_SIZE, 0, stream>>>(
+            ms_query_ee_kernel<true, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, stream>>>(
                 u, d_pos4, d_reordEdgeInfo, vtOut, d_meshletFaceReordEdges, d_reordVertAdj8,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
                 d_reordEdgeAdj4, d_reordEdgeAdjExtra4, d_doDiscFlag,
                 d_reordEdgeHop4, d_reordEdgeCrease4
             );
         } else {
-            ms_query_ee_kernel<false><<<eeTg, MS_EE_TG_SIZE, 0, stream>>>(
+            ms_query_ee_kernel<false, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, stream>>>(
                 u, d_pos4, d_reordEdgeInfo, vtOut, d_meshletFaceReordEdges, d_reordVertAdj8,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
                 d_reordEdgeAdj4, d_reordEdgeAdj4, d_doDiscFlag,
@@ -1896,19 +1916,19 @@ struct MeshletKnnCuda::Impl {
             );
         }
 
-        ms_reuse_vt_kernel<<<reuseVtTg, MS_REUSE_VT_TG_SIZE, 0, auxStream>>>(
+        ms_reuse_vt_kernel<HAS_VIRTUAL><<<reuseVtTg, MS_REUSE_VT_TG_SIZE, 0, auxStream>>>(
             u, d_pos4, d_reordToOrigV, d_reordVertAdj8, vtIn, vtOut,
             d_meshletFaceReordVerts, d_faceAdj4, d_counters, d_vtV, d_vtF,
             d_doDiscFlag, d_virtSampleInfo
         );
         if (highRecall) {
-            ms_reuse_ee_kernel<true><<<eeTg, MS_EE_TG_SIZE, 0, auxStream>>>(
+            ms_reuse_ee_kernel<true, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, auxStream>>>(
                 u, d_pos4, d_reordEdgeInfo, vtOut, d_meshletFaceReordEdges, d_reordVertAdj8,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
                 d_reordEdgeAdj4, d_reordEdgeAdjExtra4, d_doDiscFlag
             );
         } else {
-            ms_reuse_ee_kernel<false><<<eeTg, MS_EE_TG_SIZE, 0, auxStream>>>(
+            ms_reuse_ee_kernel<false, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, auxStream>>>(
                 u, d_pos4, d_reordEdgeInfo, vtOut, d_meshletFaceReordEdges, d_reordVertAdj8,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
                 d_reordEdgeAdj4, d_reordEdgeAdj4, d_doDiscFlag
@@ -1916,6 +1936,20 @@ struct MeshletKnnCuda::Impl {
         }
         cudaEventRecord(evJoin, auxStream);
         cudaStreamWaitEvent(stream, evJoin, 0);
+    }
+
+    void launchDag(
+        bool highRecall, uint32_t p, MeshletParams u, const float* d_pos,
+        uint32_t* d_vtV, uint32_t* d_vtF, uint32_t* d_ee0, uint32_t* d_ee1, uint32_t* d_counters,
+        cudaStream_t stream
+    ) {
+        // Virtual samples are fixed at construction. Fast mode can omit their
+        // paths when none were created. High-recall mode keeps the generic kernels.
+        if (!highRecall && u.totalQueryCount == u.vertexCount) {
+            launchDagImpl<false>(highRecall, p, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, stream);
+        } else {
+            launchDagImpl<true>(highRecall, p, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, stream);
+        }
     }
 
     cudaError_t ensureParityGraph(

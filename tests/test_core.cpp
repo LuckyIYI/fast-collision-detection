@@ -10,6 +10,7 @@
 
 #include "fcd_core.h"
 #include "fcd_params.h"
+#include "../cuda/src/meshlet_hint_priority.h"
 
 // Capture C99 core constants before testing the standalone Metal mirror inside `fcd_gpu_common.h`.
 static constexpr uint32_t CORE_INVALID_ID              = FCD_INVALID_ID;
@@ -490,11 +491,51 @@ static void testBvhWorstDistanceSelection() {
     }
 }
 
+static void testMeshletHintPriorities() {
+    using fcd::meshlet_detail::msEncodeHint;
+    using fcd::meshlet_detail::msDecodeHint;
+    auto check = [](uint32_t id, uint32_t step) {
+        const uint32_t key = msEncodeHint(id, step);
+        EXPECT_TRUE(msDecodeHint(key, step) == id);
+        EXPECT_TRUE((key == UINT32_MAX) == (id == UINT32_MAX));
+    };
+    uint32_t seed = 0x27182818u;
+    for (uint32_t i = 0u; i < 1048576u; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        check(seed, i);
+    }
+    for (uint32_t phase = 0u; phase < 32u; ++phase) {
+        for (uint32_t step : {phase, UINT32_MAX - phase}) {
+            for (uint32_t id : {0u, 1u, 2u, 0x7ffffffeu, 0x7fffffffu, UINT32_MAX - 1u, UINT32_MAX}) {
+                check(id, step);
+            }
+            // Atomic minimum is independent of write order and leaves an empty
+            // slot intact until a valid hint arrives.
+            const uint32_t ids[] = {17u, 3u, 17u, 0u, UINT32_MAX - 1u, 91u};
+            uint32_t forward = UINT32_MAX, reverse = UINT32_MAX;
+            for (uint32_t id : ids) {
+                const uint32_t key = msEncodeHint(id, step);
+                if (key < forward) forward = key;
+            }
+            for (unsigned i = 6u; i > 0u; --i) {
+                const uint32_t key = msEncodeHint(ids[i - 1u], step);
+                if (key < reverse) reverse = key;
+            }
+            EXPECT_TRUE(forward == reverse);
+            const uint32_t selected = msDecodeHint(forward, step);
+            bool present = false;
+            for (uint32_t id : ids) present |= selected == id;
+            EXPECT_TRUE(present);
+        }
+    }
+}
+
 int main() {
     testConfigAndScheduling();
     testMeshAndBvh8Geometry();
     testGpuMathPrimitives();
     testBvhWorstDistanceSelection();
+    testMeshletHintPriorities();
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d errors\n", g_failures);
         return 1;
