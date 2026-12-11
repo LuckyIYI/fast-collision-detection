@@ -3,6 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 OUT_DIR=".build/cuda"
+EXTRA_FLAGS=()
+EXTRA_SOURCES=()
+if [[ "${FCD_CUDA_NEDO:-0}" == 1 ]]; then
+    OUT_DIR=".build/cuda-nedo"
+    EXTRA_FLAGS=(-DFCD_EE_BOTH_SIDES -DFCD_BVH_TOP_K=16)
+    EXTRA_SOURCES=(cuda/src/nedo_adapter.cu)
+fi
 mkdir -p "$OUT_DIR"
 
 # Detect local GPU architecture if FCD_CUDA_ARCH is not provided (e.g. FCD_CUDA_ARCH=sm_89)
@@ -23,6 +30,7 @@ fi
 echo "Building CUDA backend (${ARCH_FLAG}) -> ${OUT_DIR} ..."
 
 nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
+    "${EXTRA_FLAGS[@]}" \
     --cudart shared -Xcompiler -fPIC,-fvisibility=hidden \
     -Iinclude -Icuda/include -Icore/include -Icore/src -ISources/FastCollision/Resources -Icuda/src \
     -shared \
@@ -33,6 +41,7 @@ nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
     cuda/src/grid_hash.cu \
     cuda/src/meshlet_knn.cu \
     cuda/src/fast_collision_engine.cu \
+    "${EXTRA_SOURCES[@]}" \
     -o "${OUT_DIR}/libFastCollisionCUDA.so"
 
 nvcc -std=c++17 -O3 --cudart shared -Wno-deprecated-gpu-targets \

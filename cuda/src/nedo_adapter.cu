@@ -1,0 +1,174 @@
+// Convert raw detector pairs into NeDO contact pairs on device (filter_rings 1).
+// VT: (v, f) with v not in f and exact distance < r. EE: undirected (lo, hi) in NeDO edge ids, no shared vertex,
+// distance < r, each pair once. 1-ring pairs come only from the static candidate lists (fcd keeps them only within
+// 2.4 mm), so fcd's own 1-ring pairs are dropped to avoid duplicates. Two-sided EE duplicates are removed with a
+// generation-stamped hash set, so no clearing is needed between calls (CUDA Graph capturable).
+#include <cstdint>
+#include <cuda_runtime.h>
+
+namespace {
+
+__device__ inline double3 ld(const float* x, int i) { return make_double3(x[3 * i], x[3 * i + 1], x[3 * i + 2]); }
+__device__ inline double3 sub(double3 a, double3 b) { return make_double3(a.x - b.x, a.y - b.y, a.z - b.z); }
+__device__ inline double3 add(double3 a, double3 b) { return make_double3(a.x + b.x, a.y + b.y, a.z + b.z); }
+__device__ inline double3 mul(double3 a, double s) { return make_double3(a.x * s, a.y * s, a.z * s); }
+__device__ inline double dot3(double3 a, double3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+__device__ inline double clamp01(double t) { return fmin(fmax(t, 0.0), 1.0); }
+
+// Ericson 5.1.5. Use double for the strict radius test on float input positions.
+__device__ double pointTriSq(double3 p, double3 a, double3 b, double3 c) {
+    double3 ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+    double d1 = dot3(ab, ap), d2 = dot3(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return dot3(ap, ap);
+    double3 bp = sub(p, b);
+    double d3 = dot3(ab, bp), d4 = dot3(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return dot3(bp, bp);
+    double3 cp = sub(p, c);
+    double d5 = dot3(ab, cp), d6 = dot3(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return dot3(cp, cp);
+    double va = d3 * d6 - d5 * d4, vb = d5 * d2 - d1 * d6, vc = d1 * d4 - d3 * d2;
+    double3 d;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        d = sub(ap, mul(ab, clamp01(d1 / fmax(dot3(ab, ab), 1e-30))));
+    } else if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        d = sub(ap, mul(ac, clamp01(d2 / fmax(dot3(ac, ac), 1e-30))));
+    } else if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+        double3 bc = sub(c, b);
+        d = sub(bp, mul(bc, clamp01(dot3(bp, bc) / fmax(dot3(bc, bc), 1e-30))));
+    } else {
+        double den = fmax(va + vb + vc, 1e-30);
+        d = sub(ap, add(mul(ab, vb / den), mul(ac, vc / den)));
+    }
+    return dot3(d, d);
+}
+
+// Ericson 5.1.9.
+__device__ double segSegSq(double3 p1, double3 q1, double3 p2, double3 q2) {
+    double3 d1 = sub(q1, p1), d2 = sub(q2, p2), r = sub(p1, p2);
+    double a = dot3(d1, d1), e = dot3(d2, d2), f = dot3(d2, r), c = dot3(d1, r), b = dot3(d1, d2);
+    double den = a * e - b * b;
+    double s = den > 1e-20 ? clamp01((b * f - c * e) / den) : 0.0;
+    double t = (b * s + f) / fmax(e, 1e-30);
+    if (t < 0.0) s = clamp01(-c / fmax(a, 1e-30));
+    else if (t > 1.0) s = clamp01((b - c) / fmax(a, 1e-30));
+    t = clamp01(t);
+    double3 dd = add(r, sub(mul(d1, s), mul(d2, t)));
+    return dot3(dd, dd);
+}
+
+__device__ inline bool adjacent(const int* off, const int* nbr, int u, int w) {
+    for (int k = off[u]; k < off[u + 1]; ++k) if (nbr[k] == w) return true;
+    return false;
+}
+
+struct Args {
+    const float* x;
+    const uint32_t* rawCounts; const uint32_t* vtV; const uint32_t* vtF; const uint32_t* ee0; const uint32_t* ee1;
+    uint32_t maxVt, maxEe;
+    const int* faces; const int* edges; const int* fcd2nedo; const int* adjOff; const int* adjNbr;
+    const int* locV; const int* locF; uint32_t nLocVt; const int* locA; const int* locB; uint32_t nLocEe;
+    double r2; uint32_t ne;
+    unsigned long long* table; uint32_t tableMask; uint32_t* gen;
+    int* outV; int* outF; int* outA; int* outB; uint32_t capVt, capEe;
+    uint32_t* outCounts; long long* summary;
+};
+
+__global__ void kBegin(Args g) {
+    g.outCounts[0] = 0u; g.outCounts[1] = 0u; g.gen[0] += 1u;
+}
+
+__device__ inline void pushVt(const Args& g, int v, int f) {
+    uint32_t s = atomicAdd(g.outCounts + 0, 1u);
+    if (s < g.capVt) { g.outV[s] = v; g.outF[s] = f; }
+}
+__device__ inline void pushEe(const Args& g, int a, int b) {
+    uint32_t s = atomicAdd(g.outCounts + 1, 1u);
+    if (s < g.capEe) { g.outA[s] = a; g.outB[s] = b; }
+}
+
+__global__ void kVt(Args g) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < g.maxVt) {
+        if (i >= min(g.rawCounts[0], g.maxVt)) return;
+        int v = (int)g.vtV[i], f = (int)g.vtF[i];
+        int a = g.faces[3 * f], b = g.faces[3 * f + 1], c = g.faces[3 * f + 2];
+        if (v == a || v == b || v == c) return;
+        if (adjacent(g.adjOff, g.adjNbr, v, a) || adjacent(g.adjOff, g.adjNbr, v, b) || adjacent(g.adjOff, g.adjNbr, v, c)) return;
+        if (pointTriSq(ld(g.x, v), ld(g.x, a), ld(g.x, b), ld(g.x, c)) < g.r2) pushVt(g, v, f);
+        return;
+    }
+    i -= g.maxVt;
+    if (i >= g.nLocVt) return;
+    int v = g.locV[i], f = g.locF[i];
+    if (pointTriSq(ld(g.x, v), ld(g.x, g.faces[3 * f]), ld(g.x, g.faces[3 * f + 1]), ld(g.x, g.faces[3 * f + 2])) < g.r2) pushVt(g, v, f);
+}
+
+constexpr int KEY_BITS = 36;
+constexpr unsigned long long KEY_MASK = (1ull << KEY_BITS) - 1ull;
+
+__device__ bool insertOnce(const Args& g, unsigned long long key) {
+    const unsigned long long stamp = (unsigned long long)g.gen[0] << KEY_BITS;
+    unsigned long long h = key * 0x9E3779B97F4A7C15ull;
+    uint32_t slot = (uint32_t)(h >> 40) & g.tableMask;
+    for (uint32_t probe = 0; probe <= g.tableMask; ++probe) {
+        unsigned long long old = g.table[slot];
+        while (true) {
+            if ((old & ~KEY_MASK) == stamp) {
+                if ((old & KEY_MASK) == key) return false;
+                break;  // occupied this generation by another key
+            }
+            unsigned long long prev = atomicCAS(g.table + slot, old, stamp | key);
+            if (prev == old) return true;
+            old = prev;
+        }
+        slot = (slot + 1u) & g.tableMask;
+    }
+    return true;  // table full: keep the pair (a duplicate is harmless for counting, never hit at this load)
+}
+
+__global__ void kEe(Args g) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < g.maxEe) {
+        if (i >= min(g.rawCounts[1], g.maxEe)) return;
+        int a = g.fcd2nedo[g.ee0[i]], b = g.fcd2nedo[g.ee1[i]];
+        int lo = min(a, b), hi = max(a, b);
+        int p = g.edges[2 * lo], q = g.edges[2 * lo + 1], r = g.edges[2 * hi], s = g.edges[2 * hi + 1];
+        if (lo == hi || p == r || p == s || q == r || q == s) return;
+        if (adjacent(g.adjOff, g.adjNbr, p, r) || adjacent(g.adjOff, g.adjNbr, p, s) ||
+            adjacent(g.adjOff, g.adjNbr, q, r) || adjacent(g.adjOff, g.adjNbr, q, s)) return;
+        if (!(segSegSq(ld(g.x, p), ld(g.x, q), ld(g.x, r), ld(g.x, s)) < g.r2)) return;
+        if (insertOnce(g, (unsigned long long)lo * g.ne + (unsigned long long)hi)) pushEe(g, lo, hi);
+        return;
+    }
+    i -= g.maxEe;
+    if (i >= g.nLocEe) return;
+    int a = g.locA[i], b = g.locB[i];
+    if (segSegSq(ld(g.x, g.edges[2 * a]), ld(g.x, g.edges[2 * a + 1]), ld(g.x, g.edges[2 * b]), ld(g.x, g.edges[2 * b + 1])) < g.r2)
+        pushEe(g, a, b);
+}
+
+__global__ void kSummary(Args g) {
+    // NeDO GridQuery.summary layout: [vt_total, vt_max_row, ee_total, ee_max_row]; rows are unbounded here.
+    g.summary[0] = g.outCounts[0]; g.summary[1] = 0; g.summary[2] = g.outCounts[1]; g.summary[3] = 0;
+}
+
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) int32_t fcd_nedo_convert(
+    const float* x, const uint32_t* rawCounts, const uint32_t* vtV, const uint32_t* vtF,
+    const uint32_t* ee0, const uint32_t* ee1, uint32_t maxVt, uint32_t maxEe,
+    const int* faces, const int* edges, const int* fcd2nedo, const int* adjOff, const int* adjNbr,
+    const int* locV, const int* locF, uint32_t nLocVt, const int* locA, const int* locB, uint32_t nLocEe,
+    double r2, uint32_t ne, unsigned long long* table, uint32_t tableMask, uint32_t* gen,
+    int* outV, int* outF, int* outA, int* outB, uint32_t capVt, uint32_t capEe,
+    uint32_t* outCounts, long long* summary, cudaStream_t stream) {
+    Args g{x, rawCounts, vtV, vtF, ee0, ee1, maxVt, maxEe, faces, edges, fcd2nedo, adjOff, adjNbr,
+           locV, locF, nLocVt, locA, locB, nLocEe, r2, ne, table, tableMask, gen,
+           outV, outF, outA, outB, capVt, capEe, outCounts, summary};
+    kBegin<<<1, 1, 0, stream>>>(g);
+    const uint32_t nVt = maxVt + nLocVt, nEe = maxEe + nLocEe;
+    kVt<<<(nVt + 255) / 256, 256, 0, stream>>>(g);
+    kEe<<<(nEe + 255) / 256, 256, 0, stream>>>(g);
+    if (summary) kSummary<<<1, 1, 0, stream>>>(g);
+    return cudaGetLastError() == cudaSuccess ? 0 : -1;
+}
