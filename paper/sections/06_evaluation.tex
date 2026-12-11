@@ -180,7 +180,44 @@ The baseline harnesses average GPU time over every substep, including the first 
 \subsection{Unified Ablations, Closed-Loop Simulation \& Scaling}
 % TODO (Coalition, Paper RFC #114):
 % - Full operator ablation table on M5 & T4 (13 scenes)
-% - Closed-loop cloth/XPBD/NeDO/IPC simulation validation (STNC vs. Exact BVH8)
+% - Closed-loop validation in cloth/XPBD/IPC solvers (NeDO is done, see below)
 % - Mesh-scale sweep (4K -> 500K vertices); K-scaling (#107) is in Sec. kscaling above
 % - Apples-to-apples Suite v3 (13-scene) external baselines: GIPC, Newton/Warp (Metal RT and BVTT recall are in Sec. baselines above; their reference-hardware timing is still open)
-\emph{In progress (see Paper RFC~\#114): unified operator ablations on Suite~v3 (13 scenes), closed-loop simulation validation comparing \STNC{} against exact BVH8, mesh-scale sweeps, and Suite~v3 re-scoring of the remaining external baselines (GIPC LBVH, Newton/Warp).}
+\emph{In progress (see Paper RFC~\#114): unified operator ablations on Suite~v3 (13 scenes), closed-loop validation in further simulators, mesh-scale sweeps, and Suite~v3 re-scoring of the remaining external baselines (GIPC LBVH, Newton/Warp).}
+
+\paragraph{Closed-loop validation (NeDO).}
+Recall against an offline oracle does not show whether the pairs an operator drops matter to a solver.
+We therefore replace the contact detector of NeDO with each CUDA operator and run its \emph{two-layers} cloth scene
+(23{,}059 vertices, 4{,}040 eager solver steps, contact radius 8\,mm, both edge directions admitted for EE).
+A crossing is a cloth edge that intersects a non-adjacent cloth triangle on a saved frame (every 10th step;
+an every-step audit of 10 runs per configuration found no run that the sampling misclassified).
+Runs of one configuration differ only through GPU nondeterminism, yet their outcomes vary widely,
+so Table~\ref{tab:nedo-closedloop} reports how many independent runs cross.
+NeDO's untruncated grid and exact BVH8 with 16 slots stay intersection-free in all 60 runs each.
+With four slots per query both \STNC{} and exact BVH8 cross in nearly every run; since exact BVH8 is converged by
+construction, and repeating the \STNC{} query two or four times per call (consecutive rounds agree on
+99.0--99.97\% of non-adjacent pairs) still crosses in every run, the failures come from the slot budget, not from
+search quality. The scene is dense: within the contact radius, 57\% of edges have more than eight partners and 30\%
+more than sixteen. Eight slots reduce the failure rate but do not remove it (5 of 60 runs, all after step 3{,}600,
+where the partner-count tail is widest).
+On one H100 the detector costs 0.22, 0.42 and 0.52\,ms per step for \STNC{} with 4 and 8 slots and exact BVH8 with
+16 slots, against about 5.5\,ms for the whole solver step; in this contact-dense regime exact Top-16 is the
+configuration we recommend.
+
+\begin{table}[t]
+  \centering
+  \caption{NeDO two-layers closed loop (H100, 4{,}040 steps): independent runs with any cloth--cloth crossing,
+  the worst run's maximum crossing count, and median detector time per step. $^\dagger$One further run aborted after the cloth blew up.}
+  \label{tab:nedo-closedloop}
+  \begin{tabular}{lrrr}
+    \toprule
+    \textbf{Detector (slots)} & \textbf{Runs crossing} & \textbf{Worst run} & \textbf{Detect ms/step} \\
+    \midrule
+    NeDO grid (all pairs) & 0 / 60 & 0 & --- \\
+    BVH8 exact (16) & 0 / 60 & 0 & 0.52 \\
+    \STNC{} (8) & 5 / 60 & 13 & 0.42 \\
+    \STNC{} (4) & 19 / 20 & 1716 & 0.22 \\
+    BVH8 exact (4) & 18 / 19$^\dagger$ & 1190 & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
