@@ -475,8 +475,10 @@ __device__ __forceinline__ uint32_t bvh8TestChildrenStreamF32(
         const float d0 = fmaf(gx0, gx0, fmaf(gy0, gy0, gz0 * gz0));
         const float d1 = fmaf(gx1, gx1, fmaf(gy1, gy1, gz1 * gz1));
         if (WANT_D2) { d2c[i * 2] = d0; d2c[i * 2 + 1] = d1; }
-        if (d0 <= r2T) mask |= (1u << (i * 2));
-        if (d1 <= r2T) mask |= (1u << (i * 2 + 1));
+        // A padded child (min=+inf, max=-inf) or one with NaN bounds is never a candidate, even when
+        // fmaxf has turned its gap to 0. Descending into one walks past the node array.
+        if (mnX.x <= mxX.x && d0 <= r2T) mask |= (1u << (i * 2));
+        if (mnX.y <= mxX.y && d1 <= r2T) mask |= (1u << (i * 2 + 1));
     }
     return mask;
 }
@@ -610,6 +612,7 @@ __global__ void bvh8_query_both_kernel(
         const uint4 adj1 = active ? __ldg(vertAdj8 + v * 2u + 1u) : make_uint4(INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID);
         const float4 p4 = active ? __ldg(pos4 + v) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         const float3 p = make_float3(p4.x, p4.y, p4.z);
+        const bool finiteQuery = !f3_non_finite(p);
         float r2 = faceU.queryRadiusSq;
 
         // boxTest uses the FP16 padded box; the distance test uses FP32 bounds and r2T.
@@ -623,12 +626,12 @@ __global__ void bvh8_query_both_kernel(
 
         uint32_t curLvl = faceU.numLevels - 1u;
         uint32_t curIdx = 0u;
-        bool hasNode = active;
+        bool hasNode = active && finiteQuery;
         bool hasWarm = false;
         uint32_t prevCnt = 0u;
         bool topChanged = false;
 
-        if (active && prevVt) {
+        if (active && finiteQuery && prevVt) {
             const size_t vtStride = static_cast<size_t>(faceU.vertexCount);
             for (int i = 0; i < TOP_K; ++i) {
                 const uint32_t sl = prevVt[static_cast<size_t>(i) * vtStride + tid];
@@ -856,12 +859,14 @@ __global__ void bvh8_query_both_kernel(
 
         uint32_t curLvl = edgeU.numLevels - 1u;
         uint32_t curIdx = 0u;
-        bool hasNode = active;
+        // A non-finite endpoint yields no pairs and never traverses.
+        const bool finiteQuery = !f3_non_finite(p0) && !f3_non_finite(p1);
+        bool hasNode = active && finiteQuery;
         bool hasWarm = false;
         uint32_t prevCnt = 0u;
         bool topChanged = false;
 
-        if (active && prevEe) {
+        if (active && finiteQuery && prevEe) {
             const size_t eeStride = static_cast<size_t>(edgeU.primCount);
             for (int i = 0; i < TOP_K; ++i) {
                 const uint32_t sl = prevEe[static_cast<size_t>(i) * eeStride + qIdx];
