@@ -473,6 +473,8 @@ inline void bvh8UpdateEeBox(
     }
 }
 
+inline bool bvh8NonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
+
 inline uint bvh8BoxHitsStream(device const Bvh8Node* nd, half3 loH, half3 hiH) {
     bool4 h0 = (nd->minX0 <= hiH.x) & (nd->maxX0 >= loH.x)
              & (nd->minY0 <= hiH.y) & (nd->maxY0 >= loH.y)
@@ -491,7 +493,10 @@ inline uint bvh8CompactHitsStream(device const Bvh8Node* nd, half3 loH, half3 hi
     d2 = fma(g, g, d2);
     g = max(max(nd->minZ0 - hiH.z, loH.z - nd->maxZ0), half4(0.0h));
     d2 = fma(g, g, d2);
-    uint mask = uint(d2.x <= r2H) | (uint(d2.y <= r2H) << 1u) | (uint(d2.z <= r2H) << 2u) | (uint(d2.w <= r2H) << 3u);
+    // A padded child (min=+inf, max=-inf) or one with NaN bounds is never a candidate: max() has
+    // turned its gap to 0 for a NaN query, and descending into it walks past the node array.
+    bool4 ok = nd->minX0 <= nd->maxX0;
+    uint mask = uint(ok.x && d2.x <= r2H) | (uint(ok.y && d2.y <= r2H) << 1u) | (uint(ok.z && d2.z <= r2H) << 2u) | (uint(ok.w && d2.w <= r2H) << 3u);
 
     g = max(max(nd->minX1 - hiH.x, loH.x - nd->maxX1), half4(0.0h));
     d2 = g * g;
@@ -499,7 +504,8 @@ inline uint bvh8CompactHitsStream(device const Bvh8Node* nd, half3 loH, half3 hi
     d2 = fma(g, g, d2);
     g = max(max(nd->minZ1 - hiH.z, loH.z - nd->maxZ1), half4(0.0h));
     d2 = fma(g, g, d2);
-    mask |= (uint(d2.x <= r2H) << 4u) | (uint(d2.y <= r2H) << 5u) | (uint(d2.z <= r2H) << 6u) | (uint(d2.w <= r2H) << 7u);
+    ok = nd->minX1 <= nd->maxX1;
+    mask |= (uint(ok.x && d2.x <= r2H) << 4u) | (uint(ok.y && d2.y <= r2H) << 5u) | (uint(ok.z && d2.z <= r2H) << 6u) | (uint(ok.w && d2.w <= r2H) << 7u);
     return mask;
 }
 
@@ -512,7 +518,10 @@ inline uint bvh8CompactHitsStreamD2(device const Bvh8Node* nd, half3 loH, half3 
     d2 = fma(g, g, d2);
     g = max(max(nd->minZ0 - hiH.z, loH.z - nd->maxZ0), half4(0.0h));
     d2 = fma(g, g, d2);
-    uint mask = uint(d2.x <= r2H) | (uint(d2.y <= r2H) << 1u) | (uint(d2.z <= r2H) << 2u) | (uint(d2.w <= r2H) << 3u);
+    // A padded child (min=+inf, max=-inf) or one with NaN bounds is never a candidate: max() has
+    // turned its gap to 0 for a NaN query, and descending into it walks past the node array.
+    bool4 ok = nd->minX0 <= nd->maxX0;
+    uint mask = uint(ok.x && d2.x <= r2H) | (uint(ok.y && d2.y <= r2H) << 1u) | (uint(ok.z && d2.z <= r2H) << 2u) | (uint(ok.w && d2.w <= r2H) << 3u);
     cd2[0] = float(d2.x); cd2[1] = float(d2.y); cd2[2] = float(d2.z); cd2[3] = float(d2.w);
 
     g = max(max(nd->minX1 - hiH.x, loH.x - nd->maxX1), half4(0.0h));
@@ -521,7 +530,8 @@ inline uint bvh8CompactHitsStreamD2(device const Bvh8Node* nd, half3 loH, half3 
     d2 = fma(g, g, d2);
     g = max(max(nd->minZ1 - hiH.z, loH.z - nd->maxZ1), half4(0.0h));
     d2 = fma(g, g, d2);
-    mask |= (uint(d2.x <= r2H) << 4u) | (uint(d2.y <= r2H) << 5u) | (uint(d2.z <= r2H) << 6u) | (uint(d2.w <= r2H) << 7u);
+    ok = nd->minX1 <= nd->maxX1;
+    mask |= (uint(ok.x && d2.x <= r2H) << 4u) | (uint(ok.y && d2.y <= r2H) << 5u) | (uint(ok.z && d2.z <= r2H) << 6u) | (uint(ok.w && d2.w <= r2H) << 7u);
     cd2[4] = float(d2.x); cd2[5] = float(d2.y); cd2[6] = float(d2.z); cd2[7] = float(d2.w);
     return mask;
 }
@@ -620,6 +630,7 @@ inline void bvh8QueryBoth(
         bool active = (tid < faceU.vertexCount);
         uint v = active ? vertOrder[tid] : 0u;
         float3 p = active ? pos4[v].xyz : float3(0.0f);
+        bool finiteQuery = !bvh8NonFinite3(p);
         float r2 = faceU.queryRadiusSq;
         half3 loH, hiH;
         half r2H = half(0.0h);
@@ -634,12 +645,12 @@ inline void bvh8QueryBoth(
         Bvh8WideQuery wideQuery = bvh8WideQuery(p, p, faceU.queryRadius);
         uint curLvl = faceU.numLevels - 1u;
         uint curIdx = 0u;
-        bool hasNode = active;
+        bool hasNode = active && finiteQuery;
         bool hasWarm = false;
         uint prevCnt = 0u;
         bool topChanged = false;
 
-        if (active && warmStart != 0u) {
+        if (active && finiteQuery && warmStart != 0u) {
             size_t vtStride = size_t(faceU.vertexCount);
             for (uint i = 0u; i < TOP_K; i++) {
                 uint sl = prevVt[size_t(i) * vtStride + tid];
@@ -845,7 +856,9 @@ inline void bvh8QueryBoth(
         Bvh8WideQuery wideQuery = bvh8WideQuery(loE, hiE, edgeU.queryRadius);
         uint curLvl = edgeU.numLevels - 1u;
         uint curIdx = 0u;
-        bool hasNode = active;
+        // A non-finite endpoint yields no pairs and never traverses.
+        bool finiteQuery = !bvh8NonFinite3(p0) && !bvh8NonFinite3(p1);
+        bool hasNode = active && finiteQuery;
 
         // The query endpoints and their one-ring neighbors are fixed across all leaves.
         uint4 adj00 = vertAdj8[u0 * 2u], adj01 = vertAdj8[u0 * 2u + 1u];
@@ -855,7 +868,7 @@ inline void bvh8QueryBoth(
         uint prevCnt = 0u;
         bool topChanged = false;
 
-        if (active && warmStart != 0u) {
+        if (active && finiteQuery && warmStart != 0u) {
             size_t eeStride = size_t(edgeU.primCount);
             for (uint i = 0u; i < TOP_K; i++) {
                 uint sl = prevEe[size_t(i) * eeStride + qIdx];
