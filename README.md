@@ -196,6 +196,7 @@ Two environment variables select separate builds for a solver that needs every i
 ```bash
 FCD_CUDA_NEDO=1 bash scripts/build_cuda.sh                       # .build/cuda-nedo
 FCD_CUDA_NEDO=1 FCD_ST_KNN_SLOTS=8 bash scripts/build_cuda.sh    # .build/cuda-nedo-k8
+FCD_CUDA_NEDO=1 FCD_BVH_TOP_K=4 bash scripts/build_cuda.sh       # .build/cuda-nedo-bvh4 (4, 8 or 16)
 ```
 
 - `FCD_CUDA_NEDO=1` admits both directions of every edge-edge pair (the default keeps one owner per pair), compiles `bvh8` with 16 slots per query (`FCD_BVH_TOP_K=16`), and adds `cuda/src/nedo_adapter.cu`, which converts the raw pairs to the solver's vertex-face and edge-edge lists: it drops pairs in the solver's 1-ring, applies an FP64 radius test, and deduplicates the two edge directions.

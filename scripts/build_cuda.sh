@@ -7,8 +7,18 @@ EXTRA_FLAGS=()
 EXTRA_SOURCES=()
 if [[ "${FCD_CUDA_NEDO:-0}" == 1 ]]; then
     OUT_DIR=".build/cuda-nedo"
-    EXTRA_FLAGS=(-DFCD_EE_BOTH_SIDES -DFCD_BVH_TOP_K=16)
+    BVH_K="${FCD_BVH_TOP_K:-16}"
+    case "$BVH_K" in
+        4|8|16) ;;
+        *) echo "FCD_BVH_TOP_K must be 4, 8 or 16" >&2; exit 2 ;;
+    esac
+    [[ "$BVH_K" == 16 ]] || OUT_DIR=".build/cuda-nedo-bvh${BVH_K}"
+    EXTRA_FLAGS=(-DFCD_EE_BOTH_SIDES "-DFCD_BVH_TOP_K=${BVH_K}")
     EXTRA_SOURCES=(cuda/src/nedo_adapter.cu)
+fi
+if [[ -n "${FCD_BVH_TOP_K:-}" && "${FCD_CUDA_NEDO:-0}" != 1 ]]; then
+    echo "FCD_BVH_TOP_K requires FCD_CUDA_NEDO=1" >&2
+    exit 2
 fi
 case "${FCD_ST_KNN_SLOTS:-4}" in
     4) ;;

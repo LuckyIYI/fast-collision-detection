@@ -14,6 +14,7 @@ Setup (Linux, NVIDIA GPU, CUDA 12):
     # The checkpoint ships in the checkout as nedo/checkpoints/2026-12-05.pt.
     FCD_CUDA_NEDO=1 bash scripts/build_cuda.sh                        # exact BVH8 (16 slots), ST-KNN (4)
     FCD_CUDA_NEDO=1 FCD_ST_KNN_SLOTS=8 bash scripts/build_cuda.sh     # ST-KNN with 8 slots
+    FCD_CUDA_NEDO=1 FCD_BVH_TOP_K=4 bash scripts/build_cuda.sh        # exact BVH8 with 4 slots
 
 Usage:
     python3 python/bench_nedo_closed_loop.py --nedo ../nedo --detector grid --runs 3
@@ -22,7 +23,7 @@ Usage:
 
 The adapter admits both directions of every edge-edge pair and the converter drops pairs within the
 solver's 1-ring and outside the 8 mm radius. The number of slots is fixed when the library is built;
---slots only sizes the pair buffers and must match the build (bvh8: 16, st-knn: 4 or 8).
+--slots only sizes the pair buffers and must match the build (bvh8: 4, 8 or 16; st-knn: 4 or 8).
 """
 
 import argparse
@@ -302,10 +303,14 @@ def main():
     args = parser.parse_args()
     args.nedo = args.nedo.resolve()
     args.slots = args.slots or DEFAULT_SLOTS.get(args.detector)
-    if args.detector == "st-knn" and args.slots not in (4, 8):
-        parser.error("st-knn supports 4 or 8 slots")
+    if args.slots not in {"bvh8": (4, 8, 16), "st-knn": (4, 8), "grid": (None,)}[args.detector]:
+        parser.error(f"unsupported slot count for {args.detector}")
     if args.lib is None:
-        build = ".build/cuda-nedo-k8" if args.detector == "st-knn" and args.slots == 8 else ".build/cuda-nedo"
+        build = ".build/cuda-nedo"
+        if args.detector == "st-knn" and args.slots == 8:
+            build += "-k8"
+        elif args.detector == "bvh8" and args.slots != 16:
+            build += f"-bvh{args.slots}"
         args.lib = ROOT / build / "libFastCollisionCUDA.so"
     if args.detector != "grid":
         args.lib = args.lib.resolve(strict=True)
