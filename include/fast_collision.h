@@ -84,7 +84,10 @@ void fcd_get_edges(const FcdDetector* det, uint32_t* out_edges);
 // query_radius: > 0 overrides config.query_radius for this step
 // out_vt_v/f:   optional output arrays of length >= max_vt from fcd_get_pair_capacity (may be NULL to query counts/timing only)
 // out_ee_0/1:   optional output arrays of length >= max_ee from fcd_get_pair_capacity
-// Returns 0 on success, non-zero for a NULL det or positions.
+// Returns 0 on success, non-zero for invalid arguments or a detection failure.
+// CUDA allocates host staging and device output buffers at the first fcd_detect.
+// A large pair capacity may therefore fit at creation but fail here. A staging
+// allocation failure leaves the detector usable for retry or device-only encode.
 // A NaN, infinite or far-flung position (a solver blow-up) is not an error: the call returns,
 // and which pairs involving that vertex are reported is unspecified.
 int32_t fcd_detect(

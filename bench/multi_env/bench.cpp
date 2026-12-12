@@ -47,9 +47,11 @@ struct Mode {
     const char* name;
     FcdBackend backend;
     unsigned stride;
+    bool shared = false;
 };
 constexpr Mode modes[] = {
     {"hash", FCD_BACKEND_ST_KNN, 2}, {"fast", FCD_BACKEND_ST_KNN, 6},
+    {"hash-shared", FCD_BACKEND_ST_KNN, 2, true}, {"fast-shared", FCD_BACKEND_ST_KNN, 6, true},
     {"meshlet", FCD_BACKEND_MESHLET_KNN, 6}, {"bvh", FCD_BACKEND_BVH8, 1},
     {"amort", FCD_BACKEND_BVH8, 2}, {"grid", FCD_BACKEND_GRID_HASH, 1}
 };
@@ -77,10 +79,12 @@ void run(Mode mode, int n, int worlds, int streams) {
     using Detector = std::unique_ptr<FcdDetector, decltype(&fcd_destroy)>;
     std::vector<Detector> det;
     for (int i = 0; i < worlds; ++i) {
-        auto d = fcd_create(rest.data(), xyz / 3, faces.data(), faces.size() / 3, &cfg);
-        if (!d) throw std::runtime_error("fcd_create failed");
+        const bool clone = mode.shared && i > 0;
+        auto d = clone ? fcd_cuda_clone(det.front().get())
+                       : fcd_create(rest.data(), xyz / 3, faces.data(), faces.size() / 3, &cfg);
+        if (!d) throw std::runtime_error(clone ? "fcd_cuda_clone failed" : "fcd_create failed");
         det.emplace_back(d, fcd_destroy);
-        if (mode.backend == FCD_BACKEND_ST_KNN) fcd_set_fast_budget(d, mode.stride == 6);
+        if (!clone && mode.backend == FCD_BACKEND_ST_KNN) fcd_set_fast_budget(d, mode.stride == 6);
     }
     check(cudaDeviceSynchronize());
     const size_t created = freeBytes();

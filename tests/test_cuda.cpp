@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -150,15 +152,25 @@ void testCudaGraphCaptureAllBackends() {
 
     // Also capture ST-kNN and BVH8 immediately after first selecting them on a
     // grid-only detector. A reset before selection must skip absent workspaces.
-    for (int i = 0; i < 6; ++i) {
-        const int b = i % 4;
-        const bool switched = i >= 4;
+    // The seventh capture uses a clone whose source dies before replay.
+    for (int i = 0; i < 7; ++i) {
+        const bool clone = i == 6;
+        const int b = clone ? 0 : i % 4;
+        const bool switched = !clone && i >= 4;
         (void)cudaGetLastError();
         FcdConfig cfg{};
         fcd_default_config(switched ? FCD_BACKEND_GRID_HASH : backends[b], qR, &cfg);
         FcdDetector* det = fcd_create(pos.data(), nv, faces.data(), nf, &cfg);
         CHECKF(det != nullptr, "%s create failed", names[b]);
         if (!det) continue;
+        FcdDetector* source = nullptr;
+        if (clone) {
+            source = det;
+            det = fcd_cuda_clone(source);
+            CHECK(det != nullptr, "clone before first encode failed");
+            if (!det) { fcd_destroy(source); continue; }
+            fcd_reset(det);
+        }
         if (switched) {
             fcd_reset(det);
             fcd_set_backend(det, backends[b]);
@@ -187,6 +199,7 @@ void testCudaGraphCaptureAllBackends() {
         CHECKF(eEnd == cudaSuccess && graph != nullptr, "%s endCapture failed: %s",
                names[b], cudaGetErrorString(eEnd));
 
+        fcd_destroy(source);
         if (graph) {
             cudaGraphExec_t exec = nullptr;
             cudaError_t eInst = instantiateGraph(&exec, graph);
@@ -219,6 +232,9 @@ void testCudaGraphCaptureAllBackends() {
         }
 
         cudaStreamDestroy(stream);
+        FcdDetectStats host{};
+        CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &host) == 0 &&
+              host.vt_count && host.ee_count, "first host detection after graph replay failed");
         fcd_destroy(det);
     }
 }
@@ -478,6 +494,11 @@ void testMultiGpuDeviceIsolation() {
 
     // Switch active device to GPU 1 using the public API and create a second detector there.
     CHECK(fcd_cuda_set_device(1) == 0, "set_device(1) failed");
+    FcdDetector* wrong = fcd_cuda_clone(det0St);
+    CHECK(!wrong, "cross-device clone must be rejected");
+    fcd_destroy(wrong);
+    int active = -1;
+    CHECK(cudaGetDevice(&active) == cudaSuccess && active == 1, "clone changed active device");
     FcdDetector* det1 = fcd_create(pos.data(), nv, faces.data(), nf, &cfgSt);
     CHECK(det1 != nullptr, "GPU 1 detector create failed");
 
@@ -560,6 +581,24 @@ void testMultiGpuDeviceIsolation() {
     CHECKF(leakedBytes <= 1024u * 1024u,
            "GPU 0 leaked %.2f MiB after cross-device fcd_destroy",
            static_cast<double>(leakedBytes) / (1024.0 * 1024.0));
+
+    // Measure the clone lifecycle separately from the mixed-backend workload above.
+    // Drop the last reference to GPU 0 topology with GPU 1 current.
+    const size_t beforeClones = free0After;
+    for (int i = 0; i < 3; ++i) {
+        FcdDetector* source = fcd_create(pos.data(), nv, faces.data(), nf, &cfgSt);
+        FcdDetector* sibling = fcd_cuda_clone(source);
+        CHECK(source && sibling, "clone on current device failed");
+        CHECK(fcd_cuda_set_device(1) == 0, "set_device(1) for clone cleanup failed");
+        fcd_destroy(source);
+        fcd_destroy(sibling);
+        CHECK(cudaGetLastError() == cudaSuccess, "cross-device clone cleanup failed");
+        checkCurrentDevIs1("destroy last clone");
+        CHECK(fcd_cuda_set_device(0) == 0, "set_device(0) after clone cleanup failed");
+    }
+    CHECK(cudaDeviceSynchronize() == cudaSuccess, "GPU 0 clone sync failed");
+    CHECK(cudaMemGetInfo(&free0After, &total0) == cudaSuccess, "cudaMemGetInfo after clones failed");
+    CHECK(free0After + 1024u * 1024u >= beforeClones, "GPU 0 leaked memory after clone cleanup");
 }
 
 void testMeshletApproachingSheetsNoTunneling() {
@@ -727,6 +766,157 @@ float pointTriDistSq(const float* p, const float* a, const float* b, const float
     return dot(d, d);
 }
 
+void testSharedWorlds() {
+    std::printf("[test] independent ST-kNN worlds and lazy host buffers\n");
+    CHECK(fcd_cuda_set_device(0) == 0, "set_device(0) failed");
+    CHECK(fcd_cuda_clone(nullptr) == nullptr, "null source accepted");
+    // With only two triangles all contacts fit. Compare actual (unordered)
+    // pairs, including through independent resets and backend switches.
+    const float positions[] = {0,0,0, .002f,0,0, 0,.002f,0, 0,0,.006f, .002f,0,.006f, 0,.002f,.006f};
+    const uint32_t faces[] = {0,1,2, 3,4,5};
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, .007f, &cfg);
+    cfg.max_vt_pairs = cfg.max_ee_pairs = 24;
+    using Detector = std::unique_ptr<FcdDetector, decltype(&fcd_destroy)>;
+    auto make = [&] { return Detector(fcd_create(positions, 6, faces, 2, &cfg), fcd_destroy); };
+    auto source = make(), ref = make();
+    CHECK(source && ref, "world create failed");
+    if (!source || !ref) return;
+    using Pairs = std::vector<std::pair<uint32_t, uint32_t>>;
+    auto query = [&](FcdDetector* d, float radius) {
+        uint32_t v[24], f[24], e0[24], e1[24];
+        FcdDetectStats stats{};
+        CHECK(fcd_detect(d, positions, radius, v, f, e0, e1, &stats) == 0, "world query failed");
+        std::pair<Pairs, Pairs> result;
+        for (uint32_t i = 0; i < stats.vt_count; ++i) result.first.emplace_back(v[i], f[i]);
+        for (uint32_t i = 0; i < stats.ee_count; ++i) result.second.emplace_back(e0[i], e1[i]);
+        std::sort(result.first.begin(), result.first.end());
+        std::sort(result.second.begin(), result.second.end());
+        return result;
+    };
+    auto first = query(source.get(), .007f);
+    CHECK(first.first.size() == 6 && first.second.size() == 9, "unexpected reference contacts");
+    Detector a(fcd_cuda_clone(source.get()), fcd_destroy);
+    Detector b(fcd_cuda_clone(a.get()), fcd_destroy);
+    CHECK(a && b, "clone chain failed");
+    if (!a || !b) return;
+    uint32_t vt = 0, ee = 0;
+    fcd_get_pair_capacity(b.get(), &vt, &ee);
+    CHECK(vt == 24 && ee == 24, "clone lost capacity limits");
+    fcd_get_found_counts(a.get(), &vt, &ee);
+    CHECK(!vt && !ee, "clone inherited source counts");
+    source.reset();
+    fcd_reset(a.get());
+    fcd_set_fast_budget(a.get(), 1);
+    for (int i = 0; i < 8; ++i) {
+        if (i == 2) {
+            fcd_set_backend(a.get(), FCD_BACKEND_BVH8);
+            Detector invalid(fcd_cuda_clone(a.get()), fcd_destroy);
+            CHECK(!invalid, "non-ST source accepted");
+        }
+        if (i == 4) {
+            fcd_set_backend(a.get(), FCD_BACKEND_ST_KNN);
+            fcd_reset(a.get());
+        }
+        auto distant = query(a.get(), .005f);
+        CHECK(distant.first.empty() && distant.second.empty(), "sibling emitted out-of-radius contacts");
+        const float r = i % 3 == 1 ? .005f : .007f;
+        CHECK(query(b.get(), r) == query(ref.get(), r), "sibling affected independent pair sets");
+    }
+    a.reset();
+    fcd_reset(b.get());
+    CHECK(query(b.get(), .007f) == first, "last surviving world lost topology");
+}
+
+// Disconnected, single-scale triangles with an ID gap of 384 across every side
+// force Morton reordering. Each world has a different isolated contact patch.
+// No crowded cells or top-K ties at the capacity boundary in this fixture.
+void testConcurrentMortonClones() {
+    std::printf("[test] concurrent Morton clones vs independent pair sets\n");
+    constexpr unsigned n = 384, vertices = 3 * n;
+    constexpr float r = .007f;
+    std::vector<uint32_t> faces;
+    std::vector<float> pos[2];
+    for (auto& p : pos) p.resize(vertices * 3);
+    for (unsigned t = 0; t < n; ++t) {
+        for (unsigned corner = 0; corner < 3; ++corner) {
+            const unsigned v = corner * n + t;
+            faces.push_back(v);
+            for (unsigned world = 0; world < 2; ++world) {
+                auto* p = pos[world].data() + 3 * v;
+                p[0] = (t < 4 ? t / 2 : t) * .05f + (corner == 1 ? .002f : 0);
+                p[1] = corner == 2 ? .002f : 0;
+                p[2] = t % 2 ? (t / 2 == world ? .006f : .012f) : 0;
+            }
+        }
+    }
+    using Detector = std::unique_ptr<FcdDetector, decltype(&fcd_destroy)>;
+    auto create = [&] { return Detector(fcd_create(pos[0].data(), vertices, faces.data(), n, nullptr), fcd_destroy); };
+    auto source = create();
+    Detector clones[] = {Detector(fcd_cuda_clone(source.get()), fcd_destroy),
+                         Detector(fcd_cuda_clone(source.get()), fcd_destroy)};
+    Detector refs[] = {create(), create()};
+    CHECK(clones[0] && clones[1] && refs[0] && refs[1], "Morton world creation failed");
+    if (!clones[0] || !clones[1] || !refs[0] || !refs[1]) return;
+    source.reset();
+    uint32_t vt, ee;
+    fcd_get_pair_capacity(clones[0].get(), &vt, &ee);
+    DeviceDetectBuffers buf[2];
+    cudaStream_t streams[2]{};
+    for (int i = 0; i < 2; ++i) {
+        if (!buf[i].alloc(pos[i], vt, ee) ||
+            cudaStreamCreateWithFlags(&streams[i], cudaStreamNonBlocking) != cudaSuccess) {
+            CHECK(false, "stream or buffer allocation failed");
+            if (i) cudaStreamDestroy(streams[0]);
+            return;
+        }
+    }
+    auto sorted = [](const uint32_t* a, const uint32_t* b, unsigned count) {
+        std::vector<std::pair<uint32_t, uint32_t>> pairs;
+        for (unsigned j = 0; j < count; ++j) pairs.emplace_back(a[j], b[j]);
+        std::sort(pairs.begin(), pairs.end());
+        return pairs;
+    };
+    std::vector<uint32_t> a(vt), b(vt), c(ee), d(ee), u(vt), v(vt), x(ee), y(ee);
+    for (int step = 0; step < 6; ++step) {
+        if (step == 3) {
+            fcd_reset(clones[0].get());
+            fcd_reset(refs[0].get());
+        }
+        for (int i = 0; i < 2; ++i) {
+            auto& z = buf[i];
+            CHECK(fcd_cuda_encode_detect(clones[i].get(), z.d_pos, r, z.d_vtV, z.d_vtF, z.d_ee0,
+                                         z.d_ee1, z.d_counters, 0, 0, streams[i]) == 1, "encode failed");
+        }
+        for (int i = 0; i < 2; ++i) {
+            CHECK(cudaStreamSynchronize(streams[i]) == cudaSuccess, "world sync failed");
+            FcdDetectStats ref{};
+            CHECK(fcd_detect(refs[i].get(), pos[i].data(), r, a.data(), b.data(), c.data(), d.data(), &ref) == 0,
+                  "reference query failed");
+            uint32_t counts[2]{};
+            auto& z = buf[i];
+            CHECK(cudaMemcpy(counts, z.d_counters, sizeof(counts), cudaMemcpyDeviceToHost) == cudaSuccess,
+                  "count readback failed");
+            CHECK(ref.vt_count == 6 && ref.ee_count == 9, "unexpected isolated patch contacts");
+            CHECK(counts[0] == ref.vt_count && counts[1] == ref.ee_count, "world counts differ");
+            if (counts[0] > vt || counts[1] > ee) continue;
+            auto read = [](uint32_t* dst, const uint32_t* src, size_t size) {
+                CHECK(cudaMemcpy(dst, src, size * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess,
+                      "pair readback failed");
+            };
+            read(u.data(), z.d_vtV, counts[0]);
+            read(v.data(), z.d_vtF, counts[0]);
+            read(x.data(), z.d_ee0, counts[1]);
+            read(y.data(), z.d_ee1, counts[1]);
+            CHECK(sorted(u.data(), v.data(), counts[0]) == sorted(a.data(), b.data(), ref.vt_count),
+                  "concurrent Morton VT mismatch");
+            CHECK(sorted(x.data(), y.data(), counts[1]) == sorted(c.data(), d.data(), ref.ee_count),
+                  "concurrent Morton EE mismatch");
+        }
+    }
+    for (auto stream : streams) cudaStreamDestroy(stream);
+}
+
 // ST-kNN renumbers a mesh with shuffled vertex IDs into Morton order (CollisionMesh::wantsStRemap:
 // at least 1024 vertices, edges far apart in ID order). Its pairs must still come back in the
 // caller's IDs: every VT pair lies within the radius of the caller's geometry, and the counts
@@ -763,12 +953,19 @@ void testStKnnShuffledIds() {
 
     const float qR = 0.0075f;
     struct Run { FcdDetectStats stats{}; std::vector<uint32_t> vtV, vtF, ee0, ee1; };
-    auto run = [&](const std::vector<float>& p, const std::vector<uint32_t>& f, Run& out) {
+    auto run = [&](const std::vector<float>& p, const std::vector<uint32_t>& f, Run& out, bool clone = false) {
         FcdConfig cfg;
         fcd_default_config(FCD_BACKEND_ST_KNN, qR, &cfg);
         FcdDetector* det = fcd_create(p.data(), vCount, f.data(), fCount, &cfg);
         CHECK(det != nullptr, "st-knn create failed");
         if (!det) return;
+        if (clone) {
+            auto* child = fcd_cuda_clone(det);
+            fcd_destroy(det);
+            CHECK(child, "Morton clone failed");
+            if (!child) return;
+            det = child;
+        }
         uint32_t maxVt = 0, maxEe = 0;
         fcd_get_pair_capacity(det, &maxVt, &maxEe);
         out.vtV.resize(maxVt); out.vtF.resize(maxVt); out.ee0.resize(maxEe); out.ee1.resize(maxEe);
@@ -780,7 +977,7 @@ void testStKnnShuffledIds() {
     };
     Run ordered, shuffled;
     run(pos, faces, ordered);
-    run(sPos, sFaces, shuffled);
+    run(sPos, sFaces, shuffled, true);
 
     uint32_t bad = 0;
     for (uint32_t i = 0; i < shuffled.stats.vt_count; ++i) {
@@ -824,6 +1021,8 @@ int main() {
     testMeshletVtUniqueAfterRediscovery();
     testMultiGpuDeviceIsolation();
     testFoundCountsExceedASmallPairCapacity();
+    testSharedWorlds();
+    testConcurrentMortonClones();
     testStKnnShuffledIds();
 
     if (g_failures == 0) {

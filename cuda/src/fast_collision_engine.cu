@@ -89,6 +89,185 @@ static T* allocZeroDevice(size_t count) {
     return ptr;
 }
 
+// Only the synchronous host API needs staging buffers and timing events.
+// An encode-only detector never allocates these, including during reset or capture.
+struct StandaloneBuffers {
+    float*    d_pos = nullptr;
+    float*    h_pos = nullptr;
+    uint32_t* d_vtV = nullptr;
+    uint32_t* d_vtF = nullptr;
+    uint32_t* d_ee0 = nullptr;
+    uint32_t* d_ee1 = nullptr;
+    uint32_t* d_counts = nullptr;
+    uint32_t* h_counts = nullptr;
+    cudaEvent_t evStart = nullptr;
+    cudaEvent_t evStop = nullptr;
+
+    StandaloneBuffers() = default;
+    StandaloneBuffers(const StandaloneBuffers&) = delete;
+    StandaloneBuffers& operator=(const StandaloneBuffers&) = delete;
+
+    bool init(size_t vertices, uint32_t maxVt, uint32_t maxEe) {
+        d_pos = allocDevice<float>(vertices * 3u);
+        d_vtV = allocDevice<uint32_t>(maxVt);
+        d_vtF = allocDevice<uint32_t>(maxVt);
+        d_ee0 = allocDevice<uint32_t>(maxEe);
+        d_ee1 = allocDevice<uint32_t>(maxEe);
+        d_counts = allocZeroDevice<uint32_t>(16);
+        if (!d_pos || !d_vtV || !d_vtF || !d_ee0 || !d_ee1 || !d_counts) return false;
+        if (!cudaOk(cudaHostAlloc(&h_pos, vertices * 3u * sizeof(float), cudaHostAllocDefault)) ||
+            !cudaOk(cudaHostAlloc(&h_counts, 16 * sizeof(uint32_t), cudaHostAllocDefault)) ||
+            !cudaOk(cudaEventCreate(&evStart)) || !cudaOk(cudaEventCreate(&evStop))) return false;
+        h_counts[0] = h_counts[1] = 0u;
+        return true;
+    }
+
+    ~StandaloneBuffers() {
+        cudaFree(d_pos);
+        cudaFree(d_vtV);
+        cudaFree(d_vtF);
+        cudaFree(d_ee0);
+        cudaFree(d_ee1);
+        cudaFree(d_counts);
+        if (h_pos) cudaFreeHost(h_pos);
+        if (h_counts) cudaFreeHost(h_counts);
+        if (evStart) cudaEventDestroy(evStart);
+        if (evStop) cudaEventDestroy(evStop);
+    }
+};
+
+// Immutable, device-local buffers. The last reference may go away after the
+// allocating detector or on a thread with a different current CUDA device.
+struct DeviceMesh {
+    const int device;
+    uint32_t* d_faces = nullptr;
+    uint32_t* d_edges = nullptr;
+    uint4* d_vertAdj8 = nullptr;
+    bool ringMore = false;
+
+    explicit DeviceMesh(int id) : device(id) {}
+    DeviceMesh(const DeviceMesh&) = delete;
+    DeviceMesh& operator=(const DeviceMesh&) = delete;
+
+    bool upload(const CollisionMesh& mesh) {
+        d_faces = uploadDevice(mesh.faces);
+        d_edges = uploadDevice(mesh.edges);
+        std::vector<uint4> adj(mesh.vertAdjFull.size() / 4);
+        std::memcpy(adj.data(), mesh.vertAdjFull.data(), adj.size() * sizeof(uint4));
+        d_vertAdj8 = uploadDevice(adj);
+        ringMore = mesh.vertAdjFull.size() > static_cast<size_t>(mesh.vertexCount) * 8u;
+        return d_faces && d_edges && d_vertAdj8;
+    }
+
+    ~DeviceMesh() {
+        ScopedCudaDevice guard(device);
+        cudaFree(d_faces);
+        cudaFree(d_edges);
+        cudaFree(d_vertAdj8);
+    }
+};
+
+struct StTopology {
+    const int device;
+    const bool stRemap;
+    uint32_t* d_vertGraph8 = nullptr;
+    uint4*    d_vertAdj8Compact = nullptr;
+    bool      canCompactVertAdj8 = false;
+    uint32_t* d_faceAdj4 = nullptr;
+    uint32_t* d_faceEdges = nullptr;
+    uint32_t* d_edgeAdj8 = nullptr;
+    uint32_t* d_vertFace2 = nullptr;
+
+    // ST-kNN on an ID-shuffled mesh (CollisionMesh::wantsStRemap) runs on a copy of its tables
+    // renumbered in Morton order, as the Metal engine does. Then the ST-kNN-only tables above
+    // (vertGraph8, faceAdj4, faceEdges, edgeAdj8, vertFace2) hold the copy, and these hold the
+    // rest of it; they are null otherwise.
+    uint32_t* d_remapFaces = nullptr;
+    uint32_t* d_remapEdges = nullptr;
+    uint4*    d_remapVertAdj = nullptr;   // renumbered vertAdjFull rows
+    uint32_t* d_remapVertPerm = nullptr;
+    uint32_t* d_remapFacePerm = nullptr;
+    uint32_t* d_remapEdgePerm = nullptr;
+
+    StTopology(int id, bool remap) : device(id), stRemap(remap) {}
+    StTopology(const StTopology&) = delete;
+    StTopology& operator=(const StTopology&) = delete;
+
+    ~StTopology() {
+        ScopedCudaDevice guard(device);
+        cudaFree(d_vertGraph8);
+        cudaFree(d_vertAdj8Compact);
+        cudaFree(d_faceAdj4);
+        cudaFree(d_faceEdges);
+        cudaFree(d_edgeAdj8);
+        cudaFree(d_vertFace2);
+        cudaFree(d_remapFaces);
+        cudaFree(d_remapEdges);
+        cudaFree(d_remapVertAdj);
+        cudaFree(d_remapVertPerm);
+        cudaFree(d_remapFacePerm);
+        cudaFree(d_remapEdgePerm);
+    }
+
+    bool upload(const CollisionMesh& mesh, const StRemap& remap, bool ringMore) {
+        const uint32_t v = mesh.vertexCount;
+        d_vertGraph8 = uploadDevice(stRemap ? remap.vertGraph8 : mesh.vertGraph8);
+        d_faceAdj4   = uploadDevice(stRemap ? remap.faceAdj4 : mesh.faceAdj4);
+        d_faceEdges  = uploadDevice(stRemap ? remap.faceEdges : mesh.faceEdges);
+        d_edgeAdj8   = uploadDevice(stRemap ? remap.edgeAdj8 : mesh.edgeAdj8);
+        d_vertFace2  = uploadDevice(stRemap ? remap.vertFace2 : mesh.vertFace2);
+
+        if (stRemap) {
+            d_remapFaces    = uploadDevice(remap.faces);
+            d_remapEdges    = uploadDevice(remap.edges);
+            d_remapVertPerm = uploadDevice(remap.vertPerm);
+            d_remapFacePerm = uploadDevice(remap.facePerm);
+            d_remapEdgePerm = uploadDevice(remap.edgePerm);
+            std::vector<uint4> remapAdj4(remap.vertAdjFull.size() / 4);
+            std::memcpy(remapAdj4.data(), remap.vertAdjFull.data(), remapAdj4.size() * sizeof(uint4));
+            d_remapVertAdj  = uploadDevice(remapAdj4);
+        }
+        // 16-bit deltas cannot hold the overflow offset. The Morton copy keeps the 32-bit rows: with
+        // the deltas, st_prop_ee ran up to 28% slower on a V100 (10K Unstructured Fold).
+        canCompactVertAdj8 = !ringMore && !stRemap;
+        std::vector<uint4> vertAdjCompact(std::max<size_t>(1, v), make_uint4(0x80008000u, 0x80008000u, 0x80008000u, 0x80008000u));
+        auto packI16Pair = [](int16_t a, int16_t b) -> uint32_t {
+            return static_cast<uint32_t>(static_cast<uint16_t>(a))
+                 | (static_cast<uint32_t>(static_cast<uint16_t>(b)) << 16u);
+        };
+        for (uint32_t i = 0; i < v && canCompactVertAdj8; ++i) {
+            int16_t d[8];
+            const size_t base = static_cast<size_t>(i) * 8;
+            for (uint32_t k = 0; k < 8u; ++k) {
+                const uint32_t nb = mesh.vertAdj8[base + k];
+                if (nb == INVALID_ID) {
+                    d[k] = static_cast<int16_t>(-32768);
+                } else {
+                    const int64_t diff = static_cast<int64_t>(nb) - static_cast<int64_t>(i);
+                    if (diff < -32767 || diff > 32767) {
+                        canCompactVertAdj8 = false;
+                        break;
+                    }
+                    d[k] = static_cast<int16_t>(diff);
+                }
+            }
+            if (canCompactVertAdj8) {
+                vertAdjCompact[i] = make_uint4(
+                    packI16Pair(d[0], d[1]), packI16Pair(d[2], d[3]),
+                    packI16Pair(d[4], d[5]), packI16Pair(d[6], d[7]));
+            }
+        }
+        if (canCompactVertAdj8) {
+            d_vertAdj8Compact = uploadDevice(vertAdjCompact);
+        }
+
+        return d_vertGraph8 && d_faceAdj4 && d_faceEdges && d_edgeAdj8 && d_vertFace2 &&
+               (!canCompactVertAdj8 || d_vertAdj8Compact) &&
+               (!stRemap || (d_remapFaces && d_remapEdges && d_remapVertAdj &&
+                             d_remapVertPerm && d_remapFacePerm && d_remapEdgePerm));
+    }
+};
+
 class FastCollisionCudaEngine {
 public:
 #ifdef FCD_SPLIT
@@ -97,7 +276,8 @@ public:
     bool external;
     uint32_t* d_bodyIds = nullptr;
 #else
-    CollisionMesh mesh;
+    std::shared_ptr<const CollisionMesh> meshOwner;
+    const CollisionMesh& mesh;
 #endif
     FcdConfig config{};
     bool stFastBudget = false;
@@ -110,30 +290,10 @@ public:
     uint32_t bvhDetectCount = 0;
     uint32_t lastBvhDetectStep = 0;
 
-    // Static topology buffers
-    uint32_t* d_faces = nullptr;
-    uint32_t* d_edges = nullptr;
-    uint32_t* d_vertGraph8 = nullptr;
-    uint4*    d_vertAdj8 = nullptr;
-    uint4*    d_vertAdj8Compact = nullptr;
-    bool      canCompactVertAdj8 = false;
-    bool      ringMore = false;  // some vertex has more than 8 neighbors
-    uint32_t* d_faceAdj4 = nullptr;
-    uint32_t* d_faceEdges = nullptr;
-    uint32_t* d_edgeAdj8 = nullptr;
-    uint32_t* d_vertFace2 = nullptr;
-
-    // ST-kNN on an ID-shuffled mesh (CollisionMesh::wantsStRemap) runs on a copy of its tables
-    // renumbered in Morton order, as the Metal engine does. Then the ST-kNN-only tables above
-    // (vertGraph8, faceAdj4, faceEdges, edgeAdj8, vertFace2) hold the copy, and these hold the
-    // rest of it; they are null otherwise.
-    bool      stRemap = false;
-    uint32_t* d_remapFaces = nullptr;
-    uint32_t* d_remapEdges = nullptr;
-    uint4*    d_remapVertAdj = nullptr;   // renumbered vertAdjFull rows
-    uint32_t* d_remapVertPerm = nullptr;
-    uint32_t* d_remapFacePerm = nullptr;
-    uint32_t* d_remapEdgePerm = nullptr;
+    // Shared at clone creation only. No mutation, lookup or refcounting during encode.
+    std::shared_ptr<const DeviceMesh> deviceMesh;
+    std::shared_ptr<const StTopology> st;
+    // The Morton gather writes a new set of positions for each world and step.
     float*    d_remapPos = nullptr;
 
     // ST-kNN state buffers
@@ -202,26 +362,16 @@ public:
     uint4*       d_gridPrevVt = nullptr;
     uint4*       d_gridPrevEe = nullptr;
 
-    // Meshlet-kNN state (lazily constructed on first use)
+    // Meshlet-kNN state and radius-dependent tables are per detector.
     std::unique_ptr<MeshletKnnCuda> meshletKnn;
 
-    // Standalone synchronous buffers + stream + events
-    float*    d_standalonePos = nullptr;
-    float*    h_pinnedPos = nullptr;
-    uint32_t* d_standaloneVtV = nullptr;
-    uint32_t* d_standaloneVtF = nullptr;
-    uint32_t* d_standaloneEe0 = nullptr;
-    uint32_t* d_standaloneEe1 = nullptr;
-    uint32_t* d_standaloneCounters = nullptr;
-    uint32_t* h_pinnedCounters = nullptr;
+    std::unique_ptr<StandaloneBuffers> standalone;
     // Pairs the last detectRaw found before clamping to the output capacity.
     uint32_t foundVt = 0u;
     uint32_t foundEe = 0u;
 
     int deviceId = -1;
     cudaStream_t stream = nullptr;
-    cudaEvent_t evStart = nullptr;
-    cudaEvent_t evStop = nullptr;
     bool valid = false;
     bool backendReady = false;
 
@@ -238,14 +388,24 @@ public:
                             bool cross, const FcdConfig& cfg)
         : mesh(input), bodyIds(ids), external(cross), config(cfg) {
 #else
-    FastCollisionCudaEngine(
-        const float* restPos,
-        uint32_t vCount,
-        const uint32_t* facesPtr,
-        uint32_t fCount,
-        const FcdConfig& cfg
-    ) : mesh(restPos, vCount, facesPtr, fCount), config(cfg) {
+    FastCollisionCudaEngine(std::shared_ptr<const CollisionMesh> input, const FcdConfig& cfg,
+                            const FastCollisionCudaEngine* source = nullptr)
+        : meshOwner(std::move(input)), mesh(*meshOwner), config(cfg) {
+        if (source) {
+            deviceMesh = source->deviceMesh;
+            st = source->st;
+            stFastBudget = source->stFastBudget;
+        }
 #endif
+        try {
+            initialize();
+        } catch (const std::bad_alloc&) {
+            // Finish construction so the destructor can unwind partial CUDA resources.
+            valid = false;
+        }
+    }
+
+    void initialize() {
         config.query_radius = fcd_core_resolve_query_radius(config.query_radius);
         if (config.bvh_stride == 0u) config.bvh_stride = 1u;
 
@@ -266,41 +426,18 @@ public:
         if (cudaGetDeviceCount(&devCount) != cudaSuccess || devCount <= 0) return;
         if (cudaGetDevice(&deviceId) != cudaSuccess || deviceId < 0) return;
         if (cudaStreamCreate(&stream) != cudaSuccess) return;
-        if (cudaEventCreate(&evStart) != cudaSuccess) return;
-        if (cudaEventCreate(&evStop) != cudaSuccess) return;
-
-        // Upload static mesh topology
-        d_faces      = uploadDevice(mesh.faces);
-        d_edges      = uploadDevice(mesh.edges);
-        std::vector<uint4> vertAdj4(mesh.vertAdjFull.size() / 4);
-        std::memcpy(vertAdj4.data(), mesh.vertAdjFull.data(), vertAdj4.size() * sizeof(uint4));
-        d_vertAdj8 = uploadDevice(vertAdj4);
-        ringMore = mesh.vertAdjFull.size() > static_cast<size_t>(v) * 8u;
+        if (!deviceMesh) {
+            auto base = std::make_shared<DeviceMesh>(deviceId);
+            if (!base->upload(mesh)) return;
+            deviceMesh = std::move(base);
+        }
 
         // GridHash bucket count (buffers allocated lazily via ensureGridHash)
         gridBuckets = (std::max(f, e) <= 8192u) ? 16384u : 65536u;
 
-        // Standalone buffers
-        d_standalonePos      = uploadDevice(mesh.restPositions);
-        cudaHostAlloc(&h_pinnedPos, std::max<size_t>(16, static_cast<size_t>(v) * 3u * sizeof(float)), cudaHostAllocDefault);
-        d_standaloneVtV      = allocZeroDevice<uint32_t>(maxVtPairs);
-        d_standaloneVtF      = allocZeroDevice<uint32_t>(maxVtPairs);
-        d_standaloneEe0      = allocZeroDevice<uint32_t>(maxEePairs);
-        d_standaloneEe1      = allocZeroDevice<uint32_t>(maxEePairs);
-        d_standaloneCounters = allocZeroDevice<uint32_t>(16);
-        cudaHostAlloc(&h_pinnedCounters, 16 * sizeof(uint32_t), cudaHostAllocDefault);
-
-        if (!d_faces || !d_edges || !d_vertAdj8 ||
-            !d_standalonePos || !h_pinnedPos || !d_standaloneVtV || !d_standaloneVtF ||
-            !d_standaloneEe0 || !d_standaloneEe1 || !d_standaloneCounters ||
-            !h_pinnedCounters) {
-            return;
-        }
-
         if (!cudaOk(cudaStreamSynchronize(stream))) return;
         if (!prepareBackend(config.backend)) return;
         backendReady = true;
-        h_pinnedCounters[0] = h_pinnedCounters[1] = 0u;
         if (config.backend == FCD_BACKEND_GRID_HASH) {
             if (!ensureGridHash()) return;
         }
@@ -320,9 +457,8 @@ public:
         ScopedCudaDevice guard(deviceId);
         if (stream) (void)cudaStreamSynchronize(stream);
         meshletKnn.reset();
-        cudaFree(d_faces);
-        cudaFree(d_edges);
-        cudaFree(d_vertAdj8);
+        standalone.reset();
+        deviceMesh.reset();
         releaseSt();
         releaseBvh();
         cudaFree(d_gridFaceBoxes);
@@ -344,16 +480,6 @@ public:
         cudaFree(d_gridEdgeOrder);
         cudaFree(d_gridPrevVt);
         cudaFree(d_gridPrevEe);
-        cudaFree(d_standalonePos);
-        cudaFree(d_standaloneVtV);
-        cudaFree(d_standaloneVtF);
-        cudaFree(d_standaloneEe0);
-        cudaFree(d_standaloneEe1);
-        cudaFree(d_standaloneCounters);
-        if (h_pinnedPos) cudaFreeHost(h_pinnedPos);
-        if (h_pinnedCounters) cudaFreeHost(h_pinnedCounters);
-        if (evStart) cudaEventDestroy(evStart);
-        if (evStop) cudaEventDestroy(evStop);
         if (stream) cudaStreamDestroy(stream);
     }
 
@@ -372,18 +498,7 @@ public:
 #ifdef FCD_SPLIT
         release(d_bodyIds);
 #endif
-        release(d_vertGraph8);
-        release(d_vertAdj8Compact);
-        release(d_faceAdj4);
-        release(d_faceEdges);
-        release(d_edgeAdj8);
-        release(d_vertFace2);
-        release(d_remapFaces);
-        release(d_remapEdges);
-        release(d_remapVertAdj);
-        release(d_remapVertPerm);
-        release(d_remapFacePerm);
-        release(d_remapEdgePerm);
+        st.reset();
         release(d_remapPos);
         release(d_faceHashCount);
         release(d_faceHashSlots);
@@ -451,16 +566,14 @@ public:
         return ok;
     }
 
-    bool initSt() {
-        const uint32_t v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount;
-        stRemap = mesh.wantsStRemap();
+    bool initStTopology() {
+        const bool stRemap = mesh.wantsStRemap();
         StRemap remap;
         if (stRemap) remap = mesh.buildStRemap();
-
 #ifdef FCD_SPLIT
         if (stRemap) {
-            std::vector<uint32_t> remapBody(v);
-            for (uint32_t i = 0; i < v; ++i) remapBody[i] = bodyIds[remap.vertPerm[i]];
+            std::vector<uint32_t> remapBody(mesh.vertexCount);
+            for (uint32_t i = 0; i < mesh.vertexCount; ++i) remapBody[i] = bodyIds[remap.vertPerm[i]];
             d_bodyIds = uploadDevice(remapBody);
         } else {
             d_bodyIds = uploadDevice(bodyIds);
@@ -468,57 +581,19 @@ public:
         if (!d_bodyIds) return false;
 #endif
 
-        d_vertGraph8 = uploadDevice(stRemap ? remap.vertGraph8 : mesh.vertGraph8);
-        d_faceAdj4   = uploadDevice(stRemap ? remap.faceAdj4 : mesh.faceAdj4);
-        d_faceEdges  = uploadDevice(stRemap ? remap.faceEdges : mesh.faceEdges);
-        d_edgeAdj8   = uploadDevice(stRemap ? remap.edgeAdj8 : mesh.edgeAdj8);
-        d_vertFace2  = uploadDevice(stRemap ? remap.vertFace2 : mesh.vertFace2);
+        auto tables = std::make_shared<StTopology>(deviceId, stRemap);
+        if (!tables->upload(mesh, remap, deviceMesh->ringMore)) return false;
+        st = std::move(tables);
+        return true;
+    }
 
-        if (stRemap) {
-            d_remapFaces    = uploadDevice(remap.faces);
-            d_remapEdges    = uploadDevice(remap.edges);
-            d_remapVertPerm = uploadDevice(remap.vertPerm);
-            d_remapFacePerm = uploadDevice(remap.facePerm);
-            d_remapEdgePerm = uploadDevice(remap.edgePerm);
-            std::vector<uint4> remapAdj4(remap.vertAdjFull.size() / 4);
-            std::memcpy(remapAdj4.data(), remap.vertAdjFull.data(), remapAdj4.size() * sizeof(uint4));
-            d_remapVertAdj  = uploadDevice(remapAdj4);
-            d_remapPos      = allocDevice<float>(std::max<size_t>(1, static_cast<size_t>(v) * 3u));
+    bool initSt() {
+        const uint32_t v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount;
+        if (!st && !initStTopology()) return false;
+        if (st->stRemap) {
+            d_remapPos = allocDevice<float>(static_cast<size_t>(v) * 3u);
+            if (!d_remapPos) return false;
         }
-        // 16-bit deltas cannot hold the overflow offset. The Morton copy keeps the 32-bit rows: with
-        // the deltas, st_prop_ee ran up to 28% slower on a V100 (10K Unstructured Fold).
-        canCompactVertAdj8 = !ringMore && !stRemap;
-        std::vector<uint4> vertAdjCompact(std::max<size_t>(1, v), make_uint4(0x80008000u, 0x80008000u, 0x80008000u, 0x80008000u));
-        auto packI16Pair = [](int16_t a, int16_t b) -> uint32_t {
-            return static_cast<uint32_t>(static_cast<uint16_t>(a))
-                 | (static_cast<uint32_t>(static_cast<uint16_t>(b)) << 16u);
-        };
-        for (uint32_t i = 0; i < v && canCompactVertAdj8; ++i) {
-            int16_t d[8];
-            const size_t base = static_cast<size_t>(i) * 8;
-            for (uint32_t k = 0; k < 8u; ++k) {
-                const uint32_t nb = mesh.vertAdj8[base + k];
-                if (nb == INVALID_ID) {
-                    d[k] = static_cast<int16_t>(-32768);
-                } else {
-                    const int64_t diff = static_cast<int64_t>(nb) - static_cast<int64_t>(i);
-                    if (diff < -32767 || diff > 32767) {
-                        canCompactVertAdj8 = false;
-                        break;
-                    }
-                    d[k] = static_cast<int16_t>(diff);
-                }
-            }
-            if (canCompactVertAdj8) {
-                vertAdjCompact[i] = make_uint4(
-                    packI16Pair(d[0], d[1]), packI16Pair(d[2], d[3]),
-                    packI16Pair(d[4], d[5]), packI16Pair(d[6], d[7]));
-            }
-        }
-        if (canCompactVertAdj8) {
-            d_vertAdj8Compact = uploadDevice(vertAdjCompact);
-        }
-
         // ST-kNN buffers (fcd_core_choose_hash_buckets returns a power of 2 >= 16384)
         const uint32_t hb = fcd_core_choose_hash_buckets(f, e);
         hashBuckets = hb;
@@ -546,15 +621,12 @@ public:
         d_stLongState     = allocZeroDevice<uint32_t>(4);
         d_stLongEdgeQueue = allocDevice<uint32_t>(std::max<uint32_t>(1u, e));
 
-        if (!d_vertGraph8 || !d_faceAdj4 ||
-            !d_faceEdges || !d_edgeAdj8 || !d_vertFace2 || !d_faceHashCount || !d_faceHashSlots ||
+        if (!d_faceHashCount || !d_faceHashSlots ||
             !d_stFaceGeo || !d_stEdgeGeo ||
             !d_vtCandA || !d_vtCandB || !d_eeCandA || !d_eeCandB ||
             !d_vtRevA || !d_vtRevB || !d_eeRevA || !d_eeRevB ||
             !d_stPrevPos4 || !d_stDoHashFlag ||
-            !d_stLongState || !d_stLongEdgeQueue || (canCompactVertAdj8 && !d_vertAdj8Compact) ||
-            (stRemap && (!d_remapFaces || !d_remapEdges || !d_remapVertAdj ||
-                         !d_remapVertPerm || !d_remapFacePerm || !d_remapEdgePerm || !d_remapPos))) return false;
+            !d_stLongState || !d_stLongEdgeQueue) return false;
         return resetSt() && cudaOk(cudaStreamSynchronize(stream));
     }
 
@@ -790,7 +862,11 @@ public:
     bool reset() {
         ScopedCudaDevice guard(deviceId);
         if (!guard.ok) return false;
-        bool ok = cudaOk(cudaMemsetAsync(d_standaloneCounters, 0, 2 * sizeof(uint32_t), stream));
+        bool ok = true;
+        if (standalone) {
+            ok = cudaOk(cudaMemsetAsync(standalone->d_counts, 0, 2 * sizeof(uint32_t), stream));
+            standalone->h_counts[0] = standalone->h_counts[1] = 0u;
+        }
         if (stReady) ok = resetSt() && ok;
         if (bvhReady) ok = resetBvh() && ok;
         if (d_gridPrevVt && d_gridPrevEe) {
@@ -803,8 +879,6 @@ public:
         ok = cudaOk(cudaStreamSynchronize(stream)) && ok;
         stHashStateMayBeSet = false;
         lastStRadius = 0.0f;
-        h_pinnedCounters[0] = 0u;
-        h_pinnedCounters[1] = 0u;
         foundVt = 0u;
         foundEe = 0u;
         stepCounter = 0u;
@@ -851,7 +925,7 @@ public:
             const cudaError_t err = launchBvh8(
                 bvh8FaceU, bvh8EdgeU, bvhTopK,
                 d_pos, prevPos4, curPos4, d_bvh8PredPos4, d_bvh8FastFlag, d_bvh8VertOrder,
-                d_bvh8FaceVerts, d_bvh8EdgeVerts, d_bvh8EdgeChildMaxIDs, d_vertAdj8, ringMore,
+                d_bvh8FaceVerts, d_bvh8EdgeVerts, d_bvh8EdgeChildMaxIDs, deviceMesh->d_vertAdj8, deviceMesh->ringMore,
                 d_bvh8FaceNodes, d_bvh8EdgeNodes,
                 d_bvh8FaceScratchA, d_bvh8FaceScratchB,
                 d_bvh8EdgeScratchA, d_bvh8EdgeScratchB,
@@ -928,7 +1002,7 @@ public:
 
             const cudaError_t err = launchGridHash(
                 gridU,
-                d_pos, d_faces, d_edges, d_vertAdj8, ringMore,
+                d_pos, deviceMesh->d_faces, deviceMesh->d_edges, deviceMesh->d_vertAdj8, deviceMesh->ringMore,
                 d_gridFaceBoxes, d_gridEdgeBoxes,
                 d_gridFaceCount, d_gridEdgeCount,
                 d_gridFaceOffset, d_gridEdgeOffset,
@@ -983,22 +1057,22 @@ public:
         uint32_t*       eeRevIn  = ping ? d_eeRevA : d_eeRevB;
         uint32_t*       eeRevOut = ping ? d_eeRevB : d_eeRevA;
 
-        const void* stAdjPtr = canCompactVertAdj8 ? static_cast<const void*>(d_vertAdj8Compact)
-                             : stRemap ? static_cast<const void*>(d_remapVertAdj)
-                                       : static_cast<const void*>(d_vertAdj8);
+        const uint4* stAdjPtr = st->canCompactVertAdj8 ? st->d_vertAdj8Compact
+                                : st->stRemap ? st->d_remapVertAdj : deviceMesh->d_vertAdj8;
         StRemapBuffers remap;
-        if (stRemap) {
-            remap.vertPerm = d_remapVertPerm;
-            remap.facePerm = d_remapFacePerm;
-            remap.edgePerm = d_remapEdgePerm;
+        if (st->stRemap) {
+            remap.vertPerm = st->d_remapVertPerm;
+            remap.facePerm = st->d_remapFacePerm;
+            remap.edgePerm = st->d_remapEdgePerm;
             remap.pos = d_remapPos;
         }
         const cudaError_t err = launchStKnn(
-            stU, cflCheck, forgetBuild, canCompactVertAdj8, ringMore, stFastBudget,
+            stU, cflCheck, forgetBuild, st->canCompactVertAdj8, deviceMesh->ringMore, stFastBudget,
             d_pos, d_stPrevPos4, d_stDoHashFlag,
             d_stLongState, d_stLongEdgeQueue,
-            stRemap ? d_remapFaces : d_faces, stRemap ? d_remapEdges : d_edges,
-            d_vertGraph8, stAdjPtr, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
+            st->stRemap ? st->d_remapFaces : deviceMesh->d_faces,
+            st->stRemap ? st->d_remapEdges : deviceMesh->d_edges,
+            st->d_vertGraph8, stAdjPtr, st->d_faceAdj4, st->d_faceEdges, st->d_edgeAdj8, st->d_vertFace2,
             d_faceHashCount, d_faceHashSlots,
             d_stFaceGeo, d_stEdgeGeo,
             vtIn, vtOut, eeIn, eeOut,
@@ -1022,31 +1096,44 @@ public:
         foundEe = 0u;
         ScopedCudaDevice guard(deviceId);
         if (!guard.ok || !backendReady) return -1;
+        if (!standalone) {
+            // Publish only a complete allocation. An OOM leaves encode and retry usable.
+            std::unique_ptr<StandaloneBuffers> fresh(new (std::nothrow) StandaloneBuffers);
+            if (!fresh) return -1;
+            if (!fresh->init(mesh.vertexCount, maxVtPairs, maxEePairs)) {
+                // The launch wrappers use cudaGetLastError. Do not report a handled
+                // allocation failure as a launch failure on the next encode.
+                if (cudaPeekAtLastError() == cudaErrorMemoryAllocation) (void)cudaGetLastError();
+                return -1;
+            }
+            standalone = std::move(fresh);
+        }
+        auto& io = *standalone;
         const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);
         const bool willSkip = (config.backend == FCD_BACKEND_BVH8)
                            && (fcd_core_will_skip_bvh8_step(stepCounter, config.bvh_stride) != 0);
 
         double gpuMs = 0.0;
         if (!willSkip) {
-            std::memcpy(h_pinnedPos, positionsPtr, posBytes);
-            if (!cudaOk(cudaMemcpyAsync(d_standalonePos, h_pinnedPos, posBytes, cudaMemcpyHostToDevice, stream))) {
+            std::memcpy(io.h_pos, positionsPtr, posBytes);
+            if (!cudaOk(cudaMemcpyAsync(io.d_pos, io.h_pos, posBytes, cudaMemcpyHostToDevice, stream))) {
                 return -1;
             }
-            cudaEventRecord(evStart, stream);
+            cudaEventRecord(io.evStart, stream);
             const int32_t encoded = encodeDetect(
-                d_standalonePos, queryRadius,
-                d_standaloneVtV, d_standaloneVtF,
-                d_standaloneEe0, d_standaloneEe1,
-                d_standaloneCounters,
+                io.d_pos, queryRadius,
+                io.d_vtV, io.d_vtF,
+                io.d_ee0, io.d_ee1,
+                io.d_counts,
                 0u, 0u, stream
             );
             if (encoded < 0) return -1;
-            cudaEventRecord(evStop, stream);
-            cudaMemcpyAsync(h_pinnedCounters, d_standaloneCounters, 2 * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+            cudaEventRecord(io.evStop, stream);
+            cudaMemcpyAsync(io.h_counts, io.d_counts, 2 * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
             if (!cudaOk(cudaStreamSynchronize(stream))) return -1;
 
             float elapsedMs = 0.0f;
-            cudaEventElapsedTime(&elapsedMs, evStart, evStop);
+            cudaEventElapsedTime(&elapsedMs, io.evStart, io.evStop);
             gpuMs = static_cast<double>(elapsedMs);
         } else {
             // Skipped amortized BVH8 step: advance stepCounter, bill 0.0 ms, reuse cached pairs.
@@ -1054,18 +1141,18 @@ public:
             gpuMs = 0.0;
         }
 
-        foundVt = h_pinnedCounters[0];
-        foundEe = h_pinnedCounters[1];
-        const uint32_t vtCnt = std::min(h_pinnedCounters[0], maxVtPairs);
-        const uint32_t eeCnt = std::min(h_pinnedCounters[1], maxEePairs);
+        foundVt = io.h_counts[0];
+        foundEe = io.h_counts[1];
+        const uint32_t vtCnt = std::min(io.h_counts[0], maxVtPairs);
+        const uint32_t eeCnt = std::min(io.h_counts[1], maxEePairs);
 
         if (outVtV && outVtF && vtCnt > 0u) {
-            cudaMemcpyAsync(outVtV, d_standaloneVtV, vtCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
-            cudaMemcpyAsync(outVtF, d_standaloneVtF, vtCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(outVtV, io.d_vtV, vtCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(outVtF, io.d_vtF, vtCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
         }
         if (outEe0 && outEe1 && eeCnt > 0u) {
-            cudaMemcpyAsync(outEe0, d_standaloneEe0, eeCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
-            cudaMemcpyAsync(outEe1, d_standaloneEe1, eeCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(outEe0, io.d_ee0, eeCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(outEe1, io.d_ee1, eeCnt * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
         }
         if ((outVtV && outVtF && vtCnt > 0u) || (outEe0 && outEe1 && eeCnt > 0u)) {
             if (!cudaOk(cudaStreamSynchronize(stream))) return -1;
@@ -1121,10 +1208,29 @@ FCD_API FcdDetector* fcd_create(
     } else {
         fcd_default_config(FCD_BACKEND_ST_KNN, 0.0075f, &cfg);
     }
-    auto eng = std::make_unique<fcd::FastCollisionCudaEngine>(rest_positions, vertex_count, faces, face_count, cfg);
-    if (!eng->valid) return nullptr;
-    auto* det = new FcdDetector{ std::move(eng) };
-    return det;
+    try {
+        auto mesh = std::make_shared<fcd::CollisionMesh>(rest_positions, vertex_count, faces, face_count);
+        auto eng = std::make_unique<fcd::FastCollisionCudaEngine>(std::move(mesh), cfg);
+        if (!eng->valid) return nullptr;
+        return new FcdDetector{std::move(eng)};
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+FCD_API FcdDetector* fcd_cuda_clone(const FcdDetector* source) {
+    if (!source || !source->engine) return nullptr;
+    const auto& src = *source->engine;
+    int current = -1;
+    if (!src.backendReady || src.config.backend != FCD_BACKEND_ST_KNN || !src.stReady ||
+        cudaGetDevice(&current) != cudaSuccess || current != src.deviceId) return nullptr;
+    try {
+        auto eng = std::make_unique<fcd::FastCollisionCudaEngine>(src.meshOwner, src.config, &src);
+        if (!eng->valid) return nullptr;
+        return new FcdDetector{std::move(eng)};
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
 }
 
 FCD_API void fcd_destroy(FcdDetector* det) {
