@@ -206,6 +206,7 @@ func runFine(_ device: MTLDevice?, _ k: Int) throws {
 }
 
 do {
+    setlinebuf(stdout)
     let cpuOnly = CommandLine.arguments.dropFirst().elementsEqual(["--cpu"])
     let device = cpuOnly ? nil : MTLCreateSystemDefaultDevice()
     try check(cpuOnly || device != nil, "no Metal device available")

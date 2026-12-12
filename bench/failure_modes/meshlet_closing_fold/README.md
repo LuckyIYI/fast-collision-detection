@@ -1,12 +1,10 @@
-# When does a closing fold outrun Meshlet reuse?
+# A slower closing fold crosses before Meshlet discovers it
 
-Two triangular cloth patches approach along their common normal. At a separation of
-`1.04r` the exact list is empty. Two updates later **all 6 vertex–triangle (VT)
-and 9 edge–edge (EE) pairs are critical**. Changing each wing's travel from
-`0.22r` to `0.24r` moves the second update across Meshlet's **cumulative**
-`0.45r` discovery threshold. This tests the opposing-motion hypothesis in
-[#204](https://github.com/LuckyIYI/fast-collision-detection/issues/204) and
-the solver/metric question in [#160](https://github.com/LuckyIYI/fast-collision-detection/issues/160).
+On an Apple M3, two cloth patches moving **0.22 query radii per wing per substep**
+missed all 15 critical contacts on the last search before crossing. Moving slightly
+faster, at **0.24 radii per wing**, triggered Meshlet discovery in time to prevent
+crossing in a one-substep normal release. Both Meshlet modes and both slot widths
+(K=4 and K=8) showed the same boundary. [Full M3 trace](apple-m3.txt)
 
 ## Reproduce
 
@@ -16,101 +14,96 @@ From the repository root on an Apple Silicon Mac with Metal and Swift Command Li
 bash bench/failure_modes/meshlet_closing_fold/run.sh
 ```
 
-The command builds the release library, compiles the probe with the unchanged
-[Swift CPU oracle](../../../Sources/fcd-bench/Oracle.swift), checks for a running
-`fcd-bench`, and emits the trace to stdout. Add `--cpu` to verify the geometry,
-oracle counts, slot competition and one-substep release controls without a GPU.
-Detector and oracle revision: [e9e922a](https://github.com/LuckyIYI/fast-collision-detection/commit/e9e922a8824591a308aa5533663dd3876fe967a0).
+The driver builds the release library, waits for active GPU benchmarks and replays
+identical position arrays through all five detector configurations. Add `--cpu` for
+the geometry, [frozen Swift oracle](../../../Sources/fcd-bench/Oracle.swift), rank
+and release controls. Recorded with Swift 6.2.3 against detector revision
+[e9e922a](https://github.com/LuckyIYI/fast-collision-detection/commit/e9e922a8824591a308aa5533663dd3876fe967a0).
+This tests [#160](https://github.com/LuckyIYI/fast-collision-detection/issues/160)
+and the opposing-motion hypothesis in [#204](https://github.com/LuckyIYI/fast-collision-detection/issues/204).
 
-## First closing contact
+## Cold approach and first divergence
 
-Each query radius is 7.5 mm. The mean rest edge length is 7.3975 mm. Each
-patch translates rigidly, so all its edges keep their rest lengths. The smaller
-triangle projects strictly inside the larger one. In particular, upper vertex
-3 projects onto the interior of lower face 0. Its distance is the absolute
-plane separation. Both patches start with positive separation and can be viewed
-as local pieces of opposing wings with the distant connecting cloth omitted.
+Two disconnected triangles represent the local wings of a fold. Both translate
+rigidly along their common normal. The smaller triangle projects strictly inside
+the larger one. Upper vertex 3 therefore has separation equal to the signed plane
+gap in magnitude from lower face 0. Query radius `r = 7.5 mm`, mean rest edge length
+`h = 7.3975 mm`. Each vertex has at most one eligible opposing face and each
+canonical edge at most three opposing edges. Cross-patch pairs have no one-ring
+adjacency. At 1/600 s per substep the sampled wing speeds are 0.99 and 1.08 m/s.
+The onset can be rounded with cubic Hermite interpolation from rest at search 3
+to the subsequent closing velocity at search 4.
 
-The table gives the measured CPU oracle counts at both K=4 and K=8. The free
-trajectory uses the same input position arrays for every backend. Steps 0–3
-place the start of closure late in the stride-six cycle.
+| Search | Signed gap/r at 0.22r per wing | At 0.24r per wing | CPU eligible VT / EE | CPU critical VT / EE |
+|---|---:|---:|---:|---:|
+| 0–3, wings at rest | 1.04 | 1.04 | 0 / 0 | 0 / 0 |
+| 4, first divergence | 0.60 | 0.56 | 6 / 9 | 0 / 0 |
+| 5, last pre-crossing query | 0.16 | 0.08 | 6 / 9 | 6 / 9 |
+| 6, free patches on opposite sides | −0.28 | −0.40 | 6 / 9 | 6 / 9 |
 
-| Search | Gap/r at 0.22r per wing | Gap/r at 0.24r per wing | Exact VT / EE | Critical VT / EE | Witness VT (3,0) |
-|---|---:|---:|---:|---:|---|
-| 0–3 | 1.04 | 1.04 | 0 / 0 | 0 / 0 | Outside radius |
-| 4 | 0.60 | 0.56 | 6 / 9 | 0 / 0 | First eligible |
-| 5 | 0.16 | 0.08 | 6 / 9 | 6 / 9 | Last query before crossing |
-| 6 | −0.28 | −0.40 | 6 / 9 | 6 / 9 | Opposite side |
+At search 4, Meshlet misses every pair, including VT (3,0) and EE (0,3).
+For a cold arrival the trailing-three recall equals current recall on each
+of the three moving frames. The table gives the **current critical VT / EE hits
+at search 5** out of 6 / 9 and the signed gap after a separate one-step release.
 
-During the last interval the patches travel at constant normal velocity. Their
-interiors first touch at search **5 + 0.3636** or **5 + 0.1667**, respectively,
-then their signed order reverses. The detector sees discrete samples. For a
-smooth onset, interpolate from rest to the first moving sample with cubic
-Hermite slopes zero and the subsequent closing velocity. At 1/600 s per
-substep the sampled wing speeds are 0.99 and 1.08 m/s.
+| Detector | Refresh searches, 0.22r | Critical hits | Released gap (mm) | Refresh searches, 0.24r | Critical hits | Released gap (mm) |
+|---|---|---:|---:|---|---:|---:|
+| Exact BVH8 s=1 | 0–6 | 6 / 9 | +0.15 | 0–6 | 6 / 9 | +0.15 |
+| Meshlet fast s=6 | 0, 6 | 0 / 0 | −2.10 | 0, 5 | 6 / 9 | +0.15 |
+| Meshlet high s=6 | 0, 6 | 0 / 0 | −2.10 | 0, 5 | 6 / 9 | +0.15 |
+| Hash s=2 | 0, 2, 4, 6 | 6 / 9 | +0.15 | 0, 2, 4, 6 | 6 / 9 | +0.15 |
+| Hash fast s=6 | 0, 6 | 0 / 0 | −2.10 | 0, 6 | 0 / 0 | −3.00 |
 
-**Falsifiable prediction.** On the first eligible search (4), Meshlet starts
-with empty caches. At search 5 the per-vertex excursions since discovery are
-`0.44r` and `0.48r`. The pinned gather kernel tests both single-step and
-cumulative displacement. The prediction for the slow case is a missing
-critical witness until discovery at 6, after the prescribed crossing. The
-faster case should refresh at 5 and supply the constraint before release.
-Five successive reuse steps with continuous motion at these speeds would
-exceed the cumulative gate. [Metal gather kernel](../../../Sources/FastCollision/Resources/MeshletKnn.metal)
+**Why the slower case fails.** At search 5 the cumulative travel since discovery
+is `2 × 0.22r = 0.44r` per vertex. Empty caches survive into the critical band.
+In the faster control, `2 × 0.24r = 0.48r` exceeds the cumulative `0.45r` gate
+at search 5. No single update exceeds the gate. This predicts a transition near
+`0.225r` per wing for this two-update approach. The probe checks the measured
+flags against that prediction. Five continuous updates at these speeds would
+already have triggered a refresh. [Metal gather kernel](../../../Sources/FastCollision/Resources/MeshletKnn.metal)
 
-**One-substep release.** From search 5, release the two equal-mass rigid patches
-with the relative normal velocity measured over 4→5. A unilateral impulse imposes
-a 0.15 mm end-of-step clearance if an upper vertex inside face 0 supplies a VT
-constraint. All three such rows have the same normal Jacobian in this single
-degree of freedom. With an empty list the free gaps are −2.10 and −3.00 mm.
-With the exact VT list the solved gap is +0.15 mm in both cases. Each backend's
-actual current VT list drives its own release. EE is scored independently.
-The free trajectory continues on identical positions for all detector queries.
-This reduced model tests one normal response and represents no full cloth solver.
+**Release model.** At search 5, release two equal-mass patches with their measured
+4→5 relative normal velocity. Any of the three upper vertices paired with lower
+face 0 supplies the same one-dimensional unilateral constraint. Its impulse enforces
+a 0.15 mm end-of-step clearance. With no such row the patches move freely and their
+interiors first coincide at search **5 + 0.3636** (slow) or **5 + 0.1667** (fast).
+In the slow Meshlet run all 15 pairs are found at search 6, after the free patches
+have exchanged sides. EE is scored independently. This reduced model isolates one
+normal response. The full-cloth Newton experiment is in [returning_fold](../returning_fold/).
 
-## What the three-step score remembers
+## A missed return with 100% trailing-three coverage
 
-The `return-022` control holds at `0.60r` through search 5, opens to `1.04r`
-on scheduled search 6, then closes to `0.60r`, `0.16r` and `−0.28r`.
-The turnaround can be rounded with zero slope at the peak. Search 7 has the
-same 15 eligible IDs as search 5. If an ID is missed at 7, an emission at 5
-still fills its oracle slot in the trailing window. At 8 the old ID has aged
-out, just as the contact becomes critical. Search 9 can discover it on the far
-side. A cold approach has no old IDs and cannot receive this earlier credit.
+The return control holds the gap at `0.60r` through search 5, opens it to `1.04r`
+at the scheduled refresh on 6, then closes at `0.22r` per wing. The peak can be
+rounded with zero slope. Each score uses the oracle slots at the current search
+and distinct IDs emitted at t−2, t−1 or t. Future discoveries cannot fill earlier slots.
 
-The driver reports **current hits / trailing-three hits / current slots**
-separately for VT, EE, critical VT and critical EE. Each oracle distance-tie
-group contributes at most its number of slots. A zero denominator is printed
-explicitly. Future emissions never contribute to an earlier score.
-`first_miss` lists the first differing search and original primitive IDs.
-The CPU oracle and stride-one BVH8 must agree on the full sparse pair sets.
+| Search | Gap/r | Meshlet current VT / EE hits | Meshlet trailing-three VT / EE hits | Eligible slots VT / EE |
+|---|---:|---:|---:|---:|
+| 5 | 0.60 | 6 / 9 | 6 / 9 | 6 / 9 |
+| 6 | 1.04 | 0 / 0 | 0 / 0 | 0 / 0 |
+| 7 | 0.60 | **0 / 0** | **6 / 9** | 6 / 9 |
+| 8, critical | 0.16 | 0 / 0 | 0 / 0 | 6 / 9 |
+| 9, after crossing | −0.28 | 6 / 9 | 6 / 9 | 6 / 9 |
 
-## Refresh, output capacity and density
+Both Hash modes also missed all returning pairs at 7. Hash s=2 refreshed at 8
+and prevented the crossing. Meshlet fast/high and Hash fast s=6 refreshed at 9.
+BVH8 matched the complete CPU sets throughout. The trace prints current hits,
+window hits and slots separately for VT, EE and both critical subsets, with
+tie-group credit capped at the number of slots.
 
-- Each mode starts with a fresh engine at each K. The five modes are exact
-  BVH8 (s=1), Meshlet fast and high (s=6), Hash (s=2), and fast Hash (s=6).
-  Both detector widths and the CPU oracle width are set explicitly.
-- After synchronous detect, the probe reads Meshlet's active discovery flag
-  and Hash's last build step and valid cell size from their shared Metal
-  buffers. The read-only observer uses Swift reflection on the pinned field
-  names and fails if it cannot read them. BVH8 queries every frame.
-- Every detect compares the raw found counts with the returned array lengths
-  before scoring. The output includes each sparse run's VT/EE capacities.
-  The disconnected triangles have no cross-patch one-ring adjacency. Each
-  vertex has at most one opposing face and each canonical edge at most three
-  opposing edges.
-- A separate static 7×7 grid (3.1 × 2.6 mm pitch, mean edge length including
-  the opposing triangle 3.1832 mm) isolates K competition on full discovery.
-  For grid vertex 24, opposing face 72 is 4 mm away. The CPU enumeration finds
-  four strictly closer eligible same-sheet faces: two one-ring faces within the
-  2.4 mm crease guard and two beyond one ring. Another **16** in-radius
-  same-sheet faces fail that guard. The opposing face ranks **fifth** and
-  therefore enters the exact K=8 list. Each Metal mode reports whether it
-  emitted this ID.
+## Capacity and filter control
 
-## Verification status
+A static 7×7 grid (3.1 × 2.6 mm pitch, mean edge length including the opposing
+triangle 3.1832 mm) isolates competition on full discovery. For grid vertex 24,
+opposing face 72 is 4 mm away. Four eligible same-sheet faces lie strictly
+closer, two one-ring faces inside the 2.4 mm crease guard and two beyond one
+ring. A further **16** in-radius faces fail that guard. At K=4 all five modes
+omit the fifth-ranked opposing face. At K=8 exact BVH8 and both Meshlet modes
+emit it, while the two Hash modes still miss it on this frame.
 
-The CPU trace above and both release controls were verified with Swift 6.2.3
-on an Apple M3. Metal refresh flags, backend recall and backend-driven releases
-require the GPU run. The executable checks the proposed Meshlet boundary and
-reports counterexamples after the comparison.
+After every synchronous detect the probe checks raw found counts against returned
+array lengths. Zero pairs were dropped. Sparse runs had capacity for 64 VT and
+64 EE pairs each. The read-only observer reads Meshlet's active discovery flag
+and Hash's last build step and valid cell size from shared buffers. It fails if
+the pinned Swift storage names change. BVH8 is configured to query every frame.

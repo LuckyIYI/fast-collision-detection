@@ -15,13 +15,18 @@ swiftc -O -module-cache-path "$out/modules" -target "$(uname -m)-apple-macosx14.
     Sources/fcd-bench/Oracle.swift "$src/Scene.swift" "$src/main.swift" -o "$out/probe"
 cp -R "$bin/FastCollision_FastCollision.bundle" "$out/"
 if [[ ${1:-} != --cpu ]]; then
-    # No timings are reported. Still keep sibling GPU sweeps undisturbed.
-    if pgrep -fl fcd-bench; then
-        echo 'fcd-bench is running. Retry after the sweep finishes.' >&2
-        exit 1
-    else
-        rc=$?
-        [[ $rc == 1 ]] || { echo 'Cannot inspect running benchmarks.' >&2; exit "$rc"; }
-    fi
+    # The full-command check can match a parent shell or an agent prompt.
+    # Only a benchmark executable should hold the GPU. Include the sibling rod sweep.
+    pgrep -fl fcd-bench >/dev/null || [[ $? == 1 ]] || exit 2
+    while true; do
+        if pgrep -l '^(fcd-bench($|-)|segments-metal$)'; then
+            echo 'Waiting for the active GPU benchmark to finish...' >&2
+            sleep 10
+        else
+            rc=$?
+            [[ $rc == 1 ]] || exit "$rc"
+            break
+        fi
+    done
 fi
 "$out/probe" "$@"
