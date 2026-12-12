@@ -1,0 +1,86 @@
+# FastCollision Vulkan Benchmark Scoreboard (`Intel(R) Graphics (ARL)`)
+Independent frozen CPU spatial-hash oracle | Warmup + Median-of-3 GPU timing | 3-substep temporal recall | VT + EE
+
+### 8K Two-Layer Shear (`8192V`, `15876F`, `24066E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.647 | 100.0% | 100.0% | 100.0% | 100.0% | 0.34x | 0 |
+| bvh8-vulkan (fp16) |  0.794 | 100.0% | 100.0% | 100.0% | 100.0% | 0.34x | 0 |
+
+### 8K Folding Impact (`8192V`, `15876F`, `24066E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.660 | 100.0% | 100.0% | 100.0% | 100.0% | 0.43x | 0 |
+| bvh8-vulkan (fp16) |  0.654 | 100.0% | 100.0% | 100.0% | 100.0% | 0.43x | 0 |
+
+### 8K Single-Layer Fold (`8100V`, `15842F`, `23941E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.813 | 100.0% | 100.0% | 100.0% | 100.0% | 0.42x | 0 |
+| bvh8-vulkan (fp16) |  1.457 | 100.0% | 100.0% | 100.0% | 100.0% | 0.42x | 0 |
+
+### 8K Rotated Crossing (`8192V`, `15876F`, `24066E`, `qR=0.0050`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.704 | 100.0% | 100.0% | 100.0% | 100.0% | 0.37x | 0 |
+| bvh8-vulkan (fp16) |  1.219 | 100.0% | 100.0% | 100.0% | 100.0% | 0.37x | 0 |
+
+### 32K Two-Layer Shear (`32768V`, `64516F`, `97282E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  4.759 | 100.0% | 100.0% | 100.0% | 100.0% | 0.21x | 0 |
+| bvh8-vulkan (fp16) |  6.794 | 100.0% | 100.0% | 100.0% | 100.0% | 0.21x | 0 |
+
+### 32K Single-Layer Fold (`32400V`, `64082F`, `96481E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  4.090 | 100.0% | 100.0% | 100.0% | 100.0% | 0.07x | 0 |
+| bvh8-vulkan (fp16) |  9.857 | 100.0% | 100.0% | 100.0% | 100.0% | 0.07x | 0 |
+
+### 8K Tight Twist (`8100V`, `15842F`, `23941E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.884 | 100.0% | 100.0% | 100.0% | 100.0% | 0.16x | 0 |
+| bvh8-vulkan (fp16) |  2.281 | 100.0% | 100.0% | 100.0% | 100.0% | 0.16x | 0 |
+
+### 8K Fast Flick (`8192V`, `15876F`, `24066E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.480 | 100.0% | 100.0% | 100.0% | 100.0% | 0.09x | 0 |
+| bvh8-vulkan (fp16) |  0.483 | 100.0% | 100.0% | 100.0% | 100.0% | 0.09x | 0 |
+
+### Coarse X-Crossing (`1152V`, `2116F`, `3266E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.147 | 100.0% | 100.0% | 100.0% | 100.0% | 0.68x | 0 |
+| bvh8-vulkan (fp16) |  0.125 | 100.0% | 100.0% | 100.0% | 100.0% | 0.68x | 0 |
+
+### 10K Unstructured Fold (`10000V`, `19602F`, `29601E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  1.457 | 100.0% | 100.0% | 100.0% | 100.0% | 0.29x | 0 |
+| bvh8-vulkan (fp16) |  2.394 | 100.0% | 100.0% | 100.0% | 100.0% | 0.29x | 0 |
+
+### 12K Irregular Sleeve (`12000V`, `23760F`, `35760E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  1.442 | 100.0% | 100.0% | 100.0% | 100.0% | 0.10x | 0 |
+| bvh8-vulkan (fp16) |  3.362 | 100.0% | 100.0% | 100.0% | 100.0% | 0.10x | 0 |
+
+### Coarse-on-Fine Contact (`8884V`, `17300F`, `26182E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  1.334 | 100.0% | 100.0% | 100.0% | 100.0% | 0.55x | 0 |
+| bvh8-vulkan (fp16) |  1.628 | 100.0% | 100.0% | 100.0% | 100.0% | 0.55x | 0 |
+
+### 8K Approaching Impact (`8192V`, `15876F`, `24066E`, `qR=0.0075`)
+| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bvh8-vulkan (fp32) |  0.601 | 100.0% | 100.0% | 100.0% | 100.0% | 0.26x | 0 |
+| bvh8-vulkan (fp16) |  0.839 | 100.0% | 100.0% | 100.0% | 100.0% | 0.26x | 0 |
+
+### Overall PR Summary (Vulkan — Suite v3, 13 scenes)
+| Backend | Sum GPU ms (13 scenes) | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
+|---|---:|---:|---:|---:|---:|---:|---|
+| bvh8-vulkan (fp32) | **18.018 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
+| bvh8-vulkan (fp16) | **31.886 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |

@@ -5,6 +5,9 @@ It measures the eight native configurations at **one common detector revision**.
 The M5 and Tesla T4 reference table in the paper is a historical comparison.
 Keep these new results separate, particularly for the updated fast preset.
 
+Vulkan exact BVH8 runs at the same revision come from a different harness
+and timing path. They are kept apart in [vulkan-results](vulkan-results/README.md).
+
 ## Protocol
 
 Measure a clean checkout of `85b612a9297ec6c8bf7c4688f48cd4074d34f036` using
@@ -76,6 +79,10 @@ run fails validation.
   workload on the GPU using `scripts/build_cuda.sh`
   (`FCD_CUDA_ARCH=sm_120` and `sm_90`, respectively) and
   `fcd-bench-cuda --device-only --json`.
+- The RTX 5090 Laptop group is an independent replication with one batch of
+  three runs on AC power in the performance profile. `nvidia-smi` reports a
+  95 W default and 175 W maximum power limit for this GPU. The CPU was at
+  least 99% idle before each run.
 - The RTX 3090 and V100 groups are independent three-run replications
   from a clean checkout of `85b612a9297ec6c8bf7c4688f48cd4074d34f036`, built
   with `scripts/build_cuda.sh` (`FCD_CUDA_ARCH=sm_86` and `sm_70`) and run
@@ -97,6 +104,7 @@ run fails validation.
 | [M2 Max](results/m2max) | Apple M2 Max (12 CPU / 38 GPU cores), macOS 27.2.1, Swift 6.4.2 | Release Metal |
 | [M5 Pro](results/m5pro) | Apple M5 Pro (18 CPU / 20 GPU cores, 64 GB), macOS 26.5, Swift 6.3.3 | Release Metal |
 | [RTX 5090](results/rtx5090) | NVIDIA GeForce RTX 5090 (32 GB, 575 W), Linux (Ubuntu 24.04.2 LTS container), CUDA 12.9.86, driver 570.153.02 | CUDA device-only, sm_120 |
+| [RTX 5090 Laptop](results/rtx5090-laptop) | NVIDIA GeForce RTX 5090 Laptop GPU (24 GB), Linux (Ubuntu 24.04.5 LTS), CUDA 12.9.86, driver 580.178.04 | CUDA device-only, sm_120 |
 | [H20](results/h20) | NVIDIA H20 (96 GB, 500 W), Linux (Ubuntu 24.04.2 LTS container), CUDA 12.9.86, driver 535.183.06 | CUDA device-only, sm_90 |
 | [RTX 3090](results/rtx3090) | NVIDIA GeForce RTX 3090 (24 GB, 350 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_86 |
 | [V100](results/v100) | NVIDIA Tesla V100-DGXS-32GB (32 GB, 300 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_70 |

@@ -1,0 +1,61 @@
+{
+  "device": "NVIDIA GeForce RTX 5090 Laptop GPU",
+  "scenes": [
+    {"name": "8K Two-Layer Shear", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.0907, "vt_crit": 100.0000, "ee_crit": 99.9915, "vt_top4": 100.0000, "ee_top4": 99.9927, "bloat": 0.3392, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.1561, "vt_crit": 100.0000, "ee_crit": 99.9915, "vt_top4": 100.0000, "ee_top4": 99.9927, "bloat": 0.3392, "invalid": 0}
+    ]},
+    {"name": "8K Folding Impact", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.0793, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 99.9979, "bloat": 0.4253, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.1459, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 99.9979, "bloat": 0.4253, "invalid": 0}
+    ]},
+    {"name": "8K Single-Layer Fold", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.1215, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 99.9989, "bloat": 0.4162, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.1868, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 99.9989, "bloat": 0.4162, "invalid": 0}
+    ]},
+    {"name": "8K Rotated Crossing", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.1161, "vt_crit": 99.9974, "ee_crit": 99.9917, "vt_top4": 99.9988, "ee_top4": 99.9917, "bloat": 0.3720, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.1814, "vt_crit": 99.9974, "ee_crit": 99.9917, "vt_top4": 99.9988, "ee_top4": 99.9917, "bloat": 0.3720, "invalid": 0}
+    ]},
+    {"name": "32K Two-Layer Shear", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.3387, "vt_crit": 100.0000, "ee_crit": 99.9826, "vt_top4": 100.0000, "ee_top4": 99.9942, "bloat": 0.2119, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.4009, "vt_crit": 100.0000, "ee_crit": 99.9826, "vt_top4": 100.0000, "ee_top4": 99.9942, "bloat": 0.2119, "invalid": 0}
+    ]},
+    {"name": "32K Single-Layer Fold", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.3073, "vt_crit": 100.0000, "ee_crit": 99.9910, "vt_top4": 100.0000, "ee_top4": 99.9917, "bloat": 0.0704, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.3298, "vt_crit": 100.0000, "ee_crit": 99.9910, "vt_top4": 100.0000, "ee_top4": 99.9917, "bloat": 0.0704, "invalid": 0}
+    ]},
+    {"name": "8K Tight Twist", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.1092, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.1605, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.1836, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.1605, "invalid": 0}
+    ]},
+    {"name": "8K Fast Flick", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.0648, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 99.9976, "bloat": 0.0876, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.0991, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 99.9976, "bloat": 0.0876, "invalid": 0}
+    ]},
+    {"name": "Coarse X-Crossing", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.0598, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.6845, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.0622, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.6845, "invalid": 0}
+    ]},
+    {"name": "10K Unstructured Fold", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.1623, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.2864, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.2686, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.2864, "invalid": 0}
+    ]},
+    {"name": "12K Irregular Sleeve", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.1487, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.0959, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.2249, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.0959, "invalid": 0}
+    ]},
+    {"name": "Coarse-on-Fine Contact", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.1752, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.5494, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.3040, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.5494, "invalid": 0}
+    ]},
+    {"name": "8K Approaching Impact", "results": [
+      {"backend": "bvh8-vulkan (fp32)", "gpu_ms": 0.0828, "vt_crit": 100.0000, "ee_crit": 99.9928, "vt_top4": 100.0000, "ee_top4": 99.9931, "bloat": 0.2597, "invalid": 0},
+      {"backend": "bvh8-vulkan (fp16)", "gpu_ms": 0.1376, "vt_crit": 100.0000, "ee_crit": 99.9928, "vt_top4": 100.0000, "ee_top4": 99.9931, "bloat": 0.2597, "invalid": 0}
+    ]}
+  ],
+  "summary": [
+    {"backend": "bvh8-vulkan (fp32)", "sum_gpu_ms": 1.8564, "avg_vt_crit": 99.9998, "avg_ee_crit": 99.9961, "avg_vt_top4": 99.9999, "avg_ee_top4": 99.9968, "avg_bloat": 0.3045, "invalid": 0, "status": "PASS"},
+    {"backend": "bvh8-vulkan (fp16)", "sum_gpu_ms": 2.6809, "avg_vt_crit": 99.9998, "avg_ee_crit": 99.9961, "avg_vt_top4": 99.9999, "avg_ee_top4": 99.9968, "avg_bloat": 0.3045, "invalid": 0, "status": "PASS"}
+  ]
+}
