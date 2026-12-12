@@ -11,6 +11,14 @@
 extern "C" {
 #endif
 
+// Create an independent, cold ST-kNN world on the source's current CUDA device.
+// Copies the configuration (including fast budget), shares only immutable mesh
+// and topology tables. Either detector may be reset, switched or destroyed first.
+// Call at setup outside capture, with the source idle. Returns NULL on failure,
+// including a different current device or a source not using ST-kNN.
+// As with fcd_create, keep the detector alive through its own graph replays.
+FcdDetector* fcd_cuda_clone(const FcdDetector* source);
+
 // Zero-copy GPU-resident detection encoded directly into a caller-provided CUDA stream
 // (100% CUDA Graph capturable, zero host copies, zero host synchronization).
 //

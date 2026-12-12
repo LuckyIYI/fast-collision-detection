@@ -2,8 +2,9 @@
 
 This is a baseline for [#151](https://github.com/LuckyIYI/fast-collision-detection/issues/151).
 It measures one lockstep batch of collision queries across independent worlds with
-one detector per world. Each detector owns a copy of the same rest topology and
-its own temporal state. Positions, counters and output arrays are disjoint.
+one detector per world. By default each detector owns a copy of the same rest
+topology. The optional shared modes reuse immutable ST-kNN tables. Positions,
+counters, temporal state and output arrays are always disjoint.
 
 ## Reproduce
 
@@ -28,7 +29,36 @@ Modes match the Suite v3 settings for STNC-Hash (`hash` stride 2, `fast` stride 
 STNC-Meshlet (`meshlet` default), BVH8 (`bvh` exact, `amort` stride 2) and
 `grid` (grid-hash). No solver or external baseline is included.
 
-## Results at 256 worlds
+## CUDA memory comparison
+
+Rebuild the library first. Run each of these in a fresh process on the same idle GPU.
+The default sweep and its CSV validator still use the original six modes.
+
+```sh
+bash scripts/build_cuda.sh
+bash bench/multi_env/run.sh hash        64 1024 8
+bash bench/multi_env/run.sh hash-shared 64 1024 8
+bash bench/multi_env/run.sh fast        64 1024 8
+bash bench/multi_env/run.sh fast-shared 64 1024 8
+```
+
+For a given preset, compare `created_mib` and `peak_sampled_mib` with the same
+worker count. The shared modes create the first ST-kNN detector normally and
+call `fcd_cuda_clone` for the rest. Each clone starts with cold history and the
+same configuration, including fast budget. It shares the host rest mesh, device
+faces, edges, adjacency and any Morton permutations. Each world still has its
+own Morton position scratch, hash, temporal caches and stream submissions.
+The source must be idle, outside graph capture, with its device current.
+The source may be destroyed before the clones. Finish a world's GPU work and
+graph replays before destroying that world.
+
+All CUDA modes defer standalone host staging and pair buffers until the first
+synchronous `fcd_detect`. That call can now report allocation failure even if
+creation succeeded. A failed allocation can be retried. The stream path never
+needs these buffers. To measure this change separately, compare the ordinary
+(non-shared) mode against the same mode from a separate pre-change build.
+
+## Historical results at 256 worlds (before lazy staging and sharing)
 
 [Raw sweep](results.csv) on NVIDIA RTX PRO 6000 Blackwell Server Edition,
 CUDA 12.8.93, driver 580.159.04, detector revision `8a827e4`.

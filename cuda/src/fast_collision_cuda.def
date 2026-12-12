@@ -2,6 +2,7 @@ LIBRARY FastCollisionCUDA
 EXPORTS
     fcd_default_config
     fcd_create
+    fcd_cuda_clone
     fcd_destroy
     fcd_set_backend
     fcd_set_fast_budget
