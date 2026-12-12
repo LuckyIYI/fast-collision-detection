@@ -93,6 +93,11 @@ run fails validation.
 - The M3 group contains three consecutive Metal runs at the pinned revision
   using `bash scripts/score.sh --json` on AC power with low-power mode off.
   Orca desktop was open. The benchmark process check passed before each run.
+- The M1 group contains three consecutive Metal runs from a clean archive
+  of the pinned revision using `bash scripts/score.sh --json`. Before each
+  run, macOS reported battery power with Low Power Mode enabled. CPU idle
+  samples were 50%, 59% and 78% respectively. Background activity may
+  affect timings. No other `fcd-bench` process was running at each check.
 - The BVH8 mode called `exact` performs a full traversal at every step.
   The displayed 100.0% hides small disagreements with the CPU reference.
   On 32K Two-Layer Shear, for example, the first M5 run has 99.9856% critical
@@ -112,3 +117,4 @@ run fails validation.
 | [RTX 3090](results/rtx3090) | NVIDIA GeForce RTX 3090 (24 GB, 350 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_86 |
 | [V100](results/v100) | NVIDIA Tesla V100-DGXS-32GB (32 GB, 300 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_70 |
 | [M3](results/m3) | Apple M3 (8 CPU / 10 GPU cores, 24 GB), macOS 27.2, Swift 6.2.3 | Release Metal |
+| [M1](results/m1) | Apple M1 (8 GPU cores, 16 GB), macOS 27.2.1 (26B131), Swift 6.4.2 | Release Metal, Low Power Mode enabled |
