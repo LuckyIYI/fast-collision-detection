@@ -8,34 +8,23 @@ struct Failure: Error, CustomStringConvertible {
 }
 
 func requireIdle() throws {
-    // Full-command matches can include editors and shell commands mentioning the benchmark.
-    // Resolve matched PIDs to executable names before deciding whether the GPU is busy.
-    func output(_ path: String, _ arguments: [String]) throws -> (Int32, String) {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: path)
-        process.arguments = arguments
-        process.standardOutput = pipe
+    func lookup(_ args: [String], showNames: Bool = false) throws -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        process.arguments = args
+        process.standardOutput = showNames ? FileHandle.standardError : FileHandle.nullDevice
         try process.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
-    }
-    while true {
-        let (status, matches) = try output("/usr/bin/pgrep", ["-fl", "fcd-bench"])
-        if status == 1 { return }
-        guard status == 0 else { throw Failure("pgrep could not check GPU contention (status \(status))") }
-        var busy = [String]()
-        for line in matches.split(separator: "\n") {
-            guard let token = line.split(whereSeparator: { $0.isWhitespace }).first,
-                  let pid = Int(token) else { throw Failure("Unexpected pgrep output") }
-            let (code, command) = try output("/bin/ps", ["-p",String(pid),"-o","comm="])
-            if code == 1 && command.isEmpty { continue } // Process exited between the two reads.
-            guard code == 0 else { throw Failure("Cannot identify PID \(pid) from pgrep") }
-            let name = URL(fileURLWithPath: command.trimmingCharacters(in: .whitespacesAndNewlines)).lastPathComponent
-            if name.contains("fcd-bench") { busy.append("\(pid) \(name)") }
+        switch process.terminationStatus {
+        case 0: return true
+        case 1: return false
+        default: throw Failure("Cannot check GPU contention: pgrep status \(process.terminationStatus)")
         }
-        if busy.isEmpty { return }
-        FileHandle.standardError.write(Data("Waiting for \(busy.joined(separator: ", ")); retry in 15 s.\n".utf8))
+    }
+    // -fl may match an editor or agent whose arguments contain entire multiline scripts.
+    // Never parse those arguments. A second lookup matches executable names only.
+    while try lookup(["-fl", "fcd-bench"]) && lookup(["-l", "^fcd-bench"], showNames: true) {
+        FileHandle.standardError.write(Data("Waiting for GPU benchmark; retry in 15 s.\n".utf8))
         Thread.sleep(forTimeInterval: 15)
     }
 }
@@ -132,7 +121,12 @@ func run() throws {
                     let gold = Gold(q.ee ? all.eeTopK : all.vtTopK, q,s,p,k)
                     func record(_ mode: String, _ keys: Keys) throws {
                         let data = counts(gold,keys,k)
-                        guard data.last == 0 else { throw Failure("\(s.name) frame \(t) \(mode) K=\(k) EE=\(q.ee): \(data.last!) non-oracle pairs") }
+                        if data.last != 0, let sample = keys.subtracting(gold.valid).min() {
+                            let a = Int(sample >> 32), b = Int(UInt32(truncatingIfNeeded: sample))
+                            let d = sqrt(q.distance2(q.owners[a], q.targets[b], p))
+                            let detail = "\(s.name) t=\(t) \(mode) K=\(k) EE=\(q.ee): \(data.last!) non-oracle pairs; first \(a),\(b), d=\(d) m\n"
+                            FileHandle.standardError.write(Data(detail.utf8))
+                        }
                         scores.append("\(s.name),\(t),\(k),\(mode),\(q.ee ? "EE" : "VT")," + data.map(String.init).joined(separator:","))
                     }
                     try record("cpu-nearest", gold.nearest)

@@ -15,5 +15,5 @@ swiftc -O -module-cache-path .build/module-cache -I "$bin/Modules" -I "$bin/Fast
   "$bin"/FastCollision.build/*.o "$bin"/FastCollisionCore.build/src/*.o -lc++ -o "$build/volume"
 cp -R "$bin/FastCollision_FastCollision.bundle" "$build/"
 python3 "$here/scenes.py" "$build/fixtures"
-"$build/volume" "$mode" "$build/fixtures" "$out"
+"$build/volume" "$mode" "$build/fixtures" "$out" 2>&1 | tee "$out/driver.log"
 python3 "$here/verify.py" "$mode" "$out" --write-summary

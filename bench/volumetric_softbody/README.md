@@ -47,7 +47,30 @@ The runner uses the [frozen Swift CPU oracle](../../Sources/fcd-bench/Oracle.swi
 | bilateral | Central-lobe owners observing at least one target on each distinct flank, divided by owners for which both are eligible. This metric counts owner-frames, with geometry labels independent of distance ranking. |
 | emitted, invalid | Distinct emitted pairs and emitted keys outside the exhaustive oracle. Malformed IDs, duplicate keys, incorrect ownership/class, per-query budget violations and output truncation fail the run. |
 
-The [per-frame counts](results/quality.csv), [mesh inventory](results/geometry.csv) and [pooled JSON](results/summary.json) contain the full CPU controls. Detector revision: `e9e922a`.
+## Measured Apple M3 results
+
+**Invalid = 0 across 14,368,476 GPU-emitted pair-frames.** The five trajectories contribute 3,000 GPU quality rows (25 frames × 2 widths × 6 policies × 2 query types × 5 trajectories), plus 1,000 CPU control rows. Both independent CPU replays returned identical counts. BVH8 recovered every critical slot. It missed two EE Top-4 slots at wall/r = 0.72 and four EE Top-8 slots at wall/r = 1.35 against the tie-aware CPU target. Rounding masks these six misses in the table.
+
+Each recall entry is **VT / EE**. Time is the range of per-scene median GPU ms/step across the five trajectories. Global and exterior ranks have separate denominators. Exposed coverage pools the three indentation fixtures only.
+
+| Metal policy | K per cache | GPU ms/step | Global critical | Global Top-K | Exterior Top-K | Exposed all |
+|---|---:|---:|---:|---:|---:|---:|
+| bvh8 | 4 | 0.355–0.471 | 100.0% / 100.0% | 100.0% / 100.0% | 22.7% / 23.0% | 13.6% / 9.8% |
+| hash-s2 | 4 | 0.221–0.471 | 99.6% / 99.7% | 98.8% / 98.4% | 23.3% / 22.9% | 14.5% / 10.5% |
+| hash-s6 | 4 | 0.132–0.337 | 98.9% / 99.2% | 97.8% / 96.5% | 21.7% / 22.0% | 12.6% / 9.3% |
+| meshlet-fast | 4 | 0.099–0.242 | 99.4% / 98.6% | 99.3% / 97.8% | 23.2% / 21.8% | 14.3% / 10.1% |
+| meshlet-high | 4 | 0.102–0.320 | 99.4% / 99.5% | 99.3% / 98.6% | 23.2% / 21.9% | 14.3% / 10.3% |
+| split-hash | 4 | 0.299–0.838 | 99.5% / 99.7% | 99.0% / 98.5% | 39.0% / 41.2% | 20.3% / 20.1% |
+| bvh8 | 8 | 0.144–0.463 | 100.0% / 100.0% | 100.0% / 100.0% | 27.4% / 32.4% | 27.6% / 21.3% |
+| hash-s2 | 8 | 0.166–0.577 | 99.2% / 98.9% | 97.5% / 93.1% | 27.1% / 30.7% | 27.5% / 20.5% |
+| hash-s6 | 8 | 0.114–0.400 | 98.0% / 97.9% | 94.7% / 90.3% | 25.1% / 27.9% | 25.7% / 19.1% |
+| meshlet-fast | 8 | 0.102–0.351 | 99.8% / 97.6% | 99.3% / 92.5% | 27.4% / 28.3% | 27.9% / 20.0% |
+| meshlet-high | 8 | 0.152–0.420 | 99.8% / 98.9% | 99.3% / 94.6% | 27.4% / 29.0% | 27.9% / 20.2% |
+| split-hash | 8 | 0.446–1.093 | 99.3% / 99.2% | 97.7% / 93.4% | 43.3% / 48.9% | 38.4% / 35.5% |
+
+On the thinnest wall, equal-capacity **Hash global 8 → split 4+4** changes exposed VT from 1,949 to 2,179 / 10,762 and exposed EE from 1,360 to 5,142 / 25,434. The median GPU time rises from 0.198 to 0.371 ms/step. Split 4+4 still misses all external VT partners on 41 of the 1,243 external-active owner-frames while returning four opposite-wall partners there. Independent allocation removes slot competition between classes, but cannot force approximate discovery in the external search. On the fold, BVH8 K=8 retains both flanks on 0/264 eligible central vertex-frames and Hash K=8 on 4/264 with either allocation. An approximate cache occasionally keeps a more distant patch that exact ranking evicts.
+
+The [per-frame counts](results/quality.csv), [mesh inventory](results/geometry.csv), [180 timing samples](results/timing.csv), and [pooled JSON](results/summary.json) contain the per-scene results. Hardware was a 10-core Apple M3. The detector revision was `e9e922a`. Three short timing repeats on a single device support comparisons of these traces; they cannot establish general K-scaling. For example, BVH8 on the thinnest wall measured 0.471 ms at K=4 and 0.182 ms at K=8 in this run.
 
 ## Search and timing protocol
 
@@ -66,6 +89,7 @@ For a volumetric traversal, a useful conditional replacement is connectivity of 
 Run from the repository root on a Mac with SwiftPM, Command Line Tools and Python 3. The CPU replay also builds the library and does not require an available Metal device. All scratch products are written beneath `.build/volumetric-softbody/`.
 
 ```sh
+python3 bench/volumetric_softbody/verify.py metal bench/volumetric_softbody/results
 python3 -m unittest discover -s bench/volumetric_softbody -v
 bash bench/volumetric_softbody/run.sh cpu
 bash bench/volumetric_softbody/run.sh metal
