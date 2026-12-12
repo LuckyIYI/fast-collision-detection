@@ -267,7 +267,7 @@ final class SegmentCollisionTests: XCTestCase {
         }
         // Overflow sentinel test (mirrors cuda/tests/segments.cu overflowTest)
         let n = 16
-        let edges = (0..<n).flatMap { [UInt32(2 * $0), UInt32(2 * $0 + 1)] }
+        let edges = (0..<(2 * n)).map { UInt32($0) }
         let radii = [Float](repeating: 0, count: n)
         let zeros = [Float](repeating: 0, count: 6 * n)
         let engine = try SegmentCollisionEngine(device: device, vertexCount: 2 * n, endpoints: edges, radii: radii)
