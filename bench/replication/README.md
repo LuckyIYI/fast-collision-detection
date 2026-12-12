@@ -90,6 +90,9 @@ run fails validation.
   (no container) at their default power limits. The six runs alternated
   between the two GPUs, one at a time, and each GPU was idle before every
   run. No porting fixes were needed.
+- The M3 group contains three consecutive Metal runs at the pinned revision
+  using `bash scripts/score.sh --json` on AC power with low-power mode off.
+  Orca desktop was open. The benchmark process check passed before each run.
 - The BVH8 mode called `exact` performs a full traversal at every step.
   The displayed 100.0% hides small disagreements with the CPU reference.
   On 32K Two-Layer Shear, for example, the first M5 run has 99.9856% critical
@@ -108,3 +111,4 @@ run fails validation.
 | [H20](results/h20) | NVIDIA H20 (96 GB, 500 W), Linux (Ubuntu 24.04.2 LTS container), CUDA 12.9.86, driver 535.183.06 | CUDA device-only, sm_90 |
 | [RTX 3090](results/rtx3090) | NVIDIA GeForce RTX 3090 (24 GB, 350 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_86 |
 | [V100](results/v100) | NVIDIA Tesla V100-DGXS-32GB (32 GB, 300 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_70 |
+| [M3](results/m3) | Apple M3 (8 CPU / 10 GPU cores, 24 GB), macOS 27.2, Swift 6.2.3 | Release Metal |
