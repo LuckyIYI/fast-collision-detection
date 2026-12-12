@@ -234,6 +234,8 @@ Run `bash scripts/build_cuda_segments.sh --test` for oracle comparisons.
 Use `bash scripts/build_cuda_segments.sh --bench` to time a synthetic lattice
 of independently moving crossing pairs. It checks output counts and reports
 CUDA event timings after warmup. Candidate timings exclude the narrow phase.
+The [rod benchmark](bench/rods/) runs all three queries on closed-loop
+spaghetti, worm-pile and cable-bundle trajectories and sweeps padding and budget.
 
 ## Pure Warp backend
 
