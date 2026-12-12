@@ -8,14 +8,35 @@ struct Failure: Error, CustomStringConvertible {
 }
 
 func requireIdle() throws {
-    let task = Process()
-    task.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-    task.arguments = ["-fl", "fcd-bench"]
-    task.standardOutput = FileHandle.standardError
-    try task.run()
-    task.waitUntilExit()
-    guard task.terminationStatus == 1 else {
-        throw Failure("Cannot time GPU: fcd-bench is active or pgrep failed (\(task.terminationStatus))")
+    // Full-command matches can include editors and shell commands mentioning the benchmark.
+    // Resolve matched PIDs to executable names before deciding whether the GPU is busy.
+    func output(_ path: String, _ arguments: [String]) throws -> (Int32, String) {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+    while true {
+        let (status, matches) = try output("/usr/bin/pgrep", ["-fl", "fcd-bench"])
+        if status == 1 { return }
+        guard status == 0 else { throw Failure("pgrep could not check GPU contention (status \(status))") }
+        var busy = [String]()
+        for line in matches.split(separator: "\n") {
+            guard let token = line.split(whereSeparator: { $0.isWhitespace }).first,
+                  let pid = Int(token) else { throw Failure("Unexpected pgrep output") }
+            let (code, command) = try output("/bin/ps", ["-p",String(pid),"-o","comm="])
+            if code == 1 && command.isEmpty { continue } // Process exited between the two reads.
+            guard code == 0 else { throw Failure("Cannot identify PID \(pid) from pgrep") }
+            let name = URL(fileURLWithPath: command.trimmingCharacters(in: .whitespacesAndNewlines)).lastPathComponent
+            if name.contains("fcd-bench") { busy.append("\(pid) \(name)") }
+        }
+        if busy.isEmpty { return }
+        FileHandle.standardError.write(Data("Waiting for \(busy.joined(separator: ", ")); retry in 15 s.\n".utf8))
+        Thread.sleep(forTimeInterval: 15)
     }
 }
 
