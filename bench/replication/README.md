@@ -76,6 +76,13 @@ run fails validation.
   workload on the GPU using `scripts/build_cuda.sh`
   (`FCD_CUDA_ARCH=sm_120` and `sm_90`, respectively) and
   `fcd-bench-cuda --device-only --json`.
+- The RTX 3090 and V100 groups are independent three-run replications
+  from a clean checkout of `85b612a9297ec6c8bf7c4688f48cd4074d34f036`, built
+  with `scripts/build_cuda.sh` (`FCD_CUDA_ARCH=sm_86` and `sm_70`) and run
+  with `fcd-bench-cuda --device-only --json`. Both GPUs are in one Linux host
+  (no container) at their default power limits. The six runs alternated
+  between the two GPUs, one at a time, and each GPU was idle before every
+  run. No porting fixes were needed.
 - The BVH8 mode called `exact` performs a full traversal at every step.
   The displayed 100.0% hides small disagreements with the CPU reference.
   On 32K Two-Layer Shear, for example, the first M5 run has 99.9856% critical
@@ -91,3 +98,5 @@ run fails validation.
 | [M5 Pro](results/m5pro) | Apple M5 Pro (18 CPU / 20 GPU cores, 64 GB), macOS 26.5, Swift 6.3.3 | Release Metal |
 | [RTX 5090](results/rtx5090) | NVIDIA GeForce RTX 5090 (32 GB, 575 W), Linux (Ubuntu 24.04.2 LTS container), CUDA 12.9.86, driver 570.153.02 | CUDA device-only, sm_120 |
 | [H20](results/h20) | NVIDIA H20 (96 GB, 500 W), Linux (Ubuntu 24.04.2 LTS container), CUDA 12.9.86, driver 535.183.06 | CUDA device-only, sm_90 |
+| [RTX 3090](results/rtx3090) | NVIDIA GeForce RTX 3090 (24 GB, 350 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_86 |
+| [V100](results/v100) | NVIDIA Tesla V100-DGXS-32GB (32 GB, 300 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_70 |
