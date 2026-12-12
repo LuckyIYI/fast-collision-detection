@@ -6,6 +6,8 @@ one detector per world. By default each detector owns a copy of the same rest
 topology. The optional shared modes reuse immutable ST-kNN tables. Positions,
 counters, temporal state and output arrays are always disjoint.
 
+See [moving-world dispatch scaling](scale.md) for a separate controlled comparison of direct submission and per-step graph replay.
+
 ## Reproduce
 
 From the repository root on a dedicated GPU with the CUDA toolkit and Python 3.9+:
