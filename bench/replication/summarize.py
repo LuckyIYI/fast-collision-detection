@@ -69,7 +69,7 @@ def report(folder):
 
 if __name__ == '__main__':
     root = Path(__file__).with_name('results')
-    folders = list(map(Path, sys.argv[1:])) or [root/'m5', root/'rtx', root/'m4pro', root/'m2max', root/'m5pro', root/'rtx5090', root/'h20', root/'rtx3090', root/'v100', root/'m3']
+    folders = list(map(Path, sys.argv[1:])) or [root/'m5', root/'rtx', root/'m4pro', root/'m2max', root/'m5pro', root/'rtx5090', root/'rtx5090-laptop', root/'h20', root/'rtx3090', root/'v100', root/'m3']
     for i, folder in enumerate(folders):
         if i:
             print()
