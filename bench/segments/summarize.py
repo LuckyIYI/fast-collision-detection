@@ -49,7 +49,7 @@ def main(source):
     report = json.loads(source.read_text())
     rows = list(summarize(report))
     with source.with_name("sweep.csv").open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 

@@ -15,6 +15,52 @@ and once with nil IDs (self + cross). All three families use a shared vertex ind
 adjacent edges, so adjacent edges are excluded. The trajectories are deterministic kinematics
 in metres with no contact-response solver.
 
+## Apple M3 results
+
+Apple M3 (10 GPU cores), macOS 27.2 (26B123), Apple Swift 6.2.3, engine revision
+`e9e922a8824591a308aa5533663dd3876fe967a0`. One 48-step measured trajectory per row after
+four warmup steps. The table holds padding at 0.002 m and budget at 256, where both temporal
+modes completed every step for every scene. Times are arithmetic mean GPU ms/step;
+parentheses give speedup over the same row's BVH. Refresh is the mean fraction of groups
+refreshed per step. Buffer sizes are peak MiB in BVH / pairs / tiles order.
+
+| Scene | Motion | BVH ms | Exact pairs ms | Candidate tiles ms | Refresh | Buffer MiB |
+|---|---|---:|---:|---:|---:|---:|
+| Spaghetti | slow | 2.665 | 0.629 (4.24×) | 0.081 (32.75×) | 23.6% | 2.65 / 10.94 / 12.94 |
+| Spaghetti | aggressive | 2.658 | 1.526 (1.74×) | 0.337 (7.89×) | 82.1% | 2.65 / 10.94 / 12.94 |
+| Worms | slow | 1.196 | 0.432 (2.77×) | 0.091 (13.21×) | 25.2% | 3.32 / 19.91 / 21.91 |
+| Worms | aggressive | 1.911 | 0.845 (2.26×) | 0.272 (7.02×) | 99.9% | 3.32 / 19.91 / 21.91 |
+| Harness / all | slow | 1.931 | 0.895 (2.16×) | 0.126 (15.38×) | 11.2% | 2.65 / 10.94 / 12.94 |
+| Harness / all | aggressive | 2.034 | 1.019 (2.00×) | 0.225 (9.04×) | 78.5% | 2.65 / 10.94 / 12.94 |
+| Harness / cross | slow | 1.906 | 0.864 (2.21×) | 0.101 (18.94×) | 11.2% | 2.68 / 10.98 / 12.98 |
+| Harness / cross | aggressive | 2.690 | 0.987 (2.73×) | 0.221 (12.16×) | 78.5% | 2.68 / 10.98 / 12.98 |
+
+**Discover cost.** With aggressive worms and 0.002 m padding, 99.88% of groups refreshed
+per step. Isolated discover took 0.241 ms against 0.272 ms for the full tile query. Each
+refreshed group scans all 2,048 group boxes, making this a useful case for testing a
+hierarchical group search. With slow worms and 0.010 m padding, 41 steps refreshed at least
+one group and seven fully reused the cache. The corresponding tile times were 0.091 and
+0.045 ms, with isolated discover at 0.053 and 0.004 ms. Wider envelopes also add narrow-phase
+work: at 0.010 m the slow cross-only harness took 2.898 ms for exact pairs versus 1.906 ms
+for BVH (0.66×), despite refreshing just 1.64% of groups per step.
+
+**Overflow and recovery.** Budget 8 overflowed on all 48 measured steps in both motion
+regimes for every scene and padding. At budget 256, aggressive spaghetti with 0.010 m
+padding first overflowed at frame 5 and remained over budget for the final 47 steps.
+Including stateless fallback, that exact-pair run cost 4.369 ms/step versus 2.658 ms
+for BVH. Every fallback matched the reference. Across the 34 mode/configuration runs that
+encountered a sentinel, the fresh 512-slot cache recovered exact pairs and covering tiles
+on the first failing frame. The sweep does not test a sustained 512-slot trajectory.
+
+**Verification.** Across both padding and budget values, all 721 successful measured
+exact-pair queries matched the full BVH set and all 721 corresponding tile queries covered
+every true pair (29,155,873 pair instances, zero misses). The other 815 measured queries
+per temporal mode emitted a budget sentinel. All eight full-size CPU verification frames
+matched BVH. The fixed-parameter table above includes 384 successful measured queries
+per mode.
+
+[Full sweep CSV](results/m3/sweep.csv) · [Raw per-frame JSON, including warmup](results/m3/frames.json)
+
 ## CPU verification frame
 
 Independent full-scene CPU contact counts at frame 28. The two harness rows use

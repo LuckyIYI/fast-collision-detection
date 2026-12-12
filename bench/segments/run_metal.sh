@@ -21,15 +21,22 @@ swiftc -O -module-cache-path "$work/modules" "$work/SegmentCollisionEngine.swift
 if [[ "${1:-}" == "--build-only" ]]; then exit 0; fi
 out="${1:-$work/results}"
 mkdir -p "$out"
-# Status 1 means no match. A permissions error cannot establish an idle GPU.
+# Full command lines can contain entire issue descriptions. Never print them.
+# Check the executable name before treating a match as a live benchmark.
+if pgrep -fl fcd-bench >/dev/null; then
+    :
+else
+    status=$?
+    [[ $status -eq 1 ]] || exit "$status"
+fi
 while true; do
-    if pgrep -fl fcd-bench; then
-        echo "Waiting for fcd-bench to finish..." >&2
+    if pgrep -lx 'fcd-bench([._-].*)?|segments-metal'; then
+        echo "Waiting for an active benchmark executable to finish..." >&2
         sleep 10
     else
         status=$?
-        if [[ $status -eq 1 ]]; then break; fi
-        exit "$status"
+        [[ $status -eq 1 ]] || exit "$status"
+        break
     fi
 done
 "$work/segments-metal" "$out/frames.json"
