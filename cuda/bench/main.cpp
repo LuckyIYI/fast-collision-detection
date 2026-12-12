@@ -20,6 +20,8 @@
 #include "fast_collision_cuda.h"
 #include "../src/collision_mesh.hpp"
 #include "oracle.hpp"
+#include <cctype>
+#include <cstdlib>
 
 using namespace fcd_bench;
 
@@ -74,6 +76,39 @@ static double windowRecall(
     }
     if (slots == 0) return 1.0;
     return static_cast<double>(hit) / static_cast<double>(slots);
+}
+
+// Visualisation dump (FCD_VIS_DIR, off by default): for each step, the critical oracle pairs a
+// method found within the scorer's window and the ones it missed, by the same tie-group
+// rule as windowRecall. Does not affect scoring.
+static void visSplit(
+    const std::vector<TieGroup>& groups,
+    const std::deque<std::unordered_set<uint64_t>>& window,
+    std::vector<uint64_t>& found,
+    std::vector<uint64_t>& missed
+) {
+    found.clear();
+    missed.clear();
+    for (const TieGroup& g : groups) {
+        int nFound = 0;
+        std::vector<uint64_t> unfound;
+        for (uint64_t key : g.members) {
+            bool in = false;
+            for (const auto& s : window) if (s.find(key) != s.end()) { in = true; break; }
+            if (in && nFound < g.slots) { ++nFound; found.push_back(key); }
+            else if (!in) unfound.push_back(key);
+        }
+        for (int j = 0; j < g.slots - nFound && j < static_cast<int>(unfound.size()); ++j) missed.push_back(unfound[j]);
+    }
+}
+
+static void visWriteKeys(std::ofstream& out, const std::vector<uint64_t>& keys) {
+    const uint32_t n = static_cast<uint32_t>(keys.size());
+    out.write(reinterpret_cast<const char*>(&n), 4);
+    for (uint64_t k : keys) {
+        const uint32_t ab[2]{static_cast<uint32_t>(k >> 32), static_cast<uint32_t>(k & 0xffffffffu)};
+        out.write(reinterpret_cast<const char*>(ab), 8);
+    }
 }
 
 static std::string jsonEscape(const std::string& s) {
@@ -240,6 +275,13 @@ int main(int argc, char** argv) {
             oracles.emplace(es, oracle::evaluate(mesh, frames[es], sc.queryRadius, 4));
         }
 
+        const char* visDir = std::getenv("FCD_VIS_DIR");
+        std::vector<ExactOracleResult> visOracles;
+        if (visDir) {
+            visOracles.reserve(sc.steps);
+            for (int s = 0; s < sc.steps; ++s) visOracles.push_back(oracle::evaluate(mesh, frames[s], sc.queryRadius, 4));
+        }
+
         std::printf("### %s (`%uV`, `%uF`, `%uE`, `qR=%.4f`)\n",
                     sc.name.c_str(), mesh.vertexCount, mesh.faceCount, mesh.edgeCount, sc.queryRadius);
         std::printf("| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |\n");
@@ -289,6 +331,15 @@ int main(int argc, char** argv) {
             // Run 0: exact oracle quality check on the detected or replayed pairs.
             {
                 if (det) fcd_reset(det);
+                std::ofstream visOut;
+                if (visDir) {
+                    std::string fn = sc.name + "__" + spec.label;
+                    for (char& c : fn) if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
+                    visOut.open(std::string(visDir) + "/" + fn + ".vis", std::ios::binary);
+                    visOut.write("FCD-VIS1", 8);
+                    const uint32_t nSteps = static_cast<uint32_t>(sc.steps);
+                    visOut.write(reinterpret_cast<const char*>(&nSteps), 4);
+                }
                 std::deque<std::unordered_set<uint64_t>> recentVt;
                 std::deque<std::unordered_set<uint64_t>> recentEe;
 
@@ -335,6 +386,15 @@ int main(int argc, char** argv) {
                     recentEe.push_back(std::move(eeSet));
                     if (recentEe.size() > 3) recentEe.pop_front();
 
+                    if (visOut.is_open()) {
+                        std::vector<uint64_t> fnd, mis;
+                        const uint32_t emitted[2]{stats.vt_count, stats.ee_count};
+                        visOut.write(reinterpret_cast<const char*>(emitted), 8);
+                        visSplit(visOracles[s].vtCritGroups, recentVt, fnd, mis);
+                        visWriteKeys(visOut, fnd); visWriteKeys(visOut, mis);
+                        visSplit(visOracles[s].eeCritGroups, recentEe, fnd, mis);
+                        visWriteKeys(visOut, fnd); visWriteKeys(visOut, mis);
+                    }
                     auto orcIt = oracles.find(s);
                     if (orcIt != oracles.end()) {
                         const auto& orc = orcIt->second;
