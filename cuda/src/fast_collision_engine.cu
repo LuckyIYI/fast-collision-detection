@@ -461,25 +461,7 @@ public:
         deviceMesh.reset();
         releaseSt();
         releaseBvh();
-        cudaFree(d_gridFaceBoxes);
-        cudaFree(d_gridEdgeBoxes);
-        cudaFree(d_gridFaceCount);
-        cudaFree(d_gridEdgeCount);
-        cudaFree(d_gridFaceOffset);
-        cudaFree(d_gridEdgeOffset);
-        cudaFree(d_gridFaceCursor);
-        cudaFree(d_gridEdgeCursor);
-        cudaFree(d_gridFaceBlockSums);
-        cudaFree(d_gridEdgeBlockSums);
-        cudaFree(d_gridFaceSorted);
-        cudaFree(d_gridEdgeSorted);
-        cudaFree(d_gridOverflowCnt);
-        cudaFree(d_gridFaceOverflow);
-        cudaFree(d_gridEdgeOverflow);
-        cudaFree(d_gridVertOrder);
-        cudaFree(d_gridEdgeOrder);
-        cudaFree(d_gridPrevVt);
-        cudaFree(d_gridPrevEe);
+        releaseGrid();
         if (stream) cudaStreamDestroy(stream);
     }
 
@@ -538,6 +520,29 @@ public:
         release(d_bvh8EdgeScratchA);
         release(d_bvh8EdgeScratchB);
         bvhReady = false;
+    }
+
+    void releaseGrid() {
+        release(d_gridFaceBoxes);
+        release(d_gridEdgeBoxes);
+        release(d_gridFaceCount);
+        release(d_gridEdgeCount);
+        release(d_gridFaceOffset);
+        release(d_gridEdgeOffset);
+        release(d_gridFaceCursor);
+        release(d_gridEdgeCursor);
+        release(d_gridFaceBlockSums);
+        release(d_gridEdgeBlockSums);
+        release(d_gridFaceSorted);
+        release(d_gridEdgeSorted);
+        release(d_gridOverflowCnt);
+        release(d_gridFaceOverflow);
+        release(d_gridEdgeOverflow);
+        release(d_gridVertOrder);
+        release(d_gridEdgeOrder);
+        release(d_gridPrevVt);
+        release(d_gridPrevEe);
+        gridReady = false;
     }
 
     bool resetSt() {
@@ -733,6 +738,21 @@ public:
 
     bool ensureGridHash() {
         if (gridReady) return true;
+        try {
+            gridReady = initGrid();
+        } catch (const std::bad_alloc&) {
+            gridReady = false;
+        }
+        if (!gridReady) {
+            // Free a partial workspace so a retry starts clean, and clear the
+            // allocation error so the next launch check does not report it.
+            releaseGrid();
+            if (cudaPeekAtLastError() == cudaErrorMemoryAllocation) (void)cudaGetLastError();
+        }
+        return gridReady;
+    }
+
+    bool initGrid() {
         const uint32_t v = mesh.vertexCount;
         const uint32_t f = mesh.faceCount;
         const uint32_t e = mesh.edgeCount;
@@ -817,9 +837,7 @@ public:
         }
         if (!cudaOk(cudaMemsetAsync(d_gridPrevVt, 0xFF, std::max<size_t>(1, v) * sizeof(uint4), stream))) return false;
         if (!cudaOk(cudaMemsetAsync(d_gridPrevEe, 0xFF, std::max<size_t>(1, e) * sizeof(uint4), stream))) return false;
-        if (!cudaOk(cudaStreamSynchronize(stream))) return false;
-        gridReady = true;
-        return true;
+        return cudaOk(cudaStreamSynchronize(stream));
     }
 
     void setBackend(FcdBackend backend) {

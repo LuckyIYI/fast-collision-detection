@@ -1004,6 +1004,79 @@ void testStKnnShuffledIds() {
            "shuffled (%u, %u) pairs far from ordered (%u, %u)", b.vt_count, b.ee_count, a.vt_count, a.ee_count);
 }
 
+// Run grid-hash out of memory on first selection, then give the memory back. The retry
+// must succeed and the detector must not keep anything after fcd_destroy.
+void testGridHashAllocationRetry() {
+    std::printf("[test] grid-hash allocation retry after running out of memory\n");
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    makeTwoSheets(128, 0.01f, 0.004f, pos, faces);
+    const uint32_t nv = static_cast<uint32_t>(pos.size() / 3);
+    const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
+    const float qR = 0.01f;
+    FcdConfig cfgSt{}, cfgGrid{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, qR, &cfgSt);
+    fcd_default_config(FCD_BACKEND_GRID_HASH, qR, &cfgGrid);
+    FcdDetectStats stats{};
+
+    // Load modules before sampling free memory, as in the multi-GPU test.
+    FcdDetector* warm = fcd_create(pos.data(), nv, faces.data(), nf, &cfgGrid);
+    CHECK(warm != nullptr, "grid-hash warm-up create failed");
+    if (warm) CHECK(fcd_detect(warm, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0, "grid-hash warm-up detect failed");
+    fcd_destroy(warm);
+    CHECK(cudaDeviceSynchronize() == cudaSuccess, "warm-up sync failed");
+
+    // Selecting grid-hash on an ST-kNN detector allocates only the grid-hash workspace.
+    size_t total = 0, before = 0, after = 0;
+    FcdDetector* det = fcd_create(pos.data(), nv, faces.data(), nf, &cfgSt);
+    CHECK(det != nullptr, "st-knn create failed");
+    if (!det) return;
+    CHECK(cudaMemGetInfo(&before, &total) == cudaSuccess, "cudaMemGetInfo failed");
+    fcd_set_backend(det, FCD_BACKEND_GRID_HASH);
+    CHECK(cudaMemGetInfo(&after, &total) == cudaSuccess, "cudaMemGetInfo failed");
+    fcd_destroy(det);
+    const size_t gridBytes = before > after ? before - after : 0u;
+    CHECKF(gridBytes >= (8u << 20), "grid-hash workspace is only %zu bytes", gridBytes);
+    if (gridBytes < (8u << 20)) return;
+
+    size_t free0 = 0;
+    CHECK(cudaDeviceSynchronize() == cudaSuccess, "sync failed");
+    CHECK(cudaMemGetInfo(&free0, &total) == cudaSuccess, "cudaMemGetInfo failed");
+    det = fcd_create(pos.data(), nv, faces.data(), nf, &cfgSt);
+    CHECK(det != nullptr, "st-knn create failed");
+    if (!det) return;
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0, "st-knn detect failed");
+
+    // Leave room for about half of the workspace.
+    std::vector<void*> hog;
+    const size_t target = gridBytes / 2u;
+    for (int i = 0; i < 1024; ++i) {
+        size_t freeNow = 0;
+        if (cudaMemGetInfo(&freeNow, &total) != cudaSuccess || freeNow <= target + (2u << 20)) break;
+        void* p = nullptr;
+        if (cudaMalloc(&p, std::min<size_t>(freeNow - target, size_t(1) << 30)) != cudaSuccess) {
+            (void)cudaGetLastError();
+            break;
+        }
+        hog.push_back(p);
+    }
+    fcd_set_backend(det, FCD_BACKEND_GRID_HASH);
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == -1,
+          "grid-hash detect should fail while memory is short");
+    for (void* p : hog) cudaFree(p);
+
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0,
+          "grid-hash detect failed after memory came back");
+    CHECKF(stats.vt_count > 0u && stats.ee_count > 0u, "grid-hash retry found (%u, %u) pairs", stats.vt_count, stats.ee_count);
+    fcd_destroy(det);
+    CHECK(cudaDeviceSynchronize() == cudaSuccess, "sync failed");
+    size_t free1 = 0;
+    CHECK(cudaMemGetInfo(&free1, &total) == cudaSuccess, "cudaMemGetInfo failed");
+    const size_t leaked = free0 > free1 ? free0 - free1 : 0u;
+    CHECKF(leaked <= 1024u * 1024u, "grid-hash retry leaked %.2f MiB of %.2f MiB",
+           static_cast<double>(leaked) / (1024.0 * 1024.0), static_cast<double>(gridBytes) / (1024.0 * 1024.0));
+}
+
 } // namespace
 
 int main() {
@@ -1024,6 +1097,7 @@ int main() {
     testSharedWorlds();
     testConcurrentMortonClones();
     testStKnnShuffledIds();
+    testGridHashAllocationRetry();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");
