@@ -1004,6 +1004,104 @@ void testStKnnShuffledIds() {
            "shuffled (%u, %u) pairs far from ordered (%u, %u)", b.vt_count, b.ee_count, a.vt_count, a.ee_count);
 }
 
+void testMeshletK8UpperSlotVtToEeSeeding() {
+    std::printf("[test] CUDA meshlet-knn K=8 upper-slot VT-to-EE seeding on discovery and reuse\n");
+    CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
+
+    const float qR = 0.010f;
+    const std::vector<float> rest = {
+        // Faces 0..3: 4 closer triangles at z = 2, 3, 4, 5 mm (edges 0..11)
+        -0.0060f, -0.0060f, 0.0020f,   0.0060f, -0.0060f, 0.0020f,   0.0000f,  0.0080f, 0.0020f,
+        -0.0060f, -0.0060f, 0.0030f,   0.0060f, -0.0060f, 0.0030f,   0.0000f,  0.0080f, 0.0030f,
+        -0.0060f, -0.0060f, 0.0040f,   0.0060f, -0.0060f, 0.0040f,   0.0000f,  0.0080f, 0.0040f,
+        -0.0060f, -0.0060f, 0.0050f,   0.0060f, -0.0060f, 0.0050f,   0.0000f,  0.0080f, 0.0050f,
+        // Face 4: query triangle carrying eQ = (12, 13) along Y at z = 0 (edges 12..14)
+         0.0000f, -0.0030f, 0.0000f,   0.0000f,  0.0030f, 0.0000f,   0.0000f,  0.0000f, -0.0080f,
+        // Face 5: 5th triangle carrying opposing crossing edge eTarget = (15, 16) at z = 6.5 mm (edges 15..17)
+        -0.0085f,  0.0000f, 0.0065f,   0.0085f,  0.0000f, 0.0065f,   0.0000f,  0.0080f,  0.0135f,
+    };
+    const std::vector<uint32_t> faces = {
+         0,  1,  2,
+         3,  4,  5,
+         6,  7,  8,
+         9, 10, 11,
+        12, 13, 14,
+        15, 16, 17,
+    };
+    const uint32_t nv = static_cast<uint32_t>(rest.size() / 3);
+    const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
+
+    for (uint32_t highRecall = 0u; highRecall <= 1u; ++highRecall) {
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_MESHLET_KNN, qR, &cfg);
+        cfg.meshlet_high_recall = highRecall;
+        FcdDetector* det = fcd_create(rest.data(), nv, faces.data(), nf, &cfg);
+        CHECK(det != nullptr, "meshlet-knn detector create failed");
+        if (!det) continue;
+
+        const uint32_t ne = fcd_edge_count(det);
+        std::vector<uint32_t> edges(static_cast<size_t>(ne) * 2u);
+        fcd_get_edges(det, edges.data());
+        auto findEdge = [&](uint32_t a, uint32_t b) -> uint32_t {
+            const uint32_t lo = std::min(a, b), hi = std::max(a, b);
+            for (uint32_t ei = 0u; ei < ne; ++ei) {
+                const uint32_t u = edges[ei * 2u], v = edges[ei * 2u + 1u];
+                if (std::min(u, v) == lo && std::max(u, v) == hi) return ei;
+            }
+            return UINT32_MAX;
+        };
+        const uint32_t eQ = findEdge(12u, 13u);
+        const uint32_t eTarget = findEdge(15u, 16u);
+        CHECK(eQ < eTarget && eTarget < ne, "expected eQ < eTarget in test mesh");
+
+        uint32_t vtCap = 0u, eeCap = 0u;
+        fcd_get_pair_capacity(det, &vtCap, &eeCap);
+        const bool isK8Build = (vtCap >= nv * 8u);
+
+        std::vector<uint32_t> vtV(vtCap), vtF(vtCap), ee0(eeCap), ee1(eeCap);
+        for (int step = 0; step < 4; ++step) {
+            std::vector<float> pos = rest;
+            const float dx = static_cast<float>(step) * 0.0004f;
+            for (uint32_t v = 15u; v <= 17u; ++v) pos[v * 3u] += dx;
+
+            FcdDetectStats st{};
+            CHECK(fcd_detect(det, pos.data(), qR, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &st) == 0,
+                  "meshlet-knn detect failed");
+
+            std::vector<bool> seenVt(static_cast<size_t>(nv) * nf, false);
+            for (uint32_t i = 0u; i < st.vt_count; ++i) {
+                CHECK(vtV[i] < nv && vtF[i] < nf, "invalid VT pair bounds");
+                if (vtV[i] < nv && vtF[i] < nf) {
+                    const size_t key = static_cast<size_t>(vtV[i]) * nf + vtF[i];
+                    CHECK(!seenVt[key], "duplicate VT pair");
+                    seenVt[key] = true;
+                }
+            }
+
+            std::vector<bool> seenEe(static_cast<size_t>(ne) * ne, false);
+            bool foundTarget = false;
+            for (uint32_t i = 0u; i < st.ee_count; ++i) {
+                CHECK(ee0[i] < ee1[i] && ee1[i] < ne, "non-canonical or out-of-bounds EE pair");
+                if (ee0[i] < ne && ee1[i] < ne) {
+                    const size_t key = static_cast<size_t>(ee0[i]) * ne + ee1[i];
+                    CHECK(!seenEe[key], "duplicate EE pair");
+                    seenEe[key] = true;
+                    if (ee0[i] == eQ && ee1[i] == eTarget) foundTarget = true;
+                }
+            }
+
+            if (isK8Build) {
+                CHECKF(foundTarget, "K=8 meshlet-knn missed upper-slot VT->EE pair (%u, %u) at step %d (high=%u)",
+                       eQ, eTarget, step, highRecall);
+            } else {
+                CHECKF(!foundTarget, "K=4 meshlet-knn unexpectedly seeded (%u, %u) without upper VT slots at step %d",
+                       eQ, eTarget, step);
+            }
+        }
+        fcd_destroy(det);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1019,6 +1117,7 @@ int main() {
     testMeshletQueryRadiusIncreaseAndCapture();
     testMeshletApproachingSheetsNoTunneling();
     testMeshletVtUniqueAfterRediscovery();
+    testMeshletK8UpperSlotVtToEeSeeding();
     testMultiGpuDeviceIsolation();
     testFoundCountsExceedASmallPairCapacity();
     testSharedWorlds();

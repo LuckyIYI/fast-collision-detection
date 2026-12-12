@@ -169,4 +169,81 @@ final class MeshletKnnTests: XCTestCase {
         XCTAssertGreaterThan(res.vtV.count, 0, "Switching back to meshlet-knn must reset stale temporal state")
         XCTAssertGreaterThan(res.ee0.count, 0, "Switching back to meshlet-knn must reset stale temporal state")
     }
+
+    func testK8UpperSlotVtSeedsEeDiscoveryAndReuse() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        // Query edge eQ (low edge ID) has 4 closer blocker triangles (faces 0..3 at z = 2..5mm < r = 10mm)
+        // whose edge IDs are all < eQ, filling VT slots 0..3 of eQ's endpoints without seeding (eQ, eTarget).
+        // A 5th triangle (face 5 at z = 6.5mm < r) carries opposing crossing edge eTarget > eQ and lands in
+        // VT slot 4, while eTarget's own endpoints are > r from face 4 so reverse scatter cannot mask eQ.
+        let qR: Float = 0.010
+        let rest: [Float] = [
+            // Faces 0..3: 4 closer triangles at z = 2, 3, 4, 5 mm (edges 0..11)
+            -0.0060, -0.0060, 0.0020,   0.0060, -0.0060, 0.0020,   0.0000,  0.0080, 0.0020,
+            -0.0060, -0.0060, 0.0030,   0.0060, -0.0060, 0.0030,   0.0000,  0.0080, 0.0030,
+            -0.0060, -0.0060, 0.0040,   0.0060, -0.0060, 0.0040,   0.0000,  0.0080, 0.0040,
+            -0.0060, -0.0060, 0.0050,   0.0060, -0.0060, 0.0050,   0.0000,  0.0080, 0.0050,
+            // Face 4: query triangle carrying eQ = (12, 13) along Y at z = 0 (edges 12..14)
+             0.0000, -0.0030, 0.0000,   0.0000,  0.0030, 0.0000,   0.0000,  0.0000, -0.0080,
+            // Face 5: 5th triangle carrying opposing crossing edge eTarget = (15, 16) at z = 6.5 mm (edges 15..17)
+            -0.0085,  0.0000, 0.0065,   0.0085,  0.0000, 0.0065,   0.0000,  0.0080,  0.0135,
+        ]
+        let faces: [UInt32] = [
+             0,  1,  2,
+             3,  4,  5,
+             6,  7,  8,
+             9, 10, 11,
+            12, 13, 14,
+            15, 16, 17,
+        ]
+        let mesh = CollisionMesh(restPositions: rest, faces: faces)
+
+        func edgeId(_ a: UInt32, _ b: UInt32) -> UInt32 {
+            let lo = min(a, b), hi = max(a, b)
+            for ei in 0..<mesh.edgeCount {
+                let u = mesh.edges[ei * 2], v = mesh.edges[ei * 2 + 1]
+                if min(u, v) == lo && max(u, v) == hi { return UInt32(ei) }
+            }
+            fatalError("Missing edge (\(a), \(b))")
+        }
+        let eQ = edgeId(12, 13)
+        let eTarget = edgeId(15, 16)
+        XCTAssertLessThan(eQ, eTarget)
+        for blockerFace in 0..<4 {
+            for k in 0..<3 {
+                XCTAssertLessThanOrEqual(mesh.faceEdges[blockerFace * 3 + k], eQ)
+            }
+        }
+
+        // At K=4, slots 0..3 hold only faces 0..3 (edges <= eQ), so (eQ, eTarget) cannot be seeded.
+        let k4Engine = try FastCollisionEngine(
+            device: device, mesh: mesh,
+            config: CollisionConfig(backend: .meshletKnn, queryRadius: qR, maxVtPairs: 256, maxEePairs: 256, stTopK: 4)
+        )
+        let k4Res = k4Engine.detect(positions: rest, queryRadius: qR)
+        XCTAssertFalse(zip(k4Res.ee0, k4Res.ee1).contains { $0 == eQ && $1 == eTarget })
+
+        for highRecall in [false, true] {
+            let config = CollisionConfig(
+                backend: .meshletKnn,
+                queryRadius: qR,
+                maxVtPairs: 256,
+                maxEePairs: 256,
+                meshletHighRecall: highRecall,
+                stTopK: 8
+            )
+            let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+            for step in 0..<4 {
+                var pos = rest
+                // Sub-CFL rigid shift of face 5 (< 0.45 * qR) so steps 1..3 stay on the reuse path.
+                let dx = Float(step) * 0.0004
+                for v in 15...17 {
+                    pos[v * 3] += dx
+                }
+                let res = engine.detect(positions: pos, queryRadius: qR)
+                let found = zip(res.ee0, res.ee1).contains { $0 == eQ && $1 == eTarget }
+                XCTAssertTrue(found, "Expected K=8 upper-slot VT->EE pair (\(eQ), \(eTarget)) at step \(step), highRecall=\(highRecall)")
+            }
+        }
+    }
 }
