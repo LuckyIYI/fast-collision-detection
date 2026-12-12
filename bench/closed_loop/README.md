@@ -96,6 +96,17 @@ python bench/closed_loop/closed_loop.py --device cuda:0 --scene crumple --n 64 \
     --frames 60 --warp-k 8 --arm warp-hash warp-frontier warp-meshlet warp-meshlet-high
 ```
 
+To compare eight and sixteen triangles per vertex with eight targets per edge,
+run this command with and without `--warp-vt-k 16`. The override requires
+`--warp-k 8` and supports only `warp-hash` and `warp-frontier`. The output
+records the override as `warp_vt_k`. Repeat each run because parallel hash
+insertion can change the trajectory.
+
+```sh
+python bench/closed_loop/closed_loop.py --device cuda:0 --scene crumple --mesh right \
+    --size 0.6 --gap 0.0055 --n 180 --frames 60 --rows 128 --arm warp-hash --warp-k 8 --warp-vt-k 16
+```
+
 For detector throughput alone, build the Suite v3 bridge with
 `bash scripts/build_warp_benchmark.sh` and run
 

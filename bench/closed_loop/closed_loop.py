@@ -86,7 +86,7 @@ def fill_rows(
 class SwappedDetector:
     """Answers the solver's self-contact queries with a fast-collision-detection backend."""
 
-    def __init__(self, solver, model, arm, rounds, warp_k=4):
+    def __init__(self, solver, model, arm, rounds, warp_k=4, warp_vt_k=None):
         self.solver, self.device, self.rounds = solver, model.device, rounds
         self.radius = solver._self_contact_query_radius
         rest, faces = model.particle_q.numpy(), model.tri_indices.numpy()
@@ -96,6 +96,8 @@ class SwappedDetector:
 
             options = ARMS[arm].copy()
             detector = WarpCollisionDetector if options.pop("backend") == "hash" else WarpMeshletCollisionDetector
+            if warp_vt_k is not None:
+                options["vt_k"] = warp_vt_k
             self.det = detector(rest, faces, self.radius, device=self.device, top_k=warp_k, **options)
             self.vt = self.det.vt_query, self.det.vt_target
             self.ee = self.det.ee_query, self.det.ee_target
@@ -396,7 +398,11 @@ class Simulation:
             collision_frequency={SELF_CONTACT: 1} if opt.per_iteration else None,
             collision_frequency_type={SELF_CONTACT: Schedule.ITERATIONS} if opt.per_iteration else None,
         )
-        self.swapped = SwappedDetector(self.solver, model, arm, opt.rounds, getattr(opt, "warp_k", 4)) if ARMS[arm] else None
+        self.swapped = None
+        if ARMS[arm]:
+            self.swapped = SwappedDetector(
+                self.solver, model, arm, opt.rounds, getattr(opt, "warp_k", 4), getattr(opt, "warp_vt_k", None)
+            )
         self.pipeline = newton.CollisionPipeline(model)
         self.contacts = self.pipeline.contacts()
         self.state, self.other, self.control = model.state(), model.state(), model.control()
@@ -486,6 +492,7 @@ def main():
     p.add_argument("--scene", nargs="+", default=list(SCENES), choices=list(SCENES))
     p.add_argument("--arm", nargs="+", default=["newton", "bvh8", "st-knn", "meshlet-high", "meshlet"], choices=list(ARMS))
     p.add_argument("--warp-k", type=int, choices=[4, 8], default=4, help="slot count for pure Warp arms only")
+    p.add_argument("--warp-vt-k", type=int, choices=[16], help="widen VT only for Warp Hash with --warp-k 8")
     p.add_argument("--n", type=int, default=50, help="vertices along each side of a sheet")
     p.add_argument("--size", type=float, default=1.0, help="side of a sheet [m]")
     p.add_argument("--mesh", default="right", choices=["right", "equilateral", "sliver", "graded"], help="triangle shape")
@@ -501,6 +508,9 @@ def main():
     p.add_argument("--tag", default="", help="label for this run, such as _r1")
     p.add_argument("--out", type=Path, default=Path("closed_loop_out"), help="folder for results.jsonl")
     opt = p.parse_args()
+    if opt.warp_vt_k is not None:
+        if opt.warp_k != 8 or not set(opt.arm) <= {"warp-hash", "warp-frontier"}:
+            p.error("--warp-vt-k 16 requires --warp-k 8 and only warp-hash or warp-frontier arms")
     wp.config.quiet = True
     opt.out.mkdir(parents=True, exist_ok=True)
     edge = mean_edge(opt)
@@ -517,6 +527,8 @@ def main():
             result = (measure_time if opt.timing is not None else measure_penetration)(scene, arm, opt)
             if arm.startswith("warp-"):
                 result["warp_k"] = opt.warp_k
+                if opt.warp_vt_k is not None:
+                    result["warp_vt_k"] = opt.warp_vt_k
             with (opt.out / "results.jsonl").open("a") as f:
                 f.write(json.dumps({"scene": scene, "arm": arm, **setup, **result}) + "\n")
             result.pop("penetrations", None)

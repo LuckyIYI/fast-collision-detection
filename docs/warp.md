@@ -36,7 +36,7 @@ Topology is fixed. Pass a positive `stride` to set periodic discovery (Hash defa
 
 ## Contact contract
 
-- Return at most K distinct targets per vertex and per canonical edge owner.
+- By default, return at most K distinct targets per vertex and per canonical edge owner. Hash can also use a wider vertex budget as described below.
 - Preserve original face IDs. Assign undirected edge IDs by first occurrence while visiting faces and their three sides; expose this mapping as `detector.edges`.
 - Emit edge pairs with the smaller original edge ID first.
 - Exclude incident vertex-triangle and edge-edge pairs.
@@ -136,6 +136,20 @@ Validation after rebase completed with **19 tests passed and 5 subtests passed**
 uv run --no-sync pytest -q python/test_fast_collision_warp.py python/test_warp_geometry.py \
     python/test_stknn_ring_exclusion.py python/test_bvh8_edge_topk.py
 ```
+
+## Wider vertex history for dense folds
+
+For pure Warp Hash, use `WarpCollisionDetector(rest, faces, top_k=8, vt_k=16)`
+to retain and emit up to 16 triangles per vertex while keeping eight targets
+per edge. Omitting `vt_k` keeps both widths equal. This is the only unequal
+combination supported. It also works with `frontier=True`.
+
+Allocate downstream buffers using `detector.vt_k` for vertices and
+`detector.top_k` for edges. The extra eight slots cost 128 bytes per vertex
+for two history buffers and the two compact output arrays. The hash bucket
+size and the four triangle seeds per endpoint used by EE stay unchanged.
+Use this option to test whether more vertex contacts help a crowded fold.
+It cannot recover a contact the search never proposes.
 
 ## Matched-width comparisons
 

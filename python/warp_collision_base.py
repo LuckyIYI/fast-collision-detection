@@ -128,9 +128,14 @@ class CollisionMesh:
     # Only a subclass with serial CPU kernels may run on the CPU device.
     cpu_capable = False
 
-    def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda", top_k=4, stride=2, *, _shared=None):
+    def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda", top_k=4, stride=2, *, _shared=None, _vt_k=None):
         if not isinstance(top_k, (int, np.integer)) or top_k not in (4, 8):
             raise ValueError("top_k must be 4 or 8")
+        if _vt_k is None:
+            _vt_k = top_k
+        if not isinstance(_vt_k, (int, np.integer)) or (_vt_k != top_k and (top_k, _vt_k) != (8, 16)):
+            raise ValueError("vt_k must match top_k or be 16 with top_k=8")
+        self.vt_k = int(_vt_k)
         if not isinstance(stride, (int, np.integer)) or not 1 <= stride <= 2**31 - 1:
             raise ValueError("stride must be a positive int32")
         self.stride = int(stride)
@@ -144,7 +149,7 @@ class CollisionMesh:
             raise ValueError("At least one vertex and triangle are required")
         if triangles.min() < 0 or triangles.max() >= len(positions):
             raise ValueError("Face vertex indices must be in range")
-        if max(len(positions), len(triangles)) >= 2**31 // (3 * top_k):
+        if len(positions) * self.vt_k >= 2**31 or max(len(positions), len(triangles)) >= 2**31 // (3 * top_k):
             raise ValueError("Mesh exceeds the int32 contact-buffer capacity")
         query_radius = validate_radius(query_radius)
         self.device = wp.get_device(device)
@@ -183,7 +188,7 @@ class CollisionMesh:
         self.last_radius = wp.zeros(1, dtype=float, device=self.device)
         self.top_k = int(top_k)
         self.counts = wp.zeros(2, dtype=int, device=self.device)
-        self.vt_query = wp.empty(self.top_k * self.vertex_count, dtype=int, device=self.device)
+        self.vt_query = wp.empty(self.vt_k * self.vertex_count, dtype=int, device=self.device)
         self.vt_target = wp.empty_like(self.vt_query)
         self.ee_query = wp.empty(self.top_k * self.edge_count, dtype=int, device=self.device)
         self.ee_target = wp.empty_like(self.ee_query)

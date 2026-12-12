@@ -91,3 +91,45 @@ def test_meshlet_spatial_recovery(k):
         assert d.state.numpy()[2] == expected
         assert np.any((ee[:, 0] == 0) & (ee[:, 1] == 3))
         assert len(np.unique(ee, axis=0)) == len(ee)
+
+
+@pytest.mark.parametrize("top_k, vt_k", [(4, 16), (8, 4), (8, 12), (8, 16.0)])
+def test_invalid_vt_width(top_k, vt_k):
+    with pytest.raises(ValueError, match="vt_k"):
+        WarpCollisionDetector(*layers(), top_k=top_k, vt_k=vt_k)
+
+
+@pytest.mark.parametrize("options", [{}, {"frontier": True}, {"merged_expansion": False}])
+def test_wider_vertex_history(options):
+    points, faces = layers(17)
+    d = WarpCollisionDetector(points, faces, top_k=8, vt_k=16, **options)
+    assert (d.vt_k, d.top_k) == (16, 8)
+    assert (len(d.vt_query), len(d.ee_query)) == (16 * len(points), 8 * len(d.edges))
+    d.encode(d.positions)
+    wp.synchronize()
+    with wp.ScopedCapture() as capture:
+        d.encode(d.positions)
+    d.reset()
+
+    # One target per other layer. Exercising all 16 slots deterministically
+    # avoids relying on hash bucket order to find the most distant layers.
+    history = d.previous_vt.numpy()
+    history[1, 0, :] = np.arange(1, 17)
+    d.previous_vt.assign(history)
+    wp.capture_launch(capture.graph)
+    vt, ee = d.pairs()
+    np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == 0, 1]), np.arange(1, 17))
+    for pairs, limit in ((vt, 16), (ee, 8)):
+        assert len(np.unique(pairs, axis=0)) == len(pairs)
+        assert np.bincount(pairs[:, 0]).max(initial=0) <= limit
+    assert np.all(ee[:, 0] < ee[:, 1])
+
+    # Cached far layers must drop out on graph replay with new positions.
+    points[3 * 9:, 2] += .1
+    d.positions.assign(points)
+    wp.capture_launch(capture.graph)
+    vt, _ = d.pairs()
+    np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == 0, 1]), np.arange(1, 9))
+    d.reset()
+    assert np.all(d.previous_vt.numpy() == -1)
+    assert np.all(d.previous_ee.numpy() == -1)
