@@ -153,6 +153,14 @@ The NeDO builds emit both EE orientations and are unsuitable for this comparison
 The report records K and uses width-specific recall keys. The historical
 tables above measure Top-4.
 
+At K8, Warp Meshlet uses up to eight VT candidates from each endpoint
+and virtual sample to seed EE discovery and reuse. During VT reuse, it
+snapshots the surviving faces before expanding neighbors. Slots 4–7
+contribute up to three neighbors each for non-local faces. A face is
+local if it touches the query vertex’s one-ring, or for a virtual sample,
+if at least two face vertices are in the union of the endpoint rings.
+The output width and crease filter stay the same.
+
 ### Increase candidate coverage at K8
 
 Pass `retain_vt_candidates=True` to `WarpCollisionDetector` with `top_k=8`

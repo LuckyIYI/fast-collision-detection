@@ -723,6 +723,19 @@ def _build_meshlet_warp_topology(rest_positions, faces, edges, query_radius):
 
 
 @wp.func
+def ms_local_face(is_virt: bool, ring0: Ring, ring1: Ring, fv: wp.vec4i):
+    a, b, c = fv[0], fv[1], fv[2]
+    if not is_virt:
+        return ring_contains(ring0, a) or ring_contains(ring0, b) or ring_contains(ring0, c)
+    count = (
+        int(ring_contains(ring0, a) or ring_contains(ring1, a))
+        + int(ring_contains(ring0, b) or ring_contains(ring1, b))
+        + int(ring_contains(ring0, c) or ring_contains(ring1, c))
+    )
+    return count >= 2
+
+
+@wp.func
 def ms_eval_tri8(
     u0: int,
     u1: int,
@@ -768,18 +781,8 @@ def ms_eval_tri8(
     d2 = triangle_distance_squared(p, pa, pb, pc)
     if d2 >= dists[7]:
         return ids, dists
-    if d2 >= CREASE_SQUARED:
-        if not is_virt:
-            if ring_contains(ring0, a) or ring_contains(ring0, b) or ring_contains(ring0, c):
-                return ids, dists
-        else:
-            loc_cnt = (
-                int(ring_contains(ring0, a) or ring_contains(ring1, a))
-                + int(ring_contains(ring0, b) or ring_contains(ring1, b))
-                + int(ring_contains(ring0, c) or ring_contains(ring1, c))
-            )
-            if loc_cnt >= 2:
-                return ids, dists
+    if d2 >= CREASE_SQUARED and ms_local_face(is_virt, ring0, ring1, fv):
+        return ids, dists
     return insert_contact8(ids, dists, cand_slot, d2)
 
 
@@ -1018,16 +1021,22 @@ def ms_warp_reuse_vt_k8_kernel(
                 if s1 >= 0:
                     ids, dists = ms_eval_tri8(u0, u1, True, p, ring0, ring1, s1, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
 
-        surv = wp.vec4i(ids[0], ids[1], ids[2], ids[3])
-        for j in range(4):
-            s = ms_select4(surv, j)
-            if s >= 0:
-                fa = face_adj4[s]
-                for m in range(4):
-                    nf = ms_select4(fa, m)
-                    if nf < 0:
-                        break
-                    ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
+        # Snapshot all seeds before the lower half can evict upper entries.
+        # A local face can survive only inside the crease distance.
+        survivors = ids  # Separate assignment makes Warp copy the vector before the loop.
+        check_local = dists[4] < CREASE_SQUARED
+        for j in range(8):
+            s = ms_select8(survivors, j)
+            if s < 0 or dists[7] <= 0.0:
+                break
+            if j >= 4 and check_local and ms_local_face(is_virt, ring0, ring1, slot_faces[s]):
+                continue
+            fa = face_adj4[s]
+            for m in range(wp.where(j < 4, 4, 3)):
+                nf = ms_select4(fa, m)
+                if nf < 0:
+                    break
+                ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
 
         vt_prev[new_phase, rv] = ids
 
@@ -1100,35 +1109,36 @@ def ms_warp_ee_k8_kernel(
                 ee_rev[edge_id, old_phase * 4 + k] = -1
                 ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, h, positions, edges, ids, dists, ee_rev, 0, False)
 
-        vt0_all = vt_prev[new_phase, u0]
-        vt1_all = vt_prev[new_phase, u1]
-        vt0 = wp.vec4i(vt0_all[0], vt0_all[1], vt0_all[2], vt0_all[3])
-        vt1 = wp.vec4i(vt1_all[0], vt1_all[1], vt1_all[2], vt1_all[3])
+        # Endpoint and virtual-sample VT lists are sorted and compact.
+        # Use both halves on discovery and reuse, stopping at the first hole.
+        vt0 = vt_prev[new_phase, u0]
+        vt1 = vt_prev[new_phase, u1]
         vspan = edge_virt_span[edge_id]
-        v_base = v_count + vspan[0]
-        v_cnt = vspan[1]
-        f_lim = wp.where(is_disc or high_recall, 4, 2)
-        total_q = 2 + v_cnt
-        for qi in range(total_q):
+        for qi in range(2 + vspan[1]):
             vts = vt0
             if qi == 1:
                 vts = vt1
             elif qi >= 2:
-                vs = vt_prev[new_phase, v_base + (qi - 2)]
-                vts = wp.vec4i(vs[0], vs[1], vs[2], vs[3])
-            for fj in range(f_lim):
-                f_slot = ms_select4(vts, fj)
+                vts = vt_prev[new_phase, v_count + vspan[0] + (qi - 2)]
+            for fj in range(8):
+                f_slot = ms_select8(vts, fj)
                 if f_slot < 0:
-                    continue
-                if qi == 1 and (f_slot == vt0[0] or f_slot == vt0[1] or f_slot == vt0[2] or f_slot == vt0[3]):
+                    break
+                if qi == 1 and (f_slot == vt0[0] or f_slot == vt0[1] or f_slot == vt0[2] or f_slot == vt0[3]
+                                or f_slot == vt0[4] or f_slot == vt0[5] or f_slot == vt0[6] or f_slot == vt0[7]):
                     continue
                 fe = slot_face_edges[f_slot]
-                do_scat = (is_disc or high_recall) and fj <= 1
+                # Offset the upper half by two so its first two reverse hints
+                # do not compete with the corresponding lower-half hints.
+                rank = fj & 3
+                do_scat = (is_disc or high_recall) and rank <= 1
                 if fe[3] <= edge_id and not do_scat:
                     continue
+                hint = edge_id + qi + rank + (fj >> 2) * 2 + step
                 for k in range(3):
                     cand = ms_select4(fe, k)
-                    ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, new_phase * 4 + ((edge_id + qi + fj + k + step) & 3), do_scat)
+                    ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand,
+                        positions, edges, ids, dists, ee_rev, new_phase * 4 + ((hint + k) & 3), do_scat)
 
         adj_e = edge_adj4[edge_id]
         sec_slot = 1 + (step % 3)

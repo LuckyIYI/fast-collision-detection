@@ -160,3 +160,42 @@ def test_meshlet_mask_boundaries(k):
     for vertex in faces[query]:
         assert set(vt[vt[:, 0] == vertex, 1]) == {last, tail}
     assert len(np.unique(ee, axis=0)) == len(ee)
+
+
+@pytest.mark.parametrize("blockers", [4, 7])
+def test_meshlet_upper_vt_seeds_ee(blockers):
+    # As in #211, the closer faces all have edge IDs below the query.
+    # The only eligible crossing edge is on the fifth or eighth face.
+    points = [(x, y, .002 + .0005 * i) for i in range(blockers)
+              for x, y in [(-.006, -.006), (.006, -.006), (0, .008)]]
+    points += [(0, -.003, 0), (0, .003, 0), (0, 0, -.008),
+               (-.0085, 0, .0065), (.0085, 0, .0065), (0, .008, .0135)]
+    points = np.array(points, np.float32)
+    faces = np.arange(len(points), dtype=np.int32).reshape(-1, 3)
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=.01, top_k=8)
+    q = 3 * blockers
+    for discovery in (1, 0):
+        # Isolate VT seeding from all previous EE and reverse hints.
+        d.ee_prev.fill_(-1)
+        d.ee_rev.fill_(-1)
+        vt, ee = d.detect(points)
+        assert d.state.numpy()[2] == discovery
+        assert vt[vt[:, 0] == q, 1].tolist()[-1] == blockers + 1
+        assert np.count_nonzero((ee[:, 0] == q) & (ee[:, 1] == q + 3)) == 1
+
+
+def test_meshlet_upper_vt_survivor_expansion():
+    # Expanding the first seed inserts face 9 and evicts the eighth seed.
+    # Its neighbor (face 10) must still be visited using the original snapshot.
+    points, faces = layers(9)
+    points = np.vstack((points, np.array([[0, 0, .0001], [0, 0, .00015]], np.float32)))
+    faces = np.vstack((faces, np.array([[3, 4, 27], [24, 25, 28]], np.int32)))
+    d = WarpMeshletCollisionDetector(points, faces, top_k=8)
+    d.detect(points)
+    old = np.full_like(d.vt_prev.numpy(), -1)
+    to_slot = np.argsort(d.slot_faces.numpy()[:, 3])
+    old[0, 0] = to_slot[1:9]
+    d.vt_prev.assign(old)
+    vt, _ = d.detect(points)
+    assert d.state.numpy()[2] == 0
+    assert set(vt[vt[:, 0] == 0, 1]) == {1, 2, 3, 4, 5, 6, 9, 10}
