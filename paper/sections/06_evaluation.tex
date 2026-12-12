@@ -619,3 +619,50 @@ With 8,192 vertices, \STNCMeshlet{} reaches 90.9k and fast \STNCHash{} 89.3k, ag
   \Description{Batch time grows with world count. Throughput rises fastest for the first few worlds. Hash leads at 2,048 vertices per world and meshlets lead at 8,192 vertices at the largest batch.}
   \label{fig:multi-env}
 \end{figure*}
+
+\subsection{Topology-Free 3D Particle Queries and Density--\texorpdfstring{$K$}{K} Saturation}
+\label{sec:particles}
+
+To test \STNC{} without a rest-pose triangle manifold, we benchmark a standalone Metal and CUDA 3D particle detector (\path{bench/particles}) against a counting-sort exact grid hash and an independent exact CPU spatial-hash oracle.
+Without a static surface graph, no Wing Lemma holds; instead, 2-hop propagation over the dynamic cache graph $C_{t-1}(C_{t-1}(i)) \cup R_{t-1}(i)$ plays the role of local NN-Descent search~\cite{dong2011nndescent,ootomo2024cagra} inside connected clouds, while periodic or CFL-gated ($0.45r$) rotating $2r$ spatial-hash reseeding bridges disjoint clusters approaching across empty space.
+We compare two reseeding modes: an exact $2\times 2\times 2$ octant probe every $s=4$ substeps (\code{octant s=4}, 8 cells vs.\ 27 in exact grid hash) and a single-cell rotating probe every $s=2$ substeps (\code{1-cell s=2}), alongside two ablations that disable periodic reseeding after step~0 (\code{init-only}) or reverse-hint scatter (\code{no-rev}).
+
+Table~\ref{tab:particles} (top) sums median-of-5 GPU ms/step across four dynamic 32K--64K particle trajectories at $K=8$: \emph{32K Shearing Clouds} ($\bar{d}=9.4$), \emph{32K Colliding Clusters} ($\bar{d}=13.3$, two disjoint 3D balls closing across a $2.5r$ gap), \emph{32K Swirling Vortex} ($\bar{d}=6.1$), and \emph{64K Dense Granular Pile} ($\bar{d}=7.2$), with \code{Invalid == 0} across all 88 runs on Apple~M5 (Metal) and NVIDIA~RTX~A6000 (CUDA \code{sm\_86}).
+Both \code{1-cell s=2} ($2.33\times$ M5 / $2.26\times$ A6000) and \code{octant s=4} ($1.90\times$ / $1.95\times$) reach $99.95$--$99.96\%$ mean critical recall ($d<r/2$) and $99.63$--$99.80\%$ single-step Top-8 recall.
+The ablations isolate each operator's role: \code{init-only} retains $99.2$--$99.99\%$ critical recall on the three connected clouds via 2-hop cache-graph walks alone, but drops to \textbf{0.00\%} inter-cluster critical recall on \emph{32K Colliding Clusters} because no initial graph bridge spans the void (periodic reseeding recovers $95.59\%$ on M5 and $96.50\%$ on A6000 at $3.08$--$3.24\times$ speedup).
+Removing reverse hints ($R_{t-1}$) lowers \emph{32K Colliding Clusters} critical recall from $99.82\%$ to $86.71\%$ on M5 ($99.85\% \to 92.87\%$ on A6000).
+
+Table~\ref{tab:particles} (bottom) sweeps local packing density $\bar{d}(r) \in [2.0, 29.7]$ against $K \in \{4,8,16,32\}$ on 32{,}768 moving 3D particles (\code{octant s=4}).
+Three regimes emerge cleanly across both GPUs:
+(i)~\emph{Non-saturated} ($K \ge \bar{d}(r)$): critical recall holds at $99.6$--$99.95\%$;
+(ii)~\emph{3D $K$-saturation} ($\bar{d}(r) > K$): even exact Top-$K$ search saturates near $K/\bar{d}(r)$ all-pairs coverage ($13.5\%$ at $\bar{d}=29.7, K=4$), while scaling $K$ to $16$--$32$ restores $97.0$--$98.4\%$ critical recall at $1.38$--$2.49\times$ speedup over exact grid hash; and
+(iii)~\emph{Sub-percolation} ($\bar{d}=2.0 < \bar{d}_c \approx 4.5$): isolated pairs lack 2-hop paths between hash steps, limiting single-step outer-shell Top-$K$ recall to $88.7\%$ while 3-step critical recall stays at $99.6$--$99.7\%$.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Topology-free 3D particle \STNC{} on Apple~M5 (Metal) and NVIDIA~RTX~A6000 (CUDA \code{sm\_86}, contributor-measured; \code{bench/particles}).} \emph{Top:} sum of median-of-5 GPU ms/step and mean recall over four dynamic 32K--64K particle trajectories at $K=8$, plus inter-cluster critical recall on \emph{32K Colliding Clusters}. \emph{Bottom:} selected rows of the 24-cell packing density $\bar{d}(r) \times K$ saturation sweep on 32{,}768 particles (\code{octant s=4} vs.\ exact grid hash; full tables in \code{bench/particles/results}). \code{Invalid == 0} on every row.}
+  \label{tab:particles}
+  \small
+  \setlength{\tabcolsep}{3.4pt}
+  \begin{tabular}{@{}lrrrrrrr@{}}
+    \toprule
+    \textbf{4-Scene Summary ($K=8$, 32K--64K particles)} & \textbf{M5 ms} & \textbf{M5 Spd.} & \textbf{A6000 ms} & \textbf{A6000 Spd.} & \textbf{Avg Top-8} & \textbf{Avg Crit} & \textbf{Coll.\ Inter-Clust.} \\
+    \midrule
+    \code{grid-hash} (exact) & \textbf{3.306} & 1.00$\times$ & \textbf{0.971} & 1.00$\times$ & 100.00\% & 100.00\% & 99.97\% \\
+    \STNC{} (\code{octant s=4}) & \textbf{1.744} & 1.90$\times$ & \textbf{0.497} & 1.95$\times$ & 99.76--99.80\% & 99.95--99.96\% & 95.59--96.50\% \\
+    \STNC{} (\code{1-cell s=2}) & \textbf{1.419} & 2.33$\times$ & \textbf{0.431} & 2.26$\times$ & 99.63--99.69\% & 99.95--99.96\% & 92.04--93.48\% \\
+    \STNC{} (\code{init-only}, no reseed) & \textbf{1.223} & 2.70$\times$ & \textbf{0.381} & 2.55$\times$ & 97.15--97.44\% & 98.59--98.76\% & \textbf{0.00\%} \\
+    \STNC{} (\code{octant s=4}, no $R_{t-1}$) & \textbf{1.587} & 2.08$\times$ & \textbf{0.452} & 2.15$\times$ & 95.80--97.79\% & 95.65--97.81\% & 80.57--86.79\% \\
+    \midrule
+    \textbf{Density $\times K$ Sweep (32K Box, \code{octant s=4})} & \textbf{Actual $\bar{d}(r)$} & \textbf{$K$} & \textbf{M5 Spd.} & \textbf{A6000 Spd.} & \textbf{Crit ($<0.5r$)} & \textbf{All (Exact $K$)} & \textbf{All (\STNC{})} \\
+    \midrule
+    Sub-percolation ($\bar{d} < \bar{d}_c$) & 2.0 & 4 & 2.54$\times$ & 2.76$\times$ & 99.62--99.68\% & 96.1--96.3\% & 85.5--85.6\% \\
+    Matched budget ($K \approx \bar{d}$) & 7.6 & 8 & 1.45$\times$ & 1.63$\times$ & 99.88--99.89\% & 87.2--87.5\% & 84.1--84.3\% \\
+    Headroom ($K > \bar{d}$) & 11.4 & 16 & 1.49$\times$ & 1.60$\times$ & 99.78\% & 98.1--98.3\% & 90.9--91.4\% \\
+    Saturated ($K \ll \bar{d}$) & 18.8 & 4 & 2.97$\times$ & 3.19$\times$ & 88.24--88.49\% & 21.3\% & 21.2--21.3\% \\
+    Heavy saturation ($K \ll \bar{d}$) & 29.7 & 4 & 4.03$\times$ & 4.04$\times$ & 76.05--76.09\% & 13.5\% & 13.4--13.5\% \\
+    Mitigated by scaling $K$ & 29.7 & 16 & 2.41$\times$ & 2.49$\times$ & 97.03--97.04\% & 53.6\% & 52.6--53.1\% \\
+    Mitigated by scaling $K$ & 29.7 & 32 & 1.76$\times$ & 1.38$\times$ & 98.29--98.42\% & 94.3\% & 79.5--80.9\% \\
+    \bottomrule
+  \end{tabular}
+\end{table*}

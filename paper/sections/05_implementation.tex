@@ -15,9 +15,10 @@ It expands one EE seed, choosing the runner-up when available if the same neares
 Table~\ref{tab:pareto}'s \code{fast, s=6} row predates these changes.
 
 \paragraph{\STNCMeshlet{} (code backend \code{meshlet-knn}).}
-This backend groups primitives into spatially coherent $\le 32\text{F}/\le 32\text{V}$ meshlets (\code{MeshletKnn.metal}, \code{meshlet\_knn.cu}, \code{meshlet\_knn\_warp.py}).
-It runs two-level FP16 \code{SuperBox32}/\code{MeshletBox32} broadphase discovery every $s=6$ substeps (or on a $0.45r$ GPU CFL trigger), and rechecks the cached targets in between.
-Compile-time \code{meshletHighRecall} adds reverse hints, 8-neighbor SoA edge Graph-JFA, and opposite-crease seeds for the high-recall preset.
+This backend groups primitives into spatially coherent $\le 32\text{F}/\le 32\text{V}$ meshlets (\code{MeshletKnn.metal}, \code{meshlet\_knn.cu}, \code{meshlet\_knn\_warp.py}), following cluster-level GPU bounding hierarchies~\cite{benthin2023micropoly,barczak2024dgf}.
+It runs two-level FP16 \code{SuperBox32}/\allowbreak\code{MeshletBox32} broadphase discovery relative to a per-step FP32 origin every $s=6$ substeps (or on a $0.45r$ GPU CFL trigger), and rechecks the cached targets in between.
+Compile-time specialization (\code{MS\_HIGH\_RECALL} in Metal; \code{template<bool>} in CUDA) keeps the default Tier-3 fast path (\code{s=6}) free of extra topology allocations and register overhead, while the Tier-2 preset (\code{s=6, high}) enables continuous reuse-step reverse-hint scatter (including empty-edge scatter from higher-ID layers), split-SoA 8-neighbor edge Graph-JFA (hot 4-wing and cold 4-neighbor arrays), rotating endpoint VT face slots $\{2,3\}$, and 1-ring opposite-crease seeds.
+Both presets compute EE distances in relative coordinates ($\mathbf{r} = \mathbf{p}_1 - \mathbf{p}_2$) with a cross-product fallback when $ae - b^2$ degenerates on near-parallel segments~\cite{lumelsky1985segments,ericson2004rtcd}.
 
 \begin{table*}[t]
   \centering

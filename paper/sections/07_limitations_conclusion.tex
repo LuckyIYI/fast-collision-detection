@@ -12,7 +12,8 @@ We test abrupt motion, mesh quality and topology changes (\code{bench/failure\_m
 There, EE Top-4 falls to $89.9\%$ for the Tier-3 fast budget, $96.7\%$ for \STNCMeshlet{} and $99.3\%$ for \STNCHash{} at stride~2, while critical recall stays at $99.7\%$ or above and exact BVH8 at $99.9\%$ or above.
 \emph{Topology change.} Adjacency lives in the detector, so tearing or remeshing has no in-place path: the fallback is a fresh \code{fcd\_create}, $8$\,ms at 8K and $31$\,ms at 32K vertices, against $0.1$--$0.3$\,ms per detect, i.e.\ tens to a few hundred substeps of detection.
 \emph{Emitted set.} No backend emits a pair farther than $r$ from its query and no malformed pair appears in any run; \code{bvh8} alone also reports pairs at exactly $d=r$ once $r/h=2$, because its radius test is inclusive where the oracle's $d<r$ is strict.
-% TODO (Coalition, Paper RFC #115): Expand with non-cloth dynamic proximity generalization (SPH particles / point clouds / volumetric meshes).
+\emph{Topology-free 3D particles.} As measured in Section~\ref{sec:particles} (\path{bench/particles}), 2-hop cache-graph propagation maintains $99.2$--$99.99\%$ critical recall on connected particle clouds without a rest mesh, but periodic or CFL-gated reseeding is strictly required to bridge disjoint clusters approaching across empty space ($0.00\%$ inter-cluster recall without it).
+In dense 3D packing where mean active degree $\bar{d}(r)$ exceeds $K$, fixed-$K$ storage hits the fundamental $K/\bar{d}(r)$ all-pairs capacity ceiling even under exact ranking, requiring larger $K$ (e.g., $K=16$--$32$) to preserve critical recall.
 
 \paragraph{Boundary queries.}
 The closed solid boundaries in Section~\ref{sec:rigid-deformable} retain triangle adjacency. The experiments establish neither interior coverage nor solver stability.
