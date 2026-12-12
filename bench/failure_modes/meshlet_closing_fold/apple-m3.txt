@@ -1,0 +1,394 @@
+device=Apple M3 scores=current_hits/window_hits/slots for VT EE critical_VT critical_EE
+scene cold-022 K=4 r_mm=7.5 mean_h_mm=7.3975 prescribed_crossing=5+0.3636
+oracle t=0 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=1 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=2 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=3 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=4 gap/r=0.6000 max_dx/r=0.2200 VT=6 EE=9 critical=0/0
+oracle t=5 gap/r=0.1600 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+oracle t=6 gap/r=-0.2800 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+CPU release from=5 empty_gap/r=-0.2800 oracle_gap/r=0.0200
+bvh8 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=1 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=3 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=4 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=5 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+release bvh8 from=5 solved_gap/r=0.0200 crossed=false
+bvh8 t=6 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity bvh8 VT=64 EE=64 dropped=0
+meshlet t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=4 refresh=0 excursion/r=0.2200 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet t=5 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet from=5 solved_gap/r=-0.2800 crossed=true
+meshlet t=6 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet VT=64 EE=64 dropped=0
+meshlet-high t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=4 refresh=0 excursion/r=0.2200 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet-high t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet-high t=5 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet-high from=5 solved_gap/r=-0.2800 crossed=true
+meshlet-high t=6 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet-high VT=64 EE=64 dropped=0
+hash2 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=4 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=5 refresh=0 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+release hash2 from=5 solved_gap/r=0.0200 crossed=false
+hash2 t=6 refresh=1 excursion/r=0.4400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash2 VT=64 EE=64 dropped=0
+hash6-fast t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=4 refresh=0 excursion/r=0.2200 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss hash6-fast t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash6-fast t=5 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release hash6-fast from=5 solved_gap/r=-0.2800 crossed=true
+hash6-fast t=6 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash6-fast VT=64 EE=64 dropped=0
+scene cold-024 K=4 r_mm=7.5 mean_h_mm=7.3975 prescribed_crossing=5+0.1667
+oracle t=0 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=1 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=2 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=3 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=4 gap/r=0.5600 max_dx/r=0.2400 VT=6 EE=9 critical=0/0
+oracle t=5 gap/r=0.0800 max_dx/r=0.2400 VT=6 EE=9 critical=6/9
+oracle t=6 gap/r=-0.4000 max_dx/r=0.2400 VT=6 EE=9 critical=6/9
+CPU release from=5 empty_gap/r=-0.4000 oracle_gap/r=0.0200
+bvh8 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=1 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=3 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=4 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=5 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+release bvh8 from=5 solved_gap/r=0.0200 crossed=false
+bvh8 t=6 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity bvh8 VT=64 EE=64 dropped=0
+meshlet t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=4 refresh=0 excursion/r=0.2400 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet t=5 refresh=1 excursion/r=0.4800 6/6/6 9/9/9 6/6/6 9/9/9
+release meshlet from=5 solved_gap/r=0.0200 crossed=false
+meshlet t=6 refresh=0 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet VT=64 EE=64 dropped=0
+meshlet-high t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=4 refresh=0 excursion/r=0.2400 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet-high t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet-high t=5 refresh=1 excursion/r=0.4800 6/6/6 9/9/9 6/6/6 9/9/9
+release meshlet-high from=5 solved_gap/r=0.0200 crossed=false
+meshlet-high t=6 refresh=0 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet-high VT=64 EE=64 dropped=0
+hash2 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=4 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=5 refresh=0 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+release hash2 from=5 solved_gap/r=0.0200 crossed=false
+hash2 t=6 refresh=1 excursion/r=0.4800 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash2 VT=64 EE=64 dropped=0
+hash6-fast t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=4 refresh=0 excursion/r=0.2400 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss hash6-fast t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash6-fast t=5 refresh=0 excursion/r=0.4800 0/0/6 0/0/9 0/0/6 0/0/9
+release hash6-fast from=5 solved_gap/r=-0.4000 crossed=true
+hash6-fast t=6 refresh=1 excursion/r=0.7200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash6-fast VT=64 EE=64 dropped=0
+scene return-022 K=4 r_mm=7.5 mean_h_mm=7.3975 prescribed_crossing=8+0.3636
+oracle t=0 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=1 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=2 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=3 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=4 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=5 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=6 gap/r=1.0400 max_dx/r=0.2200 VT=0 EE=0 critical=0/0
+oracle t=7 gap/r=0.6000 max_dx/r=0.2200 VT=6 EE=9 critical=0/0
+oracle t=8 gap/r=0.1600 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+oracle t=9 gap/r=-0.2800 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+CPU release from=8 empty_gap/r=-0.2800 oracle_gap/r=0.0200
+bvh8 t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=1 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=2 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=3 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=4 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=5 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=7 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=8 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+release bvh8 from=8 solved_gap/r=0.0200 crossed=false
+bvh8 t=9 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity bvh8 VT=64 EE=64 dropped=0
+meshlet t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=2 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=4 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss meshlet t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet t=8 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet from=8 solved_gap/r=-0.2800 crossed=true
+meshlet t=9 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet VT=64 EE=64 dropped=0
+meshlet-high t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=2 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=4 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss meshlet-high t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet-high t=8 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet-high from=8 solved_gap/r=-0.2800 crossed=true
+meshlet-high t=9 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet-high VT=64 EE=64 dropped=0
+hash2 t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=2 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=4 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss hash2 t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash2 t=8 refresh=1 excursion/r=0.4400 6/6/6 9/9/9 6/6/6 9/9/9
+release hash2 from=8 solved_gap/r=0.0200 crossed=false
+hash2 t=9 refresh=0 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash2 VT=64 EE=64 dropped=0
+hash6-fast t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=2 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=4 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss hash6-fast t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash6-fast t=8 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release hash6-fast from=8 solved_gap/r=-0.2800 crossed=true
+hash6-fast t=9 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash6-fast VT=64 EE=64 dropped=0
+fine K=4 VT=24:72 mean_h_mm=3.1832 closer_local=2 closer_nonlocal=2 excluded_1ring=16 ranked=false
+fine bvh8 refresh=true emitted=false dropped=0
+fine meshlet refresh=true emitted=false dropped=0
+fine meshlet-high refresh=true emitted=false dropped=0
+fine hash2 refresh=true emitted=false dropped=0
+fine hash6-fast refresh=true emitted=false dropped=0
+scene cold-022 K=8 r_mm=7.5 mean_h_mm=7.3975 prescribed_crossing=5+0.3636
+oracle t=0 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=1 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=2 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=3 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=4 gap/r=0.6000 max_dx/r=0.2200 VT=6 EE=9 critical=0/0
+oracle t=5 gap/r=0.1600 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+oracle t=6 gap/r=-0.2800 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+CPU release from=5 empty_gap/r=-0.2800 oracle_gap/r=0.0200
+bvh8 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=1 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=3 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=4 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=5 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+release bvh8 from=5 solved_gap/r=0.0200 crossed=false
+bvh8 t=6 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity bvh8 VT=64 EE=64 dropped=0
+meshlet t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=4 refresh=0 excursion/r=0.2200 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet t=5 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet from=5 solved_gap/r=-0.2800 crossed=true
+meshlet t=6 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet VT=64 EE=64 dropped=0
+meshlet-high t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=4 refresh=0 excursion/r=0.2200 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet-high t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet-high t=5 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet-high from=5 solved_gap/r=-0.2800 crossed=true
+meshlet-high t=6 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet-high VT=64 EE=64 dropped=0
+hash2 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=4 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=5 refresh=0 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+release hash2 from=5 solved_gap/r=0.0200 crossed=false
+hash2 t=6 refresh=1 excursion/r=0.4400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash2 VT=64 EE=64 dropped=0
+hash6-fast t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=4 refresh=0 excursion/r=0.2200 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss hash6-fast t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash6-fast t=5 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release hash6-fast from=5 solved_gap/r=-0.2800 crossed=true
+hash6-fast t=6 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash6-fast VT=64 EE=64 dropped=0
+scene cold-024 K=8 r_mm=7.5 mean_h_mm=7.3975 prescribed_crossing=5+0.1667
+oracle t=0 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=1 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=2 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=3 gap/r=1.0400 max_dx/r=0.0000 VT=0 EE=0 critical=0/0
+oracle t=4 gap/r=0.5600 max_dx/r=0.2400 VT=6 EE=9 critical=0/0
+oracle t=5 gap/r=0.0800 max_dx/r=0.2400 VT=6 EE=9 critical=6/9
+oracle t=6 gap/r=-0.4000 max_dx/r=0.2400 VT=6 EE=9 critical=6/9
+CPU release from=5 empty_gap/r=-0.4000 oracle_gap/r=0.0200
+bvh8 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=1 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=3 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=4 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=5 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+release bvh8 from=5 solved_gap/r=0.0200 crossed=false
+bvh8 t=6 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity bvh8 VT=64 EE=64 dropped=0
+meshlet t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=4 refresh=0 excursion/r=0.2400 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet t=5 refresh=1 excursion/r=0.4800 6/6/6 9/9/9 6/6/6 9/9/9
+release meshlet from=5 solved_gap/r=0.0200 crossed=false
+meshlet t=6 refresh=0 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet VT=64 EE=64 dropped=0
+meshlet-high t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=4 refresh=0 excursion/r=0.2400 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss meshlet-high t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet-high t=5 refresh=1 excursion/r=0.4800 6/6/6 9/9/9 6/6/6 9/9/9
+release meshlet-high from=5 solved_gap/r=0.0200 crossed=false
+meshlet-high t=6 refresh=0 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet-high VT=64 EE=64 dropped=0
+hash2 t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=2 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=4 refresh=1 excursion/r=0.2400 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=5 refresh=0 excursion/r=0.2400 6/6/6 9/9/9 6/6/6 9/9/9
+release hash2 from=5 solved_gap/r=0.0200 crossed=false
+hash2 t=6 refresh=1 excursion/r=0.4800 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash2 VT=64 EE=64 dropped=0
+hash6-fast t=0 refresh=1 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=1 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=2 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=3 refresh=0 excursion/r=0.0000 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=4 refresh=0 excursion/r=0.2400 0/0/6 0/0/9 0/0/0 0/0/0
+first_miss hash6-fast t=4 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash6-fast t=5 refresh=0 excursion/r=0.4800 0/0/6 0/0/9 0/0/6 0/0/9
+release hash6-fast from=5 solved_gap/r=-0.4000 crossed=true
+hash6-fast t=6 refresh=1 excursion/r=0.7200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash6-fast VT=64 EE=64 dropped=0
+scene return-022 K=8 r_mm=7.5 mean_h_mm=7.3975 prescribed_crossing=8+0.3636
+oracle t=0 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=1 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=2 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=3 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=4 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=5 gap/r=0.6000 max_dx/r=0.0000 VT=6 EE=9 critical=0/0
+oracle t=6 gap/r=1.0400 max_dx/r=0.2200 VT=0 EE=0 critical=0/0
+oracle t=7 gap/r=0.6000 max_dx/r=0.2200 VT=6 EE=9 critical=0/0
+oracle t=8 gap/r=0.1600 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+oracle t=9 gap/r=-0.2800 max_dx/r=0.2200 VT=6 EE=9 critical=6/9
+CPU release from=8 empty_gap/r=-0.2800 oracle_gap/r=0.0200
+bvh8 t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=1 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=2 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=3 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=4 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=5 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+bvh8 t=7 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 0/0/0 0/0/0
+bvh8 t=8 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+release bvh8 from=8 solved_gap/r=0.0200 crossed=false
+bvh8 t=9 refresh=1 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity bvh8 VT=64 EE=64 dropped=0
+meshlet t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=2 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=4 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss meshlet t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet t=8 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet from=8 solved_gap/r=-0.2800 crossed=true
+meshlet t=9 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet VT=64 EE=64 dropped=0
+meshlet-high t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=2 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=4 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+meshlet-high t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+meshlet-high t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss meshlet-high t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+meshlet-high t=8 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release meshlet-high from=8 solved_gap/r=-0.2800 crossed=true
+meshlet-high t=9 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity meshlet-high VT=64 EE=64 dropped=0
+hash2 t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=2 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=4 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash2 t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+hash2 t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss hash2 t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash2 t=8 refresh=1 excursion/r=0.4400 6/6/6 9/9/9 6/6/6 9/9/9
+release hash2 from=8 solved_gap/r=0.0200 crossed=false
+hash2 t=9 refresh=0 excursion/r=0.2200 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash2 VT=64 EE=64 dropped=0
+hash6-fast t=0 refresh=1 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=1 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=2 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=3 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=4 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=5 refresh=0 excursion/r=0.0000 6/6/6 9/9/9 0/0/0 0/0/0
+hash6-fast t=6 refresh=1 excursion/r=0.2200 0/0/0 0/0/0 0/0/0 0/0/0
+hash6-fast t=7 refresh=0 excursion/r=0.2200 0/6/6 0/9/9 0/0/0 0/0/0
+first_miss hash6-fast t=7 VT=["0:1", "1:1", "2:1", "3:0", "4:0", "5:0"] EE=["0:3", "0:4", "0:5", "1:3", "1:4", "1:5", "2:3", "2:4", "2:5"]
+hash6-fast t=8 refresh=0 excursion/r=0.4400 0/0/6 0/0/9 0/0/6 0/0/9
+release hash6-fast from=8 solved_gap/r=-0.2800 crossed=true
+hash6-fast t=9 refresh=1 excursion/r=0.6600 6/6/6 9/9/9 6/6/6 9/9/9
+capacity hash6-fast VT=64 EE=64 dropped=0
+fine K=8 VT=24:72 mean_h_mm=3.1832 closer_local=2 closer_nonlocal=2 excluded_1ring=16 ranked=true
+fine bvh8 refresh=true emitted=true dropped=0
+fine meshlet refresh=true emitted=true dropped=0
+fine meshlet-high refresh=true emitted=true dropped=0
+fine hash2 refresh=true emitted=false dropped=0
+fine hash6-fast refresh=true emitted=false dropped=0
+PASS Metal and CPU fold checks
