@@ -1,0 +1,35 @@
+# Directed Point-to-Surface Batching (CUDA)
+
+For probe-based contact or parallel RL rollouts querying external points against a shared target mesh across `W` independent worlds (no EE or target self-contact), use `fcd_create_directed_vt` and `fcd_cuda_encode_directed_vt` in [`cuda/include/fast_collision_cuda.h`](../cuda/include/fast_collision_cuda.h).
+
+Both `FCD_BACKEND_BVH8` and `FCD_BACKEND_MESHLET_KNN` are supported behind the same handle:
+
+- Static target topology (meshlets, face indices, BVH8 skeleton) is built once at setup and shared read-only across all `W` worlds.
+- Per-world FP16 quantization uses world-local bounding boxes so large world spacing never degrades precision.
+- An optional `d_active_queries` byte mask (`uint8_t[W * query_count]`) lets upstream coarse-AABB culling skip distant probes directly in both CFL and reuse passes. Use a coarse hysteresis band (e.g. `2r`) rather than a tight moving cutoff so probes do not flip active/inactive every substep and cancel `s=6` reuse.
+
+## Usage
+
+```c
+#include "fast_collision_cuda.h"
+
+FcdConfig cfg;
+fcd_default_config(FCD_BACKEND_MESHLET_KNN, 0.006f, &cfg);
+FcdDetector* det = fcd_create_directed_vt(
+    rest_target, target_verts, faces, face_count,
+    rest_queries, query_count, world_count, &cfg
+);
+
+// Zero-copy, single-step CUDA Graph capturable (d_active_queries may be NULL):
+fcd_cuda_encode_directed_vt(
+    det, d_target_xyz, d_query_xyz, d_active_queries,
+    0.006f, d_vt_q, d_vt_f, d_counters, 0, stream
+);
+```
+
+Use `FCD_BACKEND_BVH8` when minimal VRAM or large per-step displacements/rapid shear dominate; use `FCD_BACKEND_MESHLET_KNN` (optionally with `d_active_queries`) for peak fine-substep throughput.
+
+## Benchmark & Results
+
+- Benchmark source: [`cuda/bench/directed_vt.cpp`](../cuda/bench/directed_vt.cpp)
+- RTX PRO 6000 Blackwell results (`W = 1..1,024`): [`bench/directed_vt/results/rtx_pro_6000.md`](../bench/directed_vt/results/rtx_pro_6000.md)
