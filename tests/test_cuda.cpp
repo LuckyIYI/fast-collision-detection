@@ -1366,6 +1366,45 @@ void testDirectedVtApproachingMaskAndSingleStepGraph() {
     fcd_destroy(det);
 }
 
+void testDirectedVtRadiusShrinkAndGrow() {
+    // Stationary probe 4 mm above one triangle; consecutive radii 10 -> 1 -> 10 mm
+    // without a reset must return counts [1, 0, 1] for both Meshlet modes.
+    const std::vector<float> targetPos = {
+        -0.02f, -0.02f, 0.0f,
+         0.02f, -0.02f, 0.0f,
+         0.00f,  0.02f, 0.0f,
+    };
+    const std::vector<uint32_t> faces = { 0u, 1u, 2u };
+    const std::vector<float> queryPos = { 0.0f, 0.0f, 0.004f };
+    const float radii[3] = { 0.010f, 0.001f, 0.010f };
+    const uint32_t expected[3] = { 1u, 0u, 1u };
+
+    for (uint32_t highRecall : { 0u, 1u }) {
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_MESHLET_KNN, 0.010f, &cfg);
+        cfg.meshlet_high_recall = highRecall;
+        FcdDetector* det = fcd_create_directed_vt(
+            targetPos.data(), 3u, faces.data(), 1u, queryPos.data(), 1u, 1u, &cfg
+        );
+        CHECKF(det != nullptr, "directed meshlet (high=%u) create failed", highRecall);
+        if (!det) continue;
+
+        uint32_t maxVt = 0u, maxEe = 0u;
+        fcd_get_pair_capacity(det, &maxVt, &maxEe);
+        std::vector<uint32_t> outQ(maxVt), outF(maxVt);
+        for (int s = 0; s < 3; ++s) {
+            FcdDetectStats st{};
+            CHECKF(fcd_detect_directed_vt(det, targetPos.data(), queryPos.data(), radii[s],
+                                          outQ.data(), outF.data(), &st) == 0,
+                   "directed meshlet (high=%u) step %d detect failed", highRecall, s);
+            CHECKF(st.vt_count == expected[s],
+                   "directed meshlet (high=%u) radius %.3f m (step %d): got %u, expected %u",
+                   highRecall, radii[s], s, st.vt_count, expected[s]);
+        }
+        fcd_destroy(det);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1389,6 +1428,7 @@ int main() {
     testDirectedVtValidationAndSwitch();
     testDirectedVtMultiWorldOracleAndFarOffset();
     testDirectedVtApproachingMaskAndSingleStepGraph();
+    testDirectedVtRadiusShrinkAndGrow();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");

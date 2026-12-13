@@ -34,6 +34,7 @@
 
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
+#include "../../bench/directed_vt/oracle_score.hpp"
 
 namespace {
 
@@ -222,7 +223,6 @@ OracleMetrics scoreAgainstOracle(
     float r
 ) {
     const float r2 = r * r;
-    const float critR2 = 0.25f * r2;
     const float cell = r;
     const float invCell = 1.0f / cell;
 
@@ -307,44 +307,11 @@ OracleMetrics scoreAgainstOracle(
             }
             if (hits.empty()) continue;
             std::sort(hits.begin(), hits.end());
-            const auto& rep = reported[gq];
-            const size_t kLim = std::min<size_t>(4u, hits.size());
-            // Allow tie tolerance at the k-th distance boundary.
-            const float kTieD2 = hits[kLim - 1u].first * 1.0005f + 1.0e-10f;
-            for (size_t k = 0u; k < kLim; ++k) {
-                ++m.totalTop4;
-                const uint32_t tf = hits[k].second;
-                const bool found = std::find(rep.begin(), rep.end(), tf) != rep.end();
-                if (found) {
-                    ++hitTop4;
-                } else {
-                    // Check if all reported faces are within tie distance of k-th oracle hit.
-                    if (rep.size() >= 4u) {
-                        bool allAsClose = true;
-                        for (uint32_t rf : rep) {
-                            const uint32_t* tri = &faces[rf * 3u];
-                            const Vec3 a{targetXyz[(w * vCount + tri[0]) * 3u + 0u], targetXyz[(w * vCount + tri[0]) * 3u + 1u], targetXyz[(w * vCount + tri[0]) * 3u + 2u]};
-                            const Vec3 b{targetXyz[(w * vCount + tri[1]) * 3u + 0u], targetXyz[(w * vCount + tri[1]) * 3u + 1u], targetXyz[(w * vCount + tri[1]) * 3u + 2u]};
-                            const Vec3 c{targetXyz[(w * vCount + tri[2]) * 3u + 0u], targetXyz[(w * vCount + tri[2]) * 3u + 1u], targetXyz[(w * vCount + tri[2]) * 3u + 2u]};
-                            if (triDistSq(a, b, c, p) > kTieD2) { allAsClose = false; break; }
-                        }
-                        if (allAsClose) ++hitTop4;
-                    }
-                }
-            }
-            if (hits[0].first < critR2) {
-                ++m.totalCrit;
-                const float bestAllowed = hits[0].first * 1.001f + 1.0e-9f;
-                bool critOk = false;
-                for (uint32_t rf : rep) {
-                    const uint32_t* tri = &faces[rf * 3u];
-                    const Vec3 a{targetXyz[(w * vCount + tri[0]) * 3u + 0u], targetXyz[(w * vCount + tri[0]) * 3u + 1u], targetXyz[(w * vCount + tri[0]) * 3u + 2u]};
-                    const Vec3 b{targetXyz[(w * vCount + tri[1]) * 3u + 0u], targetXyz[(w * vCount + tri[1]) * 3u + 1u], targetXyz[(w * vCount + tri[1]) * 3u + 2u]};
-                    const Vec3 c{targetXyz[(w * vCount + tri[2]) * 3u + 0u], targetXyz[(w * vCount + tri[2]) * 3u + 1u], targetXyz[(w * vCount + tri[2]) * 3u + 2u]};
-                    if (triDistSq(a, b, c, p) <= bestAllowed) { critOk = true; break; }
-                }
-                if (critOk) ++hitCrit;
-            }
+            const auto qm = fcd_directed_oracle::scoreQueryTopK(hits, reported[gq], r);
+            m.totalTop4 += qm.totalTop4;
+            hitTop4     += qm.hitTop4;
+            m.totalCrit += qm.totalCrit;
+            hitCrit     += qm.hitCrit;
         }
     }
     m.critRecall = m.totalCrit ? (100.0 * hitCrit / m.totalCrit) : 100.0;

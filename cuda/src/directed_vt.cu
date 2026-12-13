@@ -1546,9 +1546,9 @@ __global__ void dvt_ms_advance_state_kernel(
     DvtWorldState& ws = worldStates[w];
     const uint32_t didDisc = ws.doDisc[ws.step & 1u];
     ws.step = ws.step + 1u;
+    ws.lastRadiusSqBits = curRadiusSqBits;
     if (didDisc != 0u) {
         ws.sinceDisc = 0u;
-        ws.lastRadiusSqBits = curRadiusSqBits;
     } else {
         ws.sinceDisc = ws.sinceDisc + 1u;
     }

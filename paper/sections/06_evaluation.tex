@@ -687,18 +687,20 @@ In production multi-body contact solvers---such as probe-sampled deformable mani
 To quantify the impact of eliminating unused EE/self work and world packing, we benchmark a synthetic multi-environment scene (\code{cuda/bench/directed\_vt.cpp}, results in \code{bench/directed\_vt/results/rtx\_pro\_6000.md}) consisting of a $45\times 45$ deformable target surface ($2{,}025$ vertices, $3{,}872$ triangles) queried by $6{,}400$ external probes on a curved upper shell ($r = 6$\,mm, $41.1\%$ within a $2r$ hysteresis-buffered coarse AABB band) over 24 substeps across $W \in \{1, 32, 128, 1{,}024\}$ worlds with distinct per-world phases and world offsets on an RTX~PRO~6000 Blackwell (Table~\ref{tab:directed-vt}).
 We test two motion regimes: fine-substep contact ($\approx 0.06r$/step, exercising the full $s=6$ reuse cycle) and fast lateral shear ($\approx 0.18r$/step, triggering frequent per-world CFL resets).
 
-Packing probes and worlds into mega-meshes through the general self-collision API (\code{general-bvh8} and \code{general-meshlet}, excluding host packing overhead) becomes a severe bottleneck at scale: at $W=1{,}024$ ($6.55\text{M}$ probes/step), \code{general-bvh8} takes $6.895$\,ms ($879.5$\,MiB) and \code{general-meshlet} degrades to $10.339$\,ms ($915.5$\,MiB) because spatial world-packing forces cross-world \code{SuperBox32} scans and workspace chunking wipes its temporal cache.
-Switching to the directed world-batched path eliminates both bottlenecks while preserving $100.00\%$ critical recall ($<0.5r$), $99.95$--$100.00\%$ Top-4 recall, and zero illegal pairs against an exact CPU spatial-hash oracle at $W \in \{1, 32\}$.
-At $W=1{,}024$, \code{directed-bvh8} drops to $0.676$\,ms ($0.66\,\mu\text{s}$/world, $10.2\times$ faster than \code{general-bvh8}) and cuts detector memory by $7.5\times$ ($116.5$\,MiB) through shared read-only topology.
-\code{directed-meshlet} ($s=6$) achieves a $15.1\times$ speedup over \code{general-meshlet} ($0.684$\,ms at $W=1{,}024$) and leads \code{directed-bvh8} by $1.45$--$1.65\times$ at $W \in \{1, 32, 128\}$ ($0.030$, $0.040$, and $0.086$\,ms).
-Pairing \code{directed-meshlet} with an upstream coarse-AABB active mask skips inactive probes directly in both CFL and reuse passes, reaching $0.609$\,ms at $W=1{,}024$ ($0.60\,\mu\text{s}$/world, $1.64\text{M}$ world-steps/s, $11.3\times$ faster than \code{general-bvh8} and $17.0\times$ faster than \code{general-meshlet}).
+Packing probes and worlds into mega-meshes through the general self-collision API (\code{general-bvh8} and \code{general-meshlet}, excluding host packing overhead) becomes a severe bottleneck at scale: at $W=1{,}024$ ($6.55\text{M}$ probes/step), \code{general-bvh8} takes $6.838$\,ms ($879.5$\,MiB) and \code{general-meshlet} degrades to $10.280$\,ms ($915.5$\,MiB) because spatial world-packing forces cross-world \code{SuperBox32} scans and workspace chunking wipes its temporal cache.
+Switching to the directed world-batched path eliminates both bottlenecks.
+Unlike Suite~v3's 3-substep temporal window, the directed benchmark scores \emph{single-step} VT recall on each step (averaged over steps 18--23, one full $s=6$ cycle) using distinct tie-group matching over every Top-4 slot and every critical Top-4 slot ($d < r/2$): all directed rows achieve $100.00\%$ critical and $100.00\%$ Top-4 recall in the sub-CFL regime, $99.96$--$100.00\%$ critical and $99.95$--$100.00\%$ Top-4 recall under fast shear, and zero illegal pairs at $W \in \{1, 32\}$.
+At $W=1{,}024$, \code{directed-bvh8} drops to $0.673$\,ms ($0.66\,\mu\text{s}$/world, a $10.2\times$ end-to-end speedup over the packed general self-collision API for this directed workload) and cuts detector memory by $7.5\times$ ($116.5$\,MiB) through shared read-only topology.
+\code{directed-meshlet} ($s=6$) achieves a $15.1\times$ end-to-end speedup over packed \code{general-meshlet} ($0.680$\,ms at $W=1{,}024$) and leads \code{directed-bvh8} by $1.44$--$1.63\times$ at $W \in \{1, 32, 128\}$ ($0.030$, $0.040$, and $0.086$\,ms).
+These speedups reflect the combined effect of omitting unused EE/self work, sharing read-only topology, and retaining per-world cache state rather than isolated traversal speed.
+Pairing \code{directed-meshlet} with an upstream coarse-AABB active mask skips inactive probes directly in both CFL and reuse passes, reaching $0.605$\,ms at $W=1{,}024$ ($0.59\,\mu\text{s}$/world, $1.65\text{M}$ world-steps/s, $11.3\times$ over packed \code{general-bvh8} and $17.0\times$ over packed \code{general-meshlet}).
 Note that the active mask must include a coarse hysteresis band (here $2r$): a tight moving cutoff that flips probes on every substep triggers the reactivation guard each step and cancels $s=6$ reuse.
-Finally, the two regimes expose a clean runtime tradeoff between the directed backends: \STNCMeshlet{} wins whenever substeps stay below the CFL threshold or coarse masking prunes distant probes, whereas under rapid unmasked shear at $W=1{,}024$ stateless \code{directed-bvh8} ($0.658$\,ms, $116.5$\,MiB) edges out \code{directed-meshlet} ($0.721$\,ms, $350.5$\,MiB) because it avoids per-world \code{prevDisc} and witness-cache bandwidth.
+Finally, the two regimes expose a clean runtime tradeoff between the directed backends: \STNCMeshlet{} wins whenever substeps stay below the CFL threshold or coarse masking prunes distant probes, whereas under rapid unmasked shear at $W=1{,}024$ stateless \code{directed-bvh8} ($0.655$\,ms, $116.5$\,MiB) edges out \code{directed-meshlet} ($0.717$\,ms, $350.5$\,MiB) because it avoids per-world \code{prevDisc} and witness-cache bandwidth.
 Exposing both behind one directed C interface lets real simulation engines choose between minimal memory/worst-case motion (\code{bvh8}) and peak fine-substep throughput (\STNCMeshlet{}) without changing caller code.
 
 \begin{table*}[t]
   \centering
-  \caption{\textbf{Directed point-to-surface batching across 1--1,024 worlds (RTX~PRO~6000 Blackwell).} Target surface: $2{,}025$ vertices ($3{,}872$ triangles) queried by $6{,}400$ external probes ($r = 6$\,mm, 24 substeps; $41.1\%$ active under a $2r$-buffered coarse AABB mask). Median device-only GPU ms/step over five repeats; VRAM is detector-owned memory at $W=1{,}024$. Recall is measured against an exact CPU spatial-hash oracle over steps 18--23 at $W=32$ (zero illegal pairs across all directed rows). Raw logs are in \code{bench/directed\_vt/results/rtx\_pro\_6000.md}.}
+  \caption{\textbf{Directed point-to-surface batching across 1--1,024 worlds (RTX~PRO~6000 Blackwell).} Target surface: $2{,}025$ vertices ($3{,}872$ triangles) queried by $6{,}400$ external probes ($r = 6$\,mm, 24 substeps; $41.1\%$ active under a $2r$-buffered coarse AABB mask). Median device-only GPU ms/step over five repeats; VRAM is detector-owned memory at $W=1{,}024$. Recall is single-step (averaged over steps 18--23, distinct tie-group matching over all Top-4 and $d < r/2$ critical slots) against an exact CPU spatial-hash oracle at $W=32$ in the sub-CFL regime (fast shear: $99.96$--$100.00\%$ critical, $99.95$--$100.00\%$ Top-4; zero illegal pairs across all directed rows). Raw logs are in \code{bench/directed\_vt/results/rtx\_pro\_6000.md}.}
   \label{tab:directed-vt}
   \small
   \setlength{\tabcolsep}{4.5pt}
@@ -708,14 +710,14 @@ Exposing both behind one directed C interface lets real simulation engines choos
     \cmidrule(lr){2-6} \cmidrule(lr){7-8} \cmidrule(l){9-10}
     \textbf{Configuration} & \textbf{1w} & \textbf{32w} & \textbf{128w} & \textbf{1024w} & \textbf{VRAM} & \textbf{128w} & \textbf{1024w} & \textbf{VT Crit} & \textbf{VT Top-4} \\
     \midrule
-    General BVH8 (mega-mesh) & 0.057 & 0.400 & 1.014 & 6.895 & 879.5 & 1.022 & 6.930 & --- & --- \\
-    General \STNCMeshlet{} (mega-mesh) & 0.023 & 0.620 & 1.558 & 10.339 & 915.5 & 1.571 & 10.622 & --- & --- \\
+    General BVH8 (mega-mesh) & 0.057 & 0.399 & 1.005 & 6.838 & 879.5 & 1.014 & 6.873 & --- & --- \\
+    General \STNCMeshlet{} (mega-mesh) & 0.023 & 0.617 & 1.549 & 10.280 & 915.5 & 1.564 & 10.568 & --- & --- \\
     \midrule
-    Directed BVH8 & 0.048 & 0.066 & 0.125 & 0.676 & 116.5 & 0.123 & 0.658 & 100.00\% & 100.00\% \\
-    Directed BVH8 + AABB mask & 0.048 & 0.066 & 0.121 & 0.655 & 158.5 & 0.118 & 0.638 & 100.00\% & 100.00\% \\
-    Directed \STNCMeshlet{} \code{s=6} & 0.030 & 0.040 & 0.086 & 0.684 & 350.5 & 0.107 & 0.721 & 100.00\% & 100.00\% \\
-    Directed \STNCMeshlet{} \code{high} & 0.030 & 0.049 & 0.099 & 0.739 & 350.5 & 0.115 & 0.861 & 100.00\% & 100.00\% \\
-    Directed \STNCMeshlet{} + AABB mask & 0.030 & 0.038 & 0.083 & 0.609 & 392.5 & 0.103 & 0.640 & 100.00\% & 100.00\% \\
+    Directed BVH8 & 0.047 & 0.065 & 0.124 & 0.673 & 116.5 & 0.121 & 0.655 & 100.00\% & 100.00\% \\
+    Directed BVH8 + AABB mask & 0.048 & 0.065 & 0.120 & 0.651 & 158.5 & 0.117 & 0.633 & 100.00\% & 100.00\% \\
+    Directed \STNCMeshlet{} \code{s=6} & 0.030 & 0.040 & 0.086 & 0.680 & 350.5 & 0.106 & 0.717 & 100.00\% & 100.00\% \\
+    Directed \STNCMeshlet{} \code{high} & 0.030 & 0.048 & 0.098 & 0.736 & 350.5 & 0.114 & 0.858 & 100.00\% & 100.00\% \\
+    Directed \STNCMeshlet{} + AABB mask & 0.030 & 0.039 & 0.082 & 0.605 & 392.5 & 0.102 & 0.637 & 100.00\% & 100.00\% \\
     \bottomrule
   \end{tabular}
 \end{table*}

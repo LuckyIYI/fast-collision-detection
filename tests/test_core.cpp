@@ -11,6 +11,7 @@
 
 #include "fcd_core.h"
 #include "fcd_mesh.hpp"
+#include "../bench/directed_vt/oracle_score.hpp"
 #include "fcd_params.h"
 #include "../cuda/src/meshlet_hint_priority.h"
 
@@ -757,6 +758,33 @@ static void testStRemap() {
     expectStRemapMatches(fan, fan.buildStRemap());
 }
 
+static void testDirectedVtOracleTieGroupScoring() {
+    // Five faces at [1, 2, 3, 4, 4] mm with r = 10 mm (all four Top-4 slots have d < r/2 = 5 mm).
+    // Reporting [0, 2, 3, 4] misses the strictly closer 2 mm face (ID 1); the two tied 4 mm faces
+    // share one reference slot, so both Top-4 and Critical recall must be 3/4 (75%).
+    const float r = 0.010f;
+    const std::vector<std::pair<float, uint32_t>> hits = {
+        { 0.001f * 0.001f, 0u },
+        { 0.002f * 0.002f, 1u },
+        { 0.003f * 0.003f, 2u },
+        { 0.004f * 0.004f, 3u },
+        { 0.004f * 0.004f, 4u },
+    };
+    const auto partial = fcd_directed_oracle::scoreQueryTopK(hits, { 0u, 2u, 3u, 4u }, r);
+    EXPECT_TRUE(partial.totalTop4 == 4u && partial.hitTop4 == 3u);
+    EXPECT_TRUE(partial.totalCrit == 4u && partial.hitCrit == 3u);
+
+    // Replacing face 3 with its tied partner face 4 covers all 4 slots (100% Top-4 and Crit).
+    const auto fullTie = fcd_directed_oracle::scoreQueryTopK(hits, { 0u, 1u, 2u, 4u }, r);
+    EXPECT_TRUE(fullTie.totalTop4 == 4u && fullTie.hitTop4 == 4u);
+    EXPECT_TRUE(fullTie.totalCrit == 4u && fullTie.hitCrit == 4u);
+
+    // Duplicate reported IDs cannot credit a missing slot.
+    const auto dup = fcd_directed_oracle::scoreQueryTopK(hits, { 0u, 0u, 2u, 3u }, r);
+    EXPECT_TRUE(dup.totalTop4 == 4u && dup.hitTop4 == 3u);
+    EXPECT_TRUE(dup.totalCrit == 4u && dup.hitCrit == 3u);
+}
+
 int main() {
     testConfigAndScheduling();
     testMeshAndBvh8Geometry();
@@ -765,6 +793,7 @@ int main() {
     testBvhWorstDistanceSelection();
     testMeshletHintPriorities();
     testStRemap();
+    testDirectedVtOracleTieGroupScoring();
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d errors\n", g_failures);
         return 1;
