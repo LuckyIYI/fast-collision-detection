@@ -734,6 +734,11 @@ Packing all $W$ worlds into a single refitted \code{wp.Mesh} removes that launch
 Directed \STNCMeshlet{} with the same mask peaks at $1.81\text{M}$ world-steps/s at $W=256$ ($0.141$\,ms) and runs in $0.605$\,ms at $W=1{,}024$ ($1.69\text{M}$ world-steps/s)---$2.0\times$ faster than packed single-refit Warp Mesh BVH, $9.6\times$ faster than batched Warp HashGrid, and $69.1\times$ faster than per-world-refit Warp Mesh BVH, while returning Top-4 instead of Top-1 pairs.
 Unmasked stateless \code{directed-bvh8} ($0.673$\,ms, $1.52\text{M}$ world-steps/s) is $1.85\times$ faster than unmasked packed Warp Mesh BVH ($1.246$\,ms).
 
+\emph{Top-1 vs.\ Top-$K$ for external contact.}
+For per-target external contact on stiff or volumetric bodies without self-collision, a single nearest face per target (Top-1) is typically sufficient: each target mesh is queried separately (so probes pinched between two different objects still receive one constraint per target), smooth surface patches do not benefit from adjacent redundant triangles, and exact inside/outside signs can be resolved from Top-1 via precomputed vertex/edge angle-weighted pseudonormals.
+By contrast, tight concave corners within a single target mesh or multi-layer folded shells and self-collision require Top-$K$ ($K \ge 4$, matching our closed-loop cloth findings in Tables~\ref{tab:nedo-closedloop}--\ref{tab:vbd-closedloop}).
+Exposing a dedicated zero-atomic nearest-face encoder (\code{fcd\_cuda\_encode\_directed\_vt\_nearest}, results in \code{bench/directed\_vt/results/scaling\_rtx\_pro\_6000\_top1.csv}) matches Warp's Top-1 semantics directly and tightens BVH8 pruning on the first close hit: at $W=1{,}024$ with matched masking, \code{directed-bvh8} Top-1 drops to $0.563$\,ms ($1.82\text{M}$ world-steps/s, $2.15\times$ faster than packed Warp Mesh BVH at $1.209$\,ms; $0.585$\,ms unmasked) and \code{directed-meshlet} Top-1 runs in $0.587$\,ms ($1.74\text{M}$ world-steps/s, peaking at $1.88\text{M}$ at $W=256$), matching Warp's $1.40\text{M}$ hit count identically across all $W$.
+
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/directed_vt_scaling.pdf}

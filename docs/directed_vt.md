@@ -37,6 +37,11 @@ fcd_cuda_encode_directed_vt_nearest(
 
 Use `FCD_BACKEND_BVH8` when minimal VRAM or large per-step displacements/rapid shear dominate; use `FCD_BACKEND_MESHLET_KNN` (optionally with `d_active_queries`) for peak fine-substep throughput.
 
+### Choosing Top-1 (`_nearest`) vs. Top-K (`fcd_cuda_encode_directed_vt`)
+
+- **Top-1 (`fcd_cuda_encode_directed_vt_nearest`):** Best for per-target external contact on stiff/volumetric bodies and rigid colliders without self-collision. Because each target mesh is queried separately, a probe pinched between two different objects still receives one contact per target, and smooth surface patches avoid emitting redundant adjacent triangles (exact inside/outside signs can be resolved from Top-1 using precomputed vertex/edge angle-weighted pseudonormals).
+- **Top-K (`fcd_cuda_encode_directed_vt`, `K = 4/8/16`):** Prefer when a single target mesh has tight concave corners/grooves where a probe simultaneously touches multiple non-adjacent walls, or for multi-layer folded shells/cloth where Top-1 would hide secondary layers.
+
 ## Benchmark & Results
 
 - Benchmark source: [`cuda/bench/directed_vt.cpp`](../cuda/bench/directed_vt.cpp)
