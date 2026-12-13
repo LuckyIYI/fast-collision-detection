@@ -180,6 +180,7 @@ def ms_warp_begin_step_kernel(counts: wp.array[int], state: wp.array[int], strid
         state[2] = 1
     else:
         state[2] = 0
+    state[3] = 0
     last_radius[0] = radius
 
 
@@ -192,6 +193,7 @@ def ms_warp_gather_cfl_kernel(
     prev_disc_pos: wp.array[wp.vec3],
     state: wp.array[int],
     radius_sq: float,
+    high_recall: bool,
     v_count: int,
     total_q: int,
 ):
@@ -203,8 +205,14 @@ def ms_warp_gather_cfl_kernel(
         if state[0] > 0:
             dp_step = p - query_pos[tid]
             dp_cum = p - prev_disc_pos[tid]
-            if wp.length_sq(dp_step) > radius_sq * MS_CFL_STEP_SQ or wp.length_sq(dp_cum) > radius_sq * MS_CFL_CUM_SQ:
+            s_sq = wp.length_sq(dp_step)
+            c_sq = wp.length_sq(dp_cum)
+            if s_sq > radius_sq * MS_CFL_STEP_SQ or c_sq > radius_sq * MS_CFL_CUM_SQ:
                 wp.atomic_max(state, 2, 1)
+            elif high_recall:
+                rel_thresh = radius_sq * (0.225 * 0.225)
+                if s_sq > rel_thresh or c_sq > rel_thresh:
+                    wp.atomic_max(state, 3, 1)
         query_pos[tid] = p
     else:
         vi = virt_info[tid - v_count]
@@ -1148,6 +1156,8 @@ def ms_warp_ee_k8_kernel(
             elif qi >= 2:
                 vts = vt_prev[new_phase, v_count + vspan[0] + (qi - 2)]
             for fj in range(8):
+                if dists[7] <= 0.0:
+                    break
                 f_slot = ms_select8(vts, fj)
                 if f_slot < 0:
                     break
@@ -1158,7 +1168,7 @@ def ms_warp_ee_k8_kernel(
                 # Offset the upper half by two so its first two reverse hints
                 # do not compete with the corresponding lower-half hints.
                 rank = fj & 3
-                do_scat = (is_disc or high_recall) and rank <= 1
+                do_scat = is_disc and rank <= 1
                 if fe[3] <= edge_id and not do_scat:
                     continue
                 hint = edge_id + qi + rank + (fj >> 2) * 2 + step
@@ -1339,7 +1349,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             ms_warp_gather_cfl_kernel,
             self.total_q,
             [positions, self.virt_info, self.virt_t, self.query_pos, self.prev_disc_pos,
-             self.state, radius_sq, self.vertex_count, self.total_q],
+             self.state, radius_sq, self.high_recall, self.vertex_count, self.total_q],
             block_dim=128,
             device=self.device,
         )
