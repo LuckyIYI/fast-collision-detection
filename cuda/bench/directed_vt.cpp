@@ -655,9 +655,244 @@ BenchResult runGeneralMegaMeshArm(
     return res;
 }
 
+static float cpuTriDistSq(const float* v, uint32_t i0, uint32_t i1, uint32_t i2,
+                          float px, float py, float pz) {
+    const float ax = v[i0 * 3u + 0u], ay = v[i0 * 3u + 1u], az = v[i0 * 3u + 2u];
+    const float bx = v[i1 * 3u + 0u], by = v[i1 * 3u + 1u], bz = v[i1 * 3u + 2u];
+    const float cx = v[i2 * 3u + 0u], cy = v[i2 * 3u + 1u], cz = v[i2 * 3u + 2u];
+    const float abx = bx - ax, aby = by - ay, abz = bz - az;
+    const float acx = cx - ax, acy = cy - ay, acz = cz - az;
+    const float apx = px - ax, apy = py - ay, apz = pz - az;
+    const float d1 = abx * apx + aby * apy + abz * apz;
+    const float d2 = acx * apx + acy * apy + acz * apz;
+    if (d1 <= 0.0f && d2 <= 0.0f) return apx * apx + apy * apy + apz * apz;
+    const float bpx = px - bx, bpy = py - by, bpz = pz - bz;
+    const float d3 = abx * bpx + aby * bpy + abz * bpz;
+    const float d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0.0f && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
+        const float t = d1 / (d1 - d3);
+        const float dx = ax + t * abx - px, dy = ay + t * aby - py, dz = az + t * abz - pz;
+        return dx * dx + dy * dy + dz * dz;
+    }
+    const float cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+    const float d5 = abx * cpx + aby * cpy + abz * cpz;
+    const float d6 = acx * cpx + acy * cpy + acz * cpz;
+    if (d6 >= 0.0f && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
+        const float t = d2 / (d2 - d6);
+        const float dx = ax + t * acx - px, dy = ay + t * acy - py, dz = az + t * acz - pz;
+        return dx * dx + dy * dy + dz * dz;
+    }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
+        const float t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        const float dx = bx + t * (cx - bx) - px, dy = by + t * (cy - by) - py, dz = bz + t * (cz - bz) - pz;
+        return dx * dx + dy * dy + dz * dz;
+    }
+    const float denom = 1.0f / (va + vb + vc);
+    const float u = vb * denom, w = vc * denom;
+    const float dx = ax + abx * u + acx * w - px;
+    const float dy = ay + aby * u + acy * w - py;
+    const float dz = az + abz * u + acz * w - pz;
+    return dx * dx + dy * dy + dz * dz;
+}
+
+static int runNearestRegressionTest() {
+    const uint32_t gn = 9u, pn = 8u, W = 4u;
+    const float L = 0.16f;
+    std::vector<float> tRest(gn * gn * 3u);
+    for (uint32_t j = 0u; j < gn; ++j) {
+        for (uint32_t i = 0u; i < gn; ++i) {
+            const uint32_t idx = (j * gn + i) * 3u;
+            tRest[idx + 0u] = (static_cast<float>(i) / (gn - 1u) - 0.5f) * L;
+            tRest[idx + 1u] = (static_cast<float>(j) / (gn - 1u) - 0.5f) * L;
+            tRest[idx + 2u] = 0.0f;
+        }
+    }
+    std::vector<uint32_t> faces;
+    for (uint32_t j = 0u; j < gn - 1u; ++j) {
+        for (uint32_t i = 0u; i < gn - 1u; ++i) {
+            const uint32_t v00 = j * gn + i, v10 = v00 + 1u, v01 = v00 + gn, v11 = v01 + 1u;
+            faces.insert(faces.end(), {v00, v10, v11, v00, v11, v01});
+        }
+    }
+    const uint32_t vCount = gn * gn, fCount = static_cast<uint32_t>(faces.size() / 3u), qCount = pn * pn;
+    std::vector<float> qRest(qCount * 3u);
+    for (uint32_t j = 0u; j < pn; ++j) {
+        for (uint32_t i = 0u; i < pn; ++i) {
+            const uint32_t idx = (j * pn + i) * 3u;
+            const float x = (static_cast<float>(i) / (pn - 1u) - 0.5f) * L;
+            const float y = (static_cast<float>(j) / (pn - 1u) - 0.5f) * L;
+            qRest[idx + 0u] = x;
+            qRest[idx + 1u] = y;
+            qRest[idx + 2u] = 0.0015f + 2.5f * (x * x + y * y);
+        }
+    }
+
+    std::vector<float> hT(W * vCount * 3u), hQ(W * qCount * 3u);
+    std::vector<uint8_t> hMask(W * qCount, 1u);
+    for (uint32_t w = 0u; w < W; ++w) {
+        const float ox = 1.7f * static_cast<float>(w), oy = -0.9f * static_cast<float>(w);
+        for (uint32_t v = 0u; v < vCount; ++v) {
+            const size_t d = (static_cast<size_t>(w) * vCount + v) * 3u;
+            hT[d + 0u] = tRest[v * 3u + 0u] + ox;
+            hT[d + 1u] = tRest[v * 3u + 1u] + oy;
+            hT[d + 2u] = 0.0005f * std::sin(15.0f * tRest[v * 3u + 0u] + static_cast<float>(w));
+        }
+        for (uint32_t q = 0u; q < qCount; ++q) {
+            const size_t d = (static_cast<size_t>(w) * qCount + q) * 3u;
+            hQ[d + 0u] = qRest[q * 3u + 0u] + ox;
+            hQ[d + 1u] = qRest[q * 3u + 1u] + oy;
+            hQ[d + 2u] = qRest[q * 3u + 2u];
+            if ((q + w) % 5u == 0u) hMask[w * qCount + q] = 0u;
+        }
+    }
+
+    float *dT = nullptr, *dQ = nullptr, *dDist2 = nullptr;
+    uint8_t* dMask = nullptr;
+    int32_t* dFace = nullptr;
+    cudaMalloc(reinterpret_cast<void**>(&dT), hT.size() * sizeof(float));
+    cudaMalloc(reinterpret_cast<void**>(&dQ), hQ.size() * sizeof(float));
+    cudaMalloc(reinterpret_cast<void**>(&dMask), hMask.size() * sizeof(uint8_t));
+    cudaMalloc(reinterpret_cast<void**>(&dFace), W * qCount * sizeof(int32_t));
+    cudaMalloc(reinterpret_cast<void**>(&dDist2), W * qCount * sizeof(float));
+    cudaMemcpy(dT, hT.data(), hT.size() * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(dQ, hQ.data(), hQ.size() * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(dMask, hMask.data(), hMask.size() * sizeof(uint8_t), cudaMemcpyHostToDevice);
+
+    cudaStream_t stream = nullptr;
+    cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+
+    auto verify = [&](const char* tag, float rad, bool useMask, bool checkDist2,
+                      const std::vector<int32_t>& gotF, const std::vector<float>& gotD2) {
+        const float r2 = rad * rad;
+        for (uint32_t w = 0u; w < W; ++w) {
+            const float* tw = hT.data() + static_cast<size_t>(w) * vCount * 3u;
+            for (uint32_t q = 0u; q < qCount; ++q) {
+                const uint32_t gq = w * qCount + q;
+                const bool act = (!useMask) || (hMask[gq] != 0u);
+                float bestD2 = r2;
+                int32_t bestF = -1;
+                if (act) {
+                    const float* pq = hQ.data() + static_cast<size_t>(gq) * 3u;
+                    for (uint32_t f = 0u; f < fCount; ++f) {
+                        const float d2 = cpuTriDistSq(tw, faces[f * 3u], faces[f * 3u + 1u], faces[f * 3u + 2u],
+                                                      pq[0], pq[1], pq[2]);
+                        if (d2 < bestD2) {
+                            bestD2 = d2;
+                            bestF = static_cast<int32_t>(f);
+                        }
+                    }
+                }
+                const int32_t gf = gotF[gq];
+                if (bestF < 0) {
+                    if (gf != -1) {
+                        std::fprintf(stderr, "[FAIL %s] w=%u q=%u expected -1 got %d\n", tag, w, q, gf);
+                        std::exit(1);
+                    }
+                    if (checkDist2 && std::fabs(gotD2[gq] - r2) > 1e-9f) {
+                        std::fprintf(stderr, "[FAIL %s] w=%u q=%u miss dist2=%.9g expected r2=%.9g\n", tag, w, q, gotD2[gq], r2);
+                        std::exit(1);
+                    }
+                } else {
+                    if (gf < 0 || static_cast<uint32_t>(gf) >= fCount) {
+                        std::fprintf(stderr, "[FAIL %s] w=%u q=%u out-of-range local face %d (F=%u)\n", tag, w, q, gf, fCount);
+                        std::exit(1);
+                    }
+                    const float* pq = hQ.data() + static_cast<size_t>(gq) * 3u;
+                    const float actualD2 = cpuTriDistSq(tw, faces[gf * 3u], faces[gf * 3u + 1u], faces[gf * 3u + 2u],
+                                                        pq[0], pq[1], pq[2]);
+                    if (std::fabs(actualD2 - bestD2) > 1e-6f * std::max(r2, 1e-6f)) {
+                        std::fprintf(stderr, "[FAIL %s] w=%u q=%u face=%d d2=%.9g best=%.9g\n", tag, w, q, gf, actualD2, bestD2);
+                        std::exit(1);
+                    }
+                    if (checkDist2 && std::fabs(gotD2[gq] - actualD2) > 1e-6f * std::max(r2, 1e-6f)) {
+                        std::fprintf(stderr, "[FAIL %s] w=%u q=%u gotD2=%.9g actual=%.9g\n", tag, w, q, gotD2[gq], actualD2);
+                        std::exit(1);
+                    }
+                }
+            }
+        }
+    };
+
+    const FcdBackend backends[2] = { FCD_BACKEND_BVH8, FCD_BACKEND_MESHLET_KNN };
+    const char* bNames[2] = { "bvh8", "meshlet" };
+    std::vector<int32_t> sentinelF(W * qCount, 0x12345678), gotF(W * qCount);
+    std::vector<float> sentinelD(W * qCount, -99.0f), gotD(W * qCount);
+
+    for (int bi = 0; bi < 2; ++bi) {
+        FcdConfig cfg{};
+        fcd_default_config(backends[bi], 0.006f, &cfg);
+        FcdDetector* det = fcd_create_directed_vt(tRest.data(), vCount, faces.data(), fCount, qRest.data(), qCount, W, &cfg);
+        if (!det) {
+            std::fprintf(stderr, "[FAIL] fcd_create_directed_vt failed for %s\n", bNames[bi]);
+            return 1;
+        }
+        // 1. Overwrite sentinels + mask + non-NULL dist2 across radius changes (0.006 -> 0.002 -> 0.012).
+        for (float rad : { 0.006f, 0.002f, 0.012f }) {
+            cudaMemcpyAsync(dFace, sentinelF.data(), sentinelF.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream);
+            cudaMemcpyAsync(dDist2, sentinelD.data(), sentinelD.size() * sizeof(float), cudaMemcpyHostToDevice, stream);
+            if (fcd_cuda_encode_directed_vt_nearest(det, dT, dQ, dMask, rad, dFace, dDist2, stream) != 1) {
+                std::fprintf(stderr, "[FAIL] encode_nearest failed (%s, r=%.3f)\n", bNames[bi], rad);
+                return 1;
+            }
+            cudaMemcpyAsync(gotF.data(), dFace, gotF.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(gotD.data(), dDist2, gotD.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
+            cudaStreamSynchronize(stream);
+            verify(bNames[bi], rad, true, true, gotF, gotD);
+        }
+        // 2. NULL d_nearest_dist2 + unmasked.
+        cudaMemcpyAsync(dFace, sentinelF.data(), sentinelF.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream);
+        if (fcd_cuda_encode_directed_vt_nearest(det, dT, dQ, nullptr, 0.006f, dFace, nullptr, stream) != 1) {
+            std::fprintf(stderr, "[FAIL] encode_nearest NULL dist2 failed (%s)\n", bNames[bi]);
+            return 1;
+        }
+        cudaMemcpyAsync(gotF.data(), dFace, gotF.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+        cudaStreamSynchronize(stream);
+        verify(bNames[bi], 0.006f, false, false, gotF, gotD);
+
+        // 3. Single-step CUDA Graph capture & replay (3 replays).
+        fcd_reset(det);
+        cudaGraph_t graph = nullptr;
+        cudaGraphExec_t exec = nullptr;
+        cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
+        if (fcd_cuda_encode_directed_vt_nearest(det, dT, dQ, dMask, 0.006f, dFace, dDist2, stream) != 1) {
+            std::fprintf(stderr, "[FAIL] graph capture failed (%s)\n", bNames[bi]);
+            return 1;
+        }
+        cudaStreamEndCapture(stream, &graph);
+        cudaGraphInstantiate(&exec, graph, 0);
+        for (int rep = 0; rep < 3; ++rep) {
+            cudaMemcpyAsync(dFace, sentinelF.data(), sentinelF.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream);
+            cudaMemcpyAsync(dDist2, sentinelD.data(), sentinelD.size() * sizeof(float), cudaMemcpyHostToDevice, stream);
+            cudaGraphLaunch(exec, stream);
+            cudaMemcpyAsync(gotF.data(), dFace, gotF.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+            cudaMemcpyAsync(gotD.data(), dDist2, gotD.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
+            cudaStreamSynchronize(stream);
+            verify(bNames[bi], 0.006f, true, true, gotF, gotD);
+        }
+        cudaGraphExecDestroy(exec);
+        cudaGraphDestroy(graph);
+        fcd_destroy(det);
+    }
+
+    cudaStreamDestroy(stream);
+    cudaFree(dT); cudaFree(dQ); cudaFree(dMask); cudaFree(dFace); cudaFree(dDist2);
+    std::printf("PASS: directed_vt_nearest regression (bvh8 + meshlet: local IDs, mask/miss overwrite, NULL dist2, radius changes, CUDA Graph replay)\n");
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--test-nearest") == 0) {
+            return runNearestRegressionTest();
+        }
+    }
     char devName[256] = {};
     if (fcd_cuda_device_name(devName, sizeof(devName)) != 0) {
         std::fprintf(stderr, "No CUDA GPU available\n");

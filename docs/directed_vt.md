@@ -27,20 +27,20 @@ fcd_cuda_encode_directed_vt(
     0.006f, d_vt_q, d_vt_f, d_counters, 0, stream
 );
 
-// Option B: Nearest-face (Top-1) direct output (zero global atomics; d_nearest_dist2 may be NULL):
-// d_nearest_face[w * query_count + q] = local face index in [0, face_count - 1], or -1 on miss.
+// Option B: Nearest-face (Top-1) direct output (no atomic output compaction; d_nearest_dist2 may be NULL):
+// d_nearest_face[w * query_count + q] = local face index in [0, face_count - 1], or -1 on miss/inactive.
 fcd_cuda_encode_directed_vt_nearest(
     det, d_target_xyz, d_query_xyz, d_active_queries,
     0.006f, d_nearest_face, d_nearest_dist2, stream
 );
 ```
 
-Use `FCD_BACKEND_BVH8` when minimal VRAM or large per-step displacements/rapid shear dominate; use `FCD_BACKEND_MESHLET_KNN` (optionally with `d_active_queries`) for peak fine-substep throughput.
+Use `FCD_BACKEND_BVH8` when minimal VRAM, exact nearest-face guarantees, or large per-step displacements/rapid shear dominate; use `FCD_BACKEND_MESHLET_KNN` (optionally with `d_active_queries`) for peak fine-substep throughput. On `fcd_cuda_encode_directed_vt_nearest`, `FCD_BACKEND_BVH8` searches exhaustively for the exact nearest face within `query_radius`, whereas `FCD_BACKEND_MESHLET_KNN` returns the closest candidate found and can miss an isolated probe during temporal reuse (so `-1` does not prove the radius is empty).
 
 ### Choosing Top-1 (`_nearest`) vs. Top-K (`fcd_cuda_encode_directed_vt`)
 
-- **Top-1 (`fcd_cuda_encode_directed_vt_nearest`):** Best for per-target external contact on stiff/volumetric bodies and rigid colliders without self-collision. Because each target mesh is queried separately, a probe pinched between two different objects still receives one contact per target, and smooth surface patches avoid emitting redundant adjacent triangles (exact inside/outside signs can be resolved from Top-1 using precomputed vertex/edge angle-weighted pseudonormals).
-- **Top-K (`fcd_cuda_encode_directed_vt`, `K = 4/8/16`):** Prefer when a single target mesh has tight concave corners/grooves where a probe simultaneously touches multiple non-adjacent walls, or for multi-layer folded shells/cloth where Top-1 would hide secondary layers.
+- **Top-1 (`fcd_cuda_encode_directed_vt_nearest`):** Useful for per-target external contact on smooth or convex volumetric bodies where each target mesh is queried separately and a single nearest face suffices (on a closed, consistently oriented surface with an accurate closest feature, inside/outside signs can be resolved from Top-1 via precomputed vertex/edge angle-weighted pseudonormals).
+- **Top-K (`fcd_cuda_encode_directed_vt`, `K = 4/8/16`):** Prefer when a single target mesh has tight concave corners/grooves where a probe simultaneously touches multiple non-adjacent walls, or for multi-layer folded shells/cloth where Top-1 can hide secondary layers.
 
 ## Benchmark & Results
 

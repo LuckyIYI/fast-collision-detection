@@ -83,16 +83,25 @@ int32_t fcd_cuda_encode_directed_vt(
 
 // Zero-copy GPU-resident directed VT nearest-face (Top-1) query across `world_count`
 // worlds encoded directly into a caller-provided CUDA stream (single-step CUDA Graph
-// capturable, zero host copies, zero host synchronization, zero global atomics).
+// capturable, zero host copies, zero host synchronization, no atomic output compaction).
 //
 // Supported on handles created with `fcd_create_directed_vt` (`FCD_BACKEND_BVH8` or
 // `FCD_BACKEND_MESHLET_KNN`). Every element of `d_nearest_face` is deterministically
 // written every call:
 //   d_nearest_face  : int32_t[world_count * query_count]
-//                     Local target face index in [0, face_count - 1], or -1 if inactive
-//                     or no target face lies within `query_radius`.
+//                     Local target face index in [0, face_count - 1], or -1 on miss/inactive.
 //   d_nearest_dist2 : optional float[world_count * query_count] (may be NULL).
-//                     Exact squared distance to `d_nearest_face`, or `query_radius^2` on miss.
+//                     Squared distance to `d_nearest_face`, or `query_radius^2` on miss/inactive.
+//
+// Backend guarantees:
+//   - FCD_BACKEND_BVH8        : exact nearest face within `query_radius`; -1 guarantees no
+//                               target face lies within `query_radius`.
+//   - FCD_BACKEND_MESHLET_KNN : returns the closest candidate found (approximate during
+//                               CFL-gated temporal reuse; e.g., an isolated probe entering
+//                               from outside the discovery band without triggering a refresh
+//                               can have no cached seed, so -1 does not prove the radius is
+//                               empty). Note: Meshlet still uses global atomicExch for its
+//                               per-world CFL discovery flag.
 //
 // Returns 1 if GPU kernels were enqueued into `stream`, <0 on invalid arguments or error.
 int32_t fcd_cuda_encode_directed_vt_nearest(
