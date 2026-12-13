@@ -3,6 +3,9 @@
 #include "fcd_core.h"
 #include "collision_mesh.hpp"
 #include "fcd_internal.cuh"
+#ifndef FCD_SPLIT
+#include "directed_vt.cuh"
+#endif
 #include "meshlet_knn.cuh"
 
 #include <algorithm>
@@ -1178,6 +1181,7 @@ public:
 #else
 struct FcdDetector {
     std::unique_ptr<fcd::FastCollisionCudaEngine> engine;
+    std::unique_ptr<fcd::DirectedVtCudaEngine> directed;
 };
 
 extern "C" {
@@ -1216,7 +1220,42 @@ FCD_API FcdDetector* fcd_create(
         auto mesh = std::make_shared<fcd::CollisionMesh>(rest_positions, vertex_count, faces, face_count);
         auto eng = std::make_unique<fcd::FastCollisionCudaEngine>(std::move(mesh), cfg);
         if (!eng->valid) return nullptr;
-        return new FcdDetector{std::move(eng)};
+        return new FcdDetector{std::move(eng), nullptr};
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+FCD_API FcdDetector* fcd_create_directed_vt(
+    const float* rest_target_xyz,
+    uint32_t target_vertex_count,
+    const uint32_t* faces,
+    uint32_t face_count,
+    const float* rest_query_xyz,
+    uint32_t query_count,
+    uint32_t world_count,
+    const FcdConfig* config
+) {
+    if (!rest_target_xyz || !faces || !rest_query_xyz ||
+        target_vertex_count == 0u || face_count == 0u || query_count == 0u || world_count == 0u) {
+        return nullptr;
+    }
+    if (!fcd::CollisionMesh::facesAreInRange(faces, face_count, target_vertex_count)) return nullptr;
+    if (!fcd::CollisionMesh::positionsAreFinite(rest_target_xyz, target_vertex_count)) return nullptr;
+    if (!fcd::CollisionMesh::positionsAreFinite(rest_query_xyz, query_count)) return nullptr;
+    FcdConfig cfg{};
+    if (config) {
+        cfg = *config;
+    } else {
+        fcd_default_config(FCD_BACKEND_BVH8, 0.0075f, &cfg);
+    }
+    try {
+        auto dir = std::make_unique<fcd::DirectedVtCudaEngine>(
+            rest_target_xyz, target_vertex_count, faces, face_count,
+            rest_query_xyz, query_count, world_count, cfg
+        );
+        if (!dir->valid) return nullptr;
+        return new FcdDetector{nullptr, std::move(dir)};
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
@@ -1231,7 +1270,7 @@ FCD_API FcdDetector* fcd_cuda_clone(const FcdDetector* source) {
     try {
         auto eng = std::make_unique<fcd::FastCollisionCudaEngine>(src.meshOwner, src.config, &src);
         if (!eng->valid) return nullptr;
-        return new FcdDetector{std::move(eng)};
+        return new FcdDetector{std::move(eng), nullptr};
     } catch (const std::bad_alloc&) {
         return nullptr;
     }
@@ -1242,8 +1281,12 @@ FCD_API void fcd_destroy(FcdDetector* det) {
 }
 
 FCD_API void fcd_set_backend(FcdDetector* det, FcdBackend backend) {
-    if (!det || !det->engine) return;
-    det->engine->setBackend(backend);
+    if (!det) return;
+    if (det->engine) {
+        det->engine->setBackend(backend);
+    } else if (det->directed) {
+        det->directed->setBackend(backend);
+    }
 }
 
 FCD_API void fcd_set_fast_budget(FcdDetector* det, int enabled) {
@@ -1252,20 +1295,38 @@ FCD_API void fcd_set_fast_budget(FcdDetector* det, int enabled) {
 }
 
 FCD_API void fcd_reset(FcdDetector* det) {
-    if (!det || !det->engine) return;
-    det->engine->reset();
+    if (!det) return;
+    if (det->engine) {
+        det->engine->reset();
+    } else if (det->directed) {
+        det->directed->reset();
+    }
 }
 
 FCD_API void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee) {
-    const bool ok = det && det->engine;
-    if (out_max_vt) *out_max_vt = ok ? det->engine->maxVtPairs : 0u;
-    if (out_max_ee) *out_max_ee = ok ? det->engine->maxEePairs : 0u;
+    if (det && det->engine) {
+        if (out_max_vt) *out_max_vt = det->engine->maxVtPairs;
+        if (out_max_ee) *out_max_ee = det->engine->maxEePairs;
+    } else if (det && det->directed) {
+        if (out_max_vt) *out_max_vt = det->directed->maxVtPairs;
+        if (out_max_ee) *out_max_ee = 0u;
+    } else {
+        if (out_max_vt) *out_max_vt = 0u;
+        if (out_max_ee) *out_max_ee = 0u;
+    }
 }
 
 FCD_API void fcd_get_found_counts(const FcdDetector* det, uint32_t* out_found_vt, uint32_t* out_found_ee) {
-    const bool ok = det && det->engine;
-    if (out_found_vt) *out_found_vt = ok ? det->engine->foundVt : 0u;
-    if (out_found_ee) *out_found_ee = ok ? det->engine->foundEe : 0u;
+    if (det && det->engine) {
+        if (out_found_vt) *out_found_vt = det->engine->foundVt;
+        if (out_found_ee) *out_found_ee = det->engine->foundEe;
+    } else if (det && det->directed) {
+        if (out_found_vt) *out_found_vt = det->directed->foundVt;
+        if (out_found_ee) *out_found_ee = 0u;
+    } else {
+        if (out_found_vt) *out_found_vt = 0u;
+        if (out_found_ee) *out_found_ee = 0u;
+    }
 }
 
 FCD_API uint32_t fcd_edge_count(const FcdDetector* det) {
@@ -1295,6 +1356,19 @@ FCD_API int32_t fcd_detect(
     return det->engine->detectRaw(positions, query_radius, out_vt_v, out_vt_f, out_ee_0, out_ee_1, out_stats);
 }
 
+FCD_API int32_t fcd_detect_directed_vt(
+    FcdDetector* det,
+    const float* target_xyz,
+    const float* query_xyz,
+    float query_radius,
+    uint32_t* out_vt_q,
+    uint32_t* out_vt_f,
+    FcdDetectStats* out_stats
+) {
+    if (!det || !det->directed || !target_xyz || !query_xyz) return -1;
+    return det->directed->detectRaw(target_xyz, query_xyz, query_radius, out_vt_q, out_vt_f, out_stats);
+}
+
 FCD_API int32_t fcd_cuda_encode_detect(
     FcdDetector* det,
     const float* d_positions,
@@ -1314,6 +1388,27 @@ FCD_API int32_t fcd_cuda_encode_detect(
     return det->engine->encodeDetect(
         d_positions, query_radius, d_vt_v, d_vt_f, d_ee_0, d_ee_1,
         d_counters, override_max_vt, override_max_ee, stream
+    );
+}
+
+FCD_API int32_t fcd_cuda_encode_directed_vt(
+    FcdDetector* det,
+    const float* d_target_xyz,
+    const float* d_query_xyz,
+    const uint8_t* d_active_queries,
+    float query_radius,
+    uint32_t* d_vt_q,
+    uint32_t* d_vt_f,
+    uint32_t* d_counters,
+    uint32_t override_max_vt,
+    cudaStream_t stream
+) {
+    if (!det || !det->directed || !d_target_xyz || !d_query_xyz || !d_vt_q || !d_vt_f || !d_counters) {
+        return -1;
+    }
+    return det->directed->encodeDetect(
+        d_target_xyz, d_query_xyz, d_active_queries, query_radius,
+        d_vt_q, d_vt_f, d_counters, override_max_vt, stream
     );
 }
 

@@ -49,6 +49,38 @@ int32_t fcd_cuda_encode_detect(
     cudaStream_t stream
 );
 
+// Zero-copy GPU-resident directed VT-only detection across `world_count` worlds
+// encoded directly into a caller-provided CUDA stream (single-step CUDA Graph capturable,
+// zero host copies, zero host synchronization).
+//
+// All pointer arguments except `det` and `stream` MUST be CUDA device pointers:
+//   d_target_xyz    : const float[world_count * target_vertex_count * 3]
+//   d_query_xyz     : const float[world_count * query_count * 3]
+//   d_active_queries: optional const uint8_t[world_count * query_count] mask
+//                     (NULL = all queries active; non-zero byte = active query).
+//                     Enables upstream coarse-AABB/patch culling before traversal.
+//   d_vt_q / d_vt_f : uint32_t[max_vt] (flat world-strided indices:
+//                     q_global = w * query_count + q_local,
+//                     f_global = w * face_count + f_local)
+//   d_counters      : uint32_t[2] (d_counters[0] = uncapped total VT pairs, d_counters[1] = 0)
+//
+// `override_max_vt` == 0 uses the detector's configured VT capacity.
+// `query_radius` <= 0 uses the detector's configured query_radius.
+//
+// Returns 1 if GPU kernels were enqueued into `stream`, <0 on invalid arguments or error.
+int32_t fcd_cuda_encode_directed_vt(
+    FcdDetector* det,
+    const float* d_target_xyz,
+    const float* d_query_xyz,
+    const uint8_t* d_active_queries,
+    float query_radius,
+    uint32_t* d_vt_q,
+    uint32_t* d_vt_f,
+    uint32_t* d_counters,
+    uint32_t override_max_vt,
+    cudaStream_t stream
+);
+
 // Query the active CUDA device name (returns 0 on success, -1 on failure).
 int32_t fcd_cuda_device_name(char* out_name, size_t max_len);
 

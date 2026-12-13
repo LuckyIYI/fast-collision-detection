@@ -136,9 +136,53 @@ def scale(tex):
                     raise ValueError(f'{gpu} {name} inconsistent ratio {field}')
 
 
+def directed_vt(tex):
+    rows = table(tex, 'directed-vt', 9)
+    log = (BENCH / 'directed_vt/results/rtx_pro_6000.md').read_text()
+    names = {
+        '`general-bvh8` (mega-mesh)': 'General BVH8 (mega-mesh)',
+        '`general-meshlet` (mega-mesh)': r'General \STNCMeshlet{} (mega-mesh)',
+        '`directed-bvh8`': 'Directed BVH8',
+        '`directed-bvh8` + AABB mask': 'Directed BVH8 + AABB mask',
+        '`directed-meshlet` (s=6)': r'Directed \STNCMeshlet{} \code{s=6}',
+        '`directed-meshlet` (high)': r'Directed \STNCMeshlet{} \code{high}',
+        '`directed-meshlet` + AABB mask': r'Directed \STNCMeshlet{} + AABB mask',
+    }
+    data = {}
+    for key, hdr in [
+        ('sub', '## Sub-CFL fine-substep contact (~0.06r/step, full s=6 reuse)'),
+        ('fast', '## Fast lateral shear (~0.18r/step, frequent CFL resets)'),
+    ]:
+        block = re.split(r'\n## ', log.split(hdr, 1)[1], maxsplit=1)[0]
+        cur = {}
+        for line in block.splitlines():
+            if not line.startswith('| `'):
+                continue
+            fields = [x.strip() for x in line.strip('|').split('|')]
+            label = names[fields[0]]
+            worlds = int(fields[1])
+            cur[(label, worlds)] = fields[2:]
+        data[key] = cur
+    for label, vals in rows.items():
+        expected = [
+            data['sub'][(label, 1)][0],
+            data['sub'][(label, 32)][0],
+            data['sub'][(label, 128)][0],
+            data['sub'][(label, 1024)][0],
+            data['sub'][(label, 1024)][2],
+            data['fast'][(label, 128)][0],
+            data['fast'][(label, 1024)][0],
+            '---' if data['sub'][(label, 32)][3] == '—' else data['sub'][(label, 32)][3].replace('%', r'\%'),
+            '---' if data['sub'][(label, 32)][4] == '—' else data['sub'][(label, 32)][4].replace('%', r'\%'),
+        ]
+        if vals != expected:
+            raise ValueError(f'directed-vt mismatch for {label}: got {vals}, expected {expected}')
+
+
 if __name__ == '__main__':
     source = (PAPER / 'sections/06_evaluation.tex').read_text()
     shapes(source)
     sliver_capacity()
     scale(source)
-    print('Verified 64 shape cells, 9 capacity trials, 64 GPU times and 32 scale ratios.')
+    directed_vt(source)
+    print('Verified 64 shape cells, 9 capacity trials, 64 GPU times, 32 scale ratios and 63 directed-VT cells.')

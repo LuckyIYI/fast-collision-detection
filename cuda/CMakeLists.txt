@@ -51,6 +51,7 @@ add_library(FastCollisionCUDA SHARED
     src/bvh8.cu
     src/grid_hash.cu
     src/meshlet_knn.cu
+    src/directed_vt.cu
     src/fast_collision_engine.cu
     $<$<BOOL:${WIN32}>:src/fast_collision_cuda.def>
 )
@@ -145,6 +146,19 @@ target_link_libraries(fcd-bench-rigid-deformable PRIVATE FastCollisionCUDA)
 target_compile_options(fcd-bench-rigid-deformable PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3>
     $<$<CXX_COMPILER_ID:MSVC>:/O2>
+)
+
+add_executable(fcd-bench-directed-vt
+    bench/directed_vt.cpp
+)
+target_include_directories(fcd-bench-directed-vt PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(fcd-bench-directed-vt PRIVATE FastCollisionCUDA CUDA::cudart)
+target_compile_options(fcd-bench-directed-vt PRIVATE
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3 -Wall -Wextra>
+    $<$<CXX_COMPILER_ID:MSVC>:/O2 /W4>
 )
 
 include(CTest)

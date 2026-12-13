@@ -1004,6 +1004,368 @@ void testStKnnShuffledIds() {
            "shuffled (%u, %u) pairs far from ordered (%u, %u)", b.vt_count, b.ee_count, a.vt_count, a.ee_count);
 }
 
+void makeSingleSheet(
+    int n,
+    float spacing,
+    float z,
+    std::vector<float>& pos,
+    std::vector<uint32_t>& faces
+) {
+    pos.clear();
+    faces.clear();
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            pos.push_back(static_cast<float>(i) * spacing);
+            pos.push_back(static_cast<float>(j) * spacing);
+            pos.push_back(z);
+        }
+    }
+    for (int j = 0; j < n - 1; ++j) {
+        for (int i = 0; i < n - 1; ++i) {
+            const uint32_t v00 = static_cast<uint32_t>(j * n + i);
+            const uint32_t v10 = static_cast<uint32_t>(j * n + i + 1);
+            const uint32_t v01 = static_cast<uint32_t>((j + 1) * n + i);
+            const uint32_t v11 = static_cast<uint32_t>((j + 1) * n + i + 1);
+            faces.push_back(v00); faces.push_back(v10); faces.push_back(v11);
+            faces.push_back(v00); faces.push_back(v11); faces.push_back(v01);
+        }
+    }
+}
+
+void testDirectedVtValidationAndSwitch() {
+    std::vector<float> targetPos;
+    std::vector<uint32_t> faces;
+    makeSingleSheet(6, 0.01f, 0.0f, targetPos, faces);
+    std::vector<float> queryPos;
+    std::vector<uint32_t> unusedFaces;
+    makeSingleSheet(5, 0.01f, 0.003f, queryPos, unusedFaces);
+
+    const uint32_t vCount = static_cast<uint32_t>(targetPos.size() / 3u);
+    const uint32_t fCount = static_cast<uint32_t>(faces.size() / 3u);
+    const uint32_t qCount = static_cast<uint32_t>(queryPos.size() / 3u);
+
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, 0.008f, &cfg);
+    CHECK(fcd_create_directed_vt(targetPos.data(), vCount, faces.data(), fCount,
+                                 queryPos.data(), qCount, 1u, &cfg) == nullptr,
+          "unsupported ST-kNN backend should return NULL for directed VT");
+
+    fcd_default_config(FCD_BACKEND_BVH8, 0.008f, &cfg);
+    CHECK(fcd_create_directed_vt(nullptr, vCount, faces.data(), fCount,
+                                 queryPos.data(), qCount, 1u, &cfg) == nullptr,
+          "NULL target should fail");
+    CHECK(fcd_create_directed_vt(targetPos.data(), vCount, faces.data(), fCount,
+                                 queryPos.data(), qCount, 0u, &cfg) == nullptr,
+          "zero worlds should fail");
+
+    std::vector<float> nanQuery = queryPos;
+    nanQuery[0] = std::nanf("");
+    CHECK(fcd_create_directed_vt(targetPos.data(), vCount, faces.data(), fCount,
+                                 nanQuery.data(), qCount, 1u, &cfg) == nullptr,
+          "NaN rest query should fail");
+
+    FcdDetector* det = fcd_create_directed_vt(
+        targetPos.data(), vCount, faces.data(), fCount, queryPos.data(), qCount, 2u, &cfg
+    );
+    CHECK(det != nullptr, "directed VT create (BVH8) failed");
+    if (!det) return;
+
+    uint32_t maxVt = 0u, maxEe = 123u;
+    fcd_get_pair_capacity(det, &maxVt, &maxEe);
+    CHECK(maxVt >= 2u * qCount * 4u && maxEe == 0u, "directed VT capacity mismatch");
+
+    // Calling self-collision fcd_detect on a directed detector must fail cleanly.
+    FcdDetectStats st{};
+    CHECK(fcd_detect(det, targetPos.data(), 0.008f, nullptr, nullptr, nullptr, nullptr, &st) != 0,
+          "fcd_detect on directed detector must fail");
+
+    std::vector<float> allTarget(targetPos.size() * 2u);
+    std::vector<float> allQuery(queryPos.size() * 2u);
+    for (uint32_t w = 0u; w < 2u; ++w) {
+        std::copy(targetPos.begin(), targetPos.end(), allTarget.begin() + w * targetPos.size());
+        std::copy(queryPos.begin(), queryPos.end(), allQuery.begin() + w * queryPos.size());
+    }
+    std::vector<uint32_t> outQ(maxVt), outF(maxVt);
+    CHECK(fcd_detect_directed_vt(det, allTarget.data(), allQuery.data(), 0.008f,
+                                 outQ.data(), outF.data(), &st) == 0,
+          "directed BVH8 detect failed");
+    const uint32_t bvhCnt = st.vt_count;
+    CHECK(bvhCnt > 0u && st.ee_count == 0u, "directed BVH8 found no VT pairs");
+
+    // Switch runtime backend BVH8 -> Meshlet-kNN and verify matching counts.
+    fcd_set_backend(det, FCD_BACKEND_MESHLET_KNN);
+    fcd_reset(det);
+    CHECK(fcd_detect_directed_vt(det, allTarget.data(), allQuery.data(), 0.008f,
+                                 outQ.data(), outF.data(), &st) == 0,
+          "directed Meshlet-kNN detect after set_backend failed");
+    CHECKF(st.vt_count == bvhCnt && st.ee_count == 0u,
+           "directed Meshlet-kNN count %u != BVH8 count %u", st.vt_count, bvhCnt);
+
+    // Count-only mode (NULL output buffers).
+    FcdDetectStats countOnly{};
+    CHECK(fcd_detect_directed_vt(det, allTarget.data(), allQuery.data(), 0.008f,
+                                 nullptr, nullptr, &countOnly) == 0,
+          "directed count-only detect failed");
+    CHECK(countOnly.vt_count == bvhCnt, "count-only VT mismatch");
+
+    fcd_destroy(det);
+}
+
+void testDirectedVtMultiWorldOracleAndFarOffset() {
+    std::vector<float> targetRest;
+    std::vector<uint32_t> faces;
+    makeSingleSheet(10, 0.01f, 0.0f, targetRest, faces);
+    std::vector<float> queryRest;
+    std::vector<uint32_t> unusedFaces;
+    makeSingleSheet(8, 0.01f, 0.004f, queryRest, unusedFaces);
+
+    const uint32_t vCount = static_cast<uint32_t>(targetRest.size() / 3u);
+    const uint32_t fCount = static_cast<uint32_t>(faces.size() / 3u);
+    const uint32_t qCount = static_cast<uint32_t>(queryRest.size() / 3u);
+    const uint32_t worlds = 6u;
+    const float qR = 0.0075f;
+    const float qR2 = qR * qR;
+
+    // Give each world distinct offsets (including far-from-origin coordinates) and z-gaps:
+    // w=0: far in the air (0 contacts), w=1..5: contacting at varying gaps and large world translations.
+    const float offsets[6][3] = {
+        {   0.0f,    0.0f,   0.0f },
+        { 500.0f, -300.0f, 120.0f },
+        { -80.0f,  250.0f, -40.0f },
+        {   1.5f,   -2.5f,   0.5f },
+        {1000.0f, 1000.0f, 500.0f },
+        {  -0.2f,    0.3f,  -0.1f },
+    };
+    const float zGaps[6] = { 0.200f, 0.0025f, 0.0055f, 0.0015f, 0.0030f, 0.0065f };
+
+    std::vector<float> allTarget(static_cast<size_t>(worlds) * targetRest.size());
+    std::vector<float> allQuery(static_cast<size_t>(worlds) * queryRest.size());
+    for (uint32_t w = 0u; w < worlds; ++w) {
+        for (uint32_t i = 0u; i < vCount; ++i) {
+            allTarget[(w * vCount + i) * 3u + 0u] = targetRest[i * 3u + 0u] + offsets[w][0];
+            allTarget[(w * vCount + i) * 3u + 1u] = targetRest[i * 3u + 1u] + offsets[w][1];
+            allTarget[(w * vCount + i) * 3u + 2u] = targetRest[i * 3u + 2u] + offsets[w][2];
+        }
+        for (uint32_t i = 0u; i < qCount; ++i) {
+            allQuery[(w * qCount + i) * 3u + 0u] = queryRest[i * 3u + 0u] + offsets[w][0] + 0.003f;
+            allQuery[(w * qCount + i) * 3u + 1u] = queryRest[i * 3u + 1u] + offsets[w][1] + 0.002f;
+            allQuery[(w * qCount + i) * 3u + 2u] = offsets[w][2] + zGaps[w];
+        }
+    }
+
+    // Exact brute-force CPU oracle: find closest triangle within qR for each (w, q).
+    std::vector<uint32_t> oracleBestF(worlds * qCount, 0xFFFFFFFFu);
+    std::vector<float> oracleBestD2(worlds * qCount, qR2);
+    uint32_t expectedCrit = 0u;
+    for (uint32_t w = 0u; w < worlds; ++w) {
+        for (uint32_t q = 0u; q < qCount; ++q) {
+            const float* qp = &allQuery[(w * qCount + q) * 3u];
+            float best = qR2;
+            uint32_t bestF = 0xFFFFFFFFu;
+            for (uint32_t f = 0u; f < fCount; ++f) {
+                const uint32_t* tri = &faces[f * 3u];
+                const float d2 = pointTriDistSq(
+                    qp,
+                    &allTarget[(w * vCount + tri[0]) * 3u],
+                    &allTarget[(w * vCount + tri[1]) * 3u],
+                    &allTarget[(w * vCount + tri[2]) * 3u]
+                );
+                if (d2 < best) {
+                    best = d2;
+                    bestF = f;
+                }
+            }
+            oracleBestF[w * qCount + q] = bestF;
+            oracleBestD2[w * qCount + q] = best;
+            if (best < 0.25f * qR2) ++expectedCrit;
+        }
+    }
+    CHECK(expectedCrit > 0u, "oracle must have critical contacts");
+
+    const struct { FcdBackend backend; uint32_t highRecall; const char* name; } cases[] = {
+        { FCD_BACKEND_BVH8,        0u, "directed-bvh8" },
+        { FCD_BACKEND_MESHLET_KNN, 0u, "directed-meshlet" },
+        { FCD_BACKEND_MESHLET_KNN, 1u, "directed-meshlet-high" },
+    };
+
+    for (const auto& tc : cases) {
+        FcdConfig cfg{};
+        fcd_default_config(tc.backend, qR, &cfg);
+        cfg.meshlet_high_recall = tc.highRecall;
+        FcdDetector* det = fcd_create_directed_vt(
+            targetRest.data(), vCount, faces.data(), fCount,
+            queryRest.data(), qCount, worlds, &cfg
+        );
+        CHECKF(det != nullptr, "%s create failed", tc.name);
+        if (!det) continue;
+
+        uint32_t maxVt = 0u, maxEe = 0u;
+        fcd_get_pair_capacity(det, &maxVt, &maxEe);
+        std::vector<uint32_t> outQ(maxVt), outF(maxVt);
+        FcdDetectStats st{};
+        CHECKF(fcd_detect_directed_vt(det, allTarget.data(), allQuery.data(), qR,
+                                      outQ.data(), outF.data(), &st) == 0,
+               "%s detect failed", tc.name);
+
+        // Verify zero out-of-range, zero cross-world, zero out-of-radius pairs, and world 0 has 0 hits.
+        uint32_t bad = 0u;
+        uint32_t world0Hits = 0u;
+        std::vector<float> bestFoundD2(worlds * qCount, qR2 * 2.0f);
+        for (uint32_t i = 0u; i < st.vt_count; ++i) {
+            const uint32_t gq = outQ[i], gf = outF[i];
+            if (gq >= worlds * qCount || gf >= worlds * fCount) { ++bad; continue; }
+            const uint32_t wq = gq / qCount, wf = gf / fCount;
+            if (wq != wf) { ++bad; continue; }
+            if (wq == 0u) ++world0Hits;
+            const uint32_t fl = gf % fCount;
+            const uint32_t* tri = &faces[fl * 3u];
+            const float d2 = pointTriDistSq(
+                &allQuery[gq * 3u],
+                &allTarget[(wq * vCount + tri[0]) * 3u],
+                &allTarget[(wq * vCount + tri[1]) * 3u],
+                &allTarget[(wq * vCount + tri[2]) * 3u]
+            );
+            if (d2 > 1.0005f * qR2) ++bad;
+            if (d2 < bestFoundD2[gq]) bestFoundD2[gq] = d2;
+        }
+        CHECKF(bad == 0u, "%s emitted %u invalid/cross-world/out-of-radius pairs", tc.name, bad);
+        CHECKF(world0Hits == 0u, "%s emitted %u hits in separated world 0", tc.name, world0Hits);
+
+        // Verify 100% critical recall (closest distance matches oracle within tiny tolerance).
+        uint32_t missedCrit = 0u;
+        for (uint32_t gq = 0u; gq < worlds * qCount; ++gq) {
+            if (oracleBestD2[gq] < 0.25f * qR2) {
+                if (bestFoundD2[gq] > oracleBestD2[gq] + 1.0e-7f) ++missedCrit;
+            }
+        }
+        CHECKF(missedCrit == 0u, "%s missed %u / %u critical contacts across far-offset worlds",
+               tc.name, missedCrit, expectedCrit);
+        fcd_destroy(det);
+    }
+}
+
+void testDirectedVtApproachingMaskAndSingleStepGraph() {
+    std::vector<float> targetRest;
+    std::vector<uint32_t> faces;
+    makeSingleSheet(12, 0.01f, 0.0f, targetRest, faces);
+    std::vector<float> queryRest;
+    std::vector<uint32_t> unusedFaces;
+    makeSingleSheet(10, 0.01f, 0.010f, queryRest, unusedFaces);
+
+    const uint32_t vCount = static_cast<uint32_t>(targetRest.size() / 3u);
+    const uint32_t fCount = static_cast<uint32_t>(faces.size() / 3u);
+    const uint32_t qCount = static_cast<uint32_t>(queryRest.size() / 3u);
+    const uint32_t worlds = 4u;
+    const float qR = 0.008f;
+
+    // 1. Test approaching query sheet crossing from 1.4*r down to 0.2*r across s=6 reuse steps
+    //    AND dynamic active-query masking + single-step CUDA Graph capture & replay.
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_MESHLET_KNN, qR, &cfg);
+    cfg.meshlet_high_recall = 1u;
+    FcdDetector* det = fcd_create_directed_vt(
+        targetRest.data(), vCount, faces.data(), fCount,
+        queryRest.data(), qCount, worlds, &cfg
+    );
+    CHECK(det != nullptr, "directed meshlet create failed");
+    if (!det) return;
+
+    uint32_t maxVt = 0u, maxEe = 0u;
+    fcd_get_pair_capacity(det, &maxVt, &maxEe);
+
+    std::vector<float> hTarget(static_cast<size_t>(worlds) * targetRest.size());
+    std::vector<float> hQuery(static_cast<size_t>(worlds) * queryRest.size());
+    std::vector<uint8_t> hMask(static_cast<size_t>(worlds) * qCount, 1u);
+    for (uint32_t w = 0u; w < worlds; ++w) {
+        std::copy(targetRest.begin(), targetRest.end(), hTarget.begin() + w * targetRest.size());
+        std::copy(queryRest.begin(), queryRest.end(), hQuery.begin() + w * queryRest.size());
+    }
+
+    float* dTarget = nullptr;
+    float* dQuery = nullptr;
+    uint8_t* dMask = nullptr;
+    uint32_t* dVtQ = nullptr;
+    uint32_t* dVtF = nullptr;
+    uint32_t* dCounts = nullptr;
+    cudaMalloc(reinterpret_cast<void**>(&dTarget), hTarget.size() * sizeof(float));
+    cudaMalloc(reinterpret_cast<void**>(&dQuery),  hQuery.size() * sizeof(float));
+    cudaMalloc(reinterpret_cast<void**>(&dMask),   hMask.size() * sizeof(uint8_t));
+    cudaMalloc(reinterpret_cast<void**>(&dVtQ),    maxVt * sizeof(uint32_t));
+    cudaMalloc(reinterpret_cast<void**>(&dVtF),    maxVt * sizeof(uint32_t));
+    cudaMalloc(reinterpret_cast<void**>(&dCounts), 2u * sizeof(uint32_t));
+
+    cudaStream_t stream = nullptr;
+    cudaStreamCreate(&stream);
+    cudaMemcpy(dTarget, hTarget.data(), hTarget.size() * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(dQuery,  hQuery.data(),  hQuery.size() * sizeof(float),  cudaMemcpyHostToDevice);
+    cudaMemcpy(dMask,   hMask.data(),   hMask.size() * sizeof(uint8_t), cudaMemcpyHostToDevice);
+
+    // Capture a SINGLE-STEP CUDA Graph and replay it across 12 moving frames!
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal) == cudaSuccess,
+          "directed VT single-step graph begin capture failed");
+    const int32_t enc = fcd_cuda_encode_directed_vt(
+        det, dTarget, dQuery, dMask, qR, dVtQ, dVtF, dCounts, 0u, stream
+    );
+    CHECK(enc == 1, "fcd_cuda_encode_directed_vt returned != 1 during capture");
+    CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess,
+          "directed VT single-step graph end capture failed");
+    CHECK(instantiateGraph(&exec, graph) == cudaSuccess,
+          "directed VT single-step graph instantiate failed");
+
+    // Step 0..11: query sheet approaches smoothly from z = 1.35*r to z = 0.25*r (delta = 0.1*r per step, below CFL!).
+    // Mask out world 1 on steps 0..7, then enable world 1 on step 8 (mid-stride) to test mask reactivation!
+    for (int step = 0; step < 12; ++step) {
+        const float z = qR * (1.35f - 0.10f * static_cast<float>(step));
+        for (uint32_t w = 0u; w < worlds; ++w) {
+            for (uint32_t q = 0u; q < qCount; ++q) {
+                hQuery[(w * qCount + q) * 3u + 2u] = z;
+                hMask[w * qCount + q] = (w == 1u && step < 8) ? 0u : 1u;
+            }
+        }
+        cudaMemcpyAsync(dQuery, hQuery.data(), hQuery.size() * sizeof(float), cudaMemcpyHostToDevice, stream);
+        cudaMemcpyAsync(dMask,  hMask.data(),  hMask.size() * sizeof(uint8_t), cudaMemcpyHostToDevice, stream);
+        CHECK(cudaGraphLaunch(exec, stream) == cudaSuccess, "directed VT graph launch failed");
+        uint32_t hCnt[2] = {0u, 0u};
+        cudaMemcpyAsync(hCnt, dCounts, 2u * sizeof(uint32_t), cudaMemcpyDeviceToHost, stream);
+        cudaStreamSynchronize(stream);
+
+        if (z > qR + 1.0e-4f) {
+            CHECKF(hCnt[0] == 0u, "step %d (z=%.5f > r) expected 0 pairs, got %u", step, z, hCnt[0]);
+        } else if (z < qR - 1.0e-4f) {
+            std::vector<uint32_t> gotQ(std::min(hCnt[0], maxVt));
+            cudaMemcpy(gotQ.data(), dVtQ, gotQ.size() * sizeof(uint32_t), cudaMemcpyDeviceToHost);
+            uint32_t perWorld[4] = {0u, 0u, 0u, 0u};
+            for (uint32_t gq : gotQ) {
+                if (gq < worlds * qCount) ++perWorld[gq / qCount];
+            }
+            if (step < 8) {
+                CHECKF(perWorld[1] == 0u, "step %d masked world 1 emitted %u pairs", step, perWorld[1]);
+                CHECKF(perWorld[0] > 0u && perWorld[2] > 0u && perWorld[3] > 0u,
+                       "step %d approaching sheet missed contacts during reuse (%u, %u, %u)",
+                       step, perWorld[0], perWorld[2], perWorld[3]);
+            } else {
+                // World 1 reactivated mid-stride must match active worlds immediately!
+                CHECKF(perWorld[1] == perWorld[0] && perWorld[1] > 0u,
+                       "step %d reactivated world 1 count %u != world 0 count %u",
+                       step, perWorld[1], perWorld[0]);
+            }
+        }
+    }
+
+    cudaGraphExecDestroy(exec);
+    cudaGraphDestroy(graph);
+    cudaStreamDestroy(stream);
+    cudaFree(dTarget);
+    cudaFree(dQuery);
+    cudaFree(dMask);
+    cudaFree(dVtQ);
+    cudaFree(dVtF);
+    cudaFree(dCounts);
+    fcd_destroy(det);
+}
+
 } // namespace
 
 int main() {
@@ -1024,6 +1386,9 @@ int main() {
     testSharedWorlds();
     testConcurrentMortonClones();
     testStKnnShuffledIds();
+    testDirectedVtValidationAndSwitch();
+    testDirectedVtMultiWorldOracleAndFarOffset();
+    testDirectedVtApproachingMaskAndSingleStepGraph();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");

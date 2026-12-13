@@ -212,3 +212,31 @@ public func fcd_detect_sized(
     }
     return 0
 }
+
+@_cdecl("fcd_create_directed_vt")
+public func fcd_create_directed_vt(
+    _ restTargetXyz: UnsafePointer<Float>?,
+    _ targetVertexCount: UInt32,
+    _ faces: UnsafePointer<UInt32>?,
+    _ faceCount: UInt32,
+    _ restQueryXyz: UnsafePointer<Float>?,
+    _ queryCount: UInt32,
+    _ worldCount: UInt32,
+    _ configRaw: UnsafeRawPointer?
+) -> UnsafeMutableRawPointer? {
+    // Directed world-batched VT is currently implemented on CUDA.
+    return nil
+}
+
+@_cdecl("fcd_detect_directed_vt")
+public func fcd_detect_directed_vt(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ targetXyz: UnsafePointer<Float>?,
+    _ queryXyz: UnsafePointer<Float>?,
+    _ queryRadius: Float,
+    _ outVtQ: UnsafeMutablePointer<UInt32>?,
+    _ outVtF: UnsafeMutablePointer<UInt32>?,
+    _ outStatsRaw: UnsafeMutableRawPointer?
+) -> Int32 {
+    return -1
+}

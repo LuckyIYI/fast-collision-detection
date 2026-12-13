@@ -50,6 +50,30 @@ FcdDetector* fcd_create(
     const FcdConfig* config
 );
 
+// Create a directed point-set -> triangle-mesh (VT-only) detector shared across
+// `world_count` homogeneous environments (world_count >= 1).
+//
+// Static topology (faces, BVH8 / meshlet tables, spatially sorted query order) is built
+// once from the rest pose and shared read-only across all worlds. No edge tree or
+// self-contact buffers are allocated. Currently implemented on CUDA for FCD_BACKEND_BVH8
+// and FCD_BACKEND_MESHLET_KNN; returns NULL on unsupported backends, invalid inputs,
+// index overflow (world_count * query_count or world_count * face_count > UINT32_MAX),
+// or platforms without directed-VT support.
+//
+// rest_target_xyz: float[target_vertex_count * 3]
+// faces:           uint32_t[face_count * 3], each index < target_vertex_count
+// rest_query_xyz:  float[query_count * 3]
+FcdDetector* fcd_create_directed_vt(
+    const float* rest_target_xyz,
+    uint32_t target_vertex_count,
+    const uint32_t* faces,
+    uint32_t face_count,
+    const float* rest_query_xyz,
+    uint32_t query_count,
+    uint32_t world_count,
+    const FcdConfig* config
+);
+
 void fcd_destroy(FcdDetector* det);
 
 // Switch backend at runtime without rebuilding mesh topology.
@@ -98,6 +122,25 @@ int32_t fcd_detect(
     uint32_t* out_vt_f,
     uint32_t* out_ee_0,
     uint32_t* out_ee_1,
+    FcdDetectStats* out_stats
+);
+
+// Run directed point-set -> triangle-mesh VT detection across all `world_count` worlds.
+// target_xyz:   float[world_count * target_vertex_count * 3]
+// query_xyz:    float[world_count * query_count * 3]
+// query_radius: > 0 overrides config.query_radius for this step
+// out_vt_q/f:   optional output arrays of length >= max_vt from fcd_get_pair_capacity;
+//               entries hold world-strided flat indices:
+//                 q_global = w * query_count + q_local,
+//                 f_global = w * face_count + f_local.
+// Returns 0 on success, non-zero on invalid arguments or failure.
+int32_t fcd_detect_directed_vt(
+    FcdDetector* det,
+    const float* target_xyz,
+    const float* query_xyz,
+    float query_radius,
+    uint32_t* out_vt_q,
+    uint32_t* out_vt_f,
     FcdDetectStats* out_stats
 );
 
