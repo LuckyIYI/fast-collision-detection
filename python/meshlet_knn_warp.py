@@ -402,6 +402,7 @@ def ms_warp_reuse_vt_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
+    high_recall: bool,
 ):
     if state[2] != 0 or state[3] != 0:
         return
@@ -433,7 +434,8 @@ def ms_warp_reuse_vt_kernel(
                 ids, dists = ms_eval_tri(u0, u1, is_virt, p, ring0, ring1, s, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
 
         if not is_virt:
-            for k in range(6):
+            n_lim = wp.where(high_recall, 8, 6)
+            for k in range(n_lim):
                 nb = ms_select8(ring0.direct, k)
                 if nb < 0:
                     break
@@ -444,7 +446,8 @@ def ms_warp_reuse_vt_kernel(
                         break
                     ids, dists = ms_eval_tri(u0, u1, False, p, ring0, ring1, ns, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
         else:
-            for k in range(2):
+            v_lim = wp.where(high_recall, 4, 2)
+            for k in range(v_lim):
                 s0 = ms_select4(vt_prev[old_phase, u0], k)
                 s1 = ms_select4(vt_prev[old_phase, u1], k)
                 if s0 >= 0:
@@ -564,11 +567,11 @@ def ms_warp_ee_kernel(
             for fj in range(f_lim):
                 f_slot = ms_select4(vts, fj)
                 if f_slot < 0:
-                    continue
+                    break
                 if qi == 1 and (f_slot == vt0[0] or f_slot == vt0[1] or f_slot == vt0[2] or f_slot == vt0[3]):
                     continue
                 fe = slot_face_edges[f_slot]
-                do_scat = (is_disc or high_recall) and fj <= 1
+                do_scat = is_disc and fj <= 1
                 if fe[3] <= edge_id and not do_scat:
                     continue
                 for k in range(3):
@@ -983,6 +986,7 @@ def ms_warp_reuse_vt_k8_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
+    high_recall: bool,
 ):
     if state[2] != 0 or state[3] != 0:
         return
@@ -1015,7 +1019,8 @@ def ms_warp_reuse_vt_k8_kernel(
             ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, s, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
 
         if not is_virt:
-            for k in range(6):
+            n_lim = wp.where(high_recall, 8, 6)
+            for k in range(n_lim):
                 nb = ms_select8(ring0.direct, k)
                 if nb < 0:
                     break
@@ -1026,7 +1031,8 @@ def ms_warp_reuse_vt_k8_kernel(
                         break
                     ids, dists = ms_eval_tri8(u0, u1, False, p, ring0, ring1, ns, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
         else:
-            for k in range(2):
+            v_lim = wp.where(high_recall, 4, 2)
+            for k in range(v_lim):
                 s0 = ms_select8(vt_prev[old_phase, u0], k)
                 s1 = ms_select8(vt_prev[old_phase, u1], k)
                 if s0 >= 0:
@@ -1299,7 +1305,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.ee_rev = wp.full((self.edge_count, 8), -1, dtype=int, device=self.device)
         # Step, age of last EE discovery, EE refresh flag, VT-only override.
         # A VT-only refresh must preserve the cumulative EE displacement.
-        self._initial_state = np.array([-1, 0, 1, int(self.high_recall)], np.int32)
+        self._initial_state = np.array([-1, 0, 1, 0], np.int32)
         self.state = wp.array(self._initial_state, dtype=int, device=self.device)
         self._query_vt_kernel = ms_warp_query_vt_k8_kernel if self.top_k == 8 else ms_warp_query_vt_kernel
         self._reuse_vt_kernel = ms_warp_reuse_vt_k8_kernel if self.top_k == 8 else ms_warp_reuse_vt_kernel
@@ -1364,7 +1370,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             q_threads,
             [positions, self.query_pos, self.virt_info, self.rings, self.slot_faces, self.face_adj4,
              self.tri_lo, self.tri_hi, self.vt_prev, self.counts, self.vt_query, self.vt_target,
-             self.state, radius_sq, self.vertex_count, self.total_q],
+             self.state, radius_sq, self.vertex_count, self.total_q, self.high_recall],
             block_dim=32,
             device=self.device,
         )
