@@ -488,12 +488,15 @@ class DiscoveryBoxes:
     meshlet_hi: wp.array[wp.vec3]
     super_lo: wp.array[wp.vec3]
     super_hi: wp.array[wp.vec3]
+    meshlet_max_edge: wp.array[int]
+    super_max_edge: wp.array[int]
 
 
 @wp.kernel
 def ms_warp_ee_kernel(
     positions: wp.array[wp.vec3],
     edges: wp.array[wp.vec2i],
+    edge_order: wp.array[int],
     edge_virt_span: wp.array[wp.vec2i],
     rings: Rings,
     slot_face_edges: wp.array[wp.vec4i],
@@ -511,9 +514,10 @@ def ms_warp_ee_kernel(
     high_recall: bool,
     boxes: DiscoveryBoxes,
 ):
-    edge_id = wp.tid()
-    lane = edge_id & 31
-    active = edge_id < edge_count
+    tid = wp.tid()
+    lane = tid & 31
+    active = tid < edge_count
+    edge_id = edge_order[wp.min(tid, edge_count - 1)]
     step = state[0]
     is_disc = state[2] != 0
     new_phase = step & 1
@@ -608,14 +612,21 @@ def ms_warp_ee_kernel(
                 ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
-        if high_recall and is_disc:
+        if high_recall and is_disc and dists[3] > 0.0:
             for sb in range(boxes.super_lo.shape[0]):
+                if dists[3] <= 0.0:
+                    break
+                if boxes.super_max_edge[sb] <= edge_id:
+                    continue
                 if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[3]:
                     continue
                 meshlets = box_mask(boxes.meshlet_lo, boxes.meshlet_hi, sb * 32, e_lo, e_hi, dists[3])
                 while meshlets != wp.uint32(0):
                     mi, meshlets = pop_first(meshlets)
-                    start_face = (sb * 32 + mi) * 32
+                    m_idx = sb * 32 + mi
+                    if boxes.meshlet_max_edge[m_idx] <= edge_id:
+                        continue
+                    start_face = m_idx * 32
                     faces = box_mask(boxes.tri_lo, boxes.tri_hi, start_face, e_lo, e_hi, dists[3])
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
@@ -1063,6 +1074,7 @@ def ms_warp_reuse_vt_k8_kernel(
 def ms_warp_ee_k8_kernel(
     positions: wp.array[wp.vec3],
     edges: wp.array[wp.vec2i],
+    edge_order: wp.array[int],
     edge_virt_span: wp.array[wp.vec2i],
     rings: Rings,
     slot_face_edges: wp.array[wp.vec4i],
@@ -1080,9 +1092,10 @@ def ms_warp_ee_k8_kernel(
     high_recall: bool,
     boxes: DiscoveryBoxes,
 ):
-    edge_id = wp.tid()
-    lane = edge_id & 31
-    active = edge_id < edge_count
+    tid = wp.tid()
+    lane = tid & 31
+    active = tid < edge_count
+    edge_id = edge_order[wp.min(tid, edge_count - 1)]
     step = state[0]
     is_disc = state[2] != 0
     new_phase = step & 1
@@ -1177,14 +1190,21 @@ def ms_warp_ee_k8_kernel(
                 ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
-        if high_recall and is_disc:
+        if high_recall and is_disc and dists[7] > 0.0:
             for sb in range(boxes.super_lo.shape[0]):
+                if dists[7] <= 0.0:
+                    break
+                if boxes.super_max_edge[sb] <= edge_id:
+                    continue
                 if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[7]:
                     continue
                 meshlets = box_mask(boxes.meshlet_lo, boxes.meshlet_hi, sb * 32, e_lo, e_hi, dists[7])
                 while meshlets != wp.uint32(0):
                     mi, meshlets = pop_first(meshlets)
-                    start_face = (sb * 32 + mi) * 32
+                    m_idx = sb * 32 + mi
+                    if boxes.meshlet_max_edge[m_idx] <= edge_id:
+                        continue
+                    start_face = m_idx * 32
                     faces = box_mask(boxes.tri_lo, boxes.tri_hi, start_face, e_lo, e_hi, dists[7])
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
@@ -1259,9 +1279,19 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.meshlet_hi = wp.empty(self.meshlet_count, dtype=wp.vec3, device=self.device)
         self.super_lo = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
         self.super_hi = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
+        meshlet_max_edge = np.array(
+            [slot_face_edges[m * 32 : min((m + 1) * 32, self.face_count), 3].max(initial=-1) for m in range(self.meshlet_count)],
+            dtype=np.int32,
+        )
+        super_max_edge = np.array(
+            [meshlet_max_edge[sb * 32 : min((sb + 1) * 32, self.meshlet_count)].max(initial=-1) for sb in range(self.super_count)],
+            dtype=np.int32,
+        )
+        self.meshlet_max_edge = wp.array(meshlet_max_edge, dtype=int, device=self.device)
+        self.super_max_edge = wp.array(super_max_edge, dtype=int, device=self.device)
 
         self.boxes = DiscoveryBoxes()
-        for name in ("tri_lo", "tri_hi", "meshlet_lo", "meshlet_hi", "super_lo", "super_hi"):
+        for name in ("tri_lo", "tri_hi", "meshlet_lo", "meshlet_hi", "super_lo", "super_hi", "meshlet_max_edge", "super_max_edge"):
             setattr(self.boxes, name, getattr(self, name))
         prev_dtype = vec8i if self.top_k == 8 else wp.vec4i
         self.vt_prev = wp.full((2, self.total_q), -1, dtype=prev_dtype, device=self.device)
@@ -1342,7 +1372,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         wp.launch(
             self._ee_kernel,
             e_threads,
-            [positions, self.edge_vertices, self.edge_virt_span, self.rings, self.slot_face_edges,
+            [positions, self.edge_vertices, self.edge_order, self.edge_virt_span, self.rings, self.slot_face_edges,
              self.edge_adj4, self.vt_prev, self.ee_prev, self.ee_rev,
              self.counts, self.ee_query, self.ee_target, self.state,
              radius_sq, self.vertex_count, self.edge_count, self.high_recall, self.boxes],
