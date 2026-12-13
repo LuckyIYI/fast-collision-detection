@@ -721,3 +721,17 @@ Exposing both behind one directed C interface lets real simulation engines choos
     \bottomrule
   \end{tabular}
 \end{table*}
+
+To place directed multi-world batching in context against the default broadphase/narrowphase primitives used by Newton/Warp~\cite{macklin2022warp}, Figure~\ref{fig:directed-vt-scaling} sweeps $W \in \{1, 4, 16, 32, 64, 128, 256, 512, 1{,}024\}$ on the same sub-CFL scene (\code{bench/directed\_vt/bench\_scaling\_warp.py}, data in \code{bench/directed\_vt/results/scaling\_rtx\_pro\_6000.csv}) against two Warp baselines on the same GPU: per-world \code{wp.Mesh} BVH (\code{mesh.refit()} + \code{wp.mesh\_query\_point\_no\_sign}, CUDA-graph captured to eliminate Python launch overhead) and a single-launch batched \code{wp.HashGrid} over triangle centroids with exact point--triangle distance checks.
+Even though both Warp baselines return only the single nearest face per probe ($1.40\text{M}$ hits at $W=1{,}024$) whereas directed FCD returns up to Top-4 faces per probe ($5.50\text{M}$ pairs), the scaling gap widens sharply with $W$.
+\code{wp.Mesh} BVH flatlines near $24.5$--$28.0\text{k}$ world-steps/s ($41.76$\,ms at $W=1{,}024$) because each world launches its own small \code{refit()} kernel sequentially ($\approx 37$--$41\,\mu\text{s}$/world).
+\code{wp.HashGrid} avoids per-world refit launches and briefly overtakes \code{wp.Mesh} at $W=64$--$256$ (peaking at $80.9\text{k}$ world-steps/s at $W=64$), before bucket saturation across $3.96\text{M}$ triangles degrades it to $76.82$\,ms ($13.3\text{k}$ world-steps/s) at $W=1{,}024$.
+In contrast, directed \STNCMeshlet{} with the coarse-AABB mask reaches a peak of $1.81\text{M}$ world-steps/s at $W=256$ ($0.142$\,ms) and sustains $1.69\text{M}$ world-steps/s at $W=1{,}024$ ($0.606$\,ms)---$68.9\times$ faster than CUDA-graph \code{wp.Mesh} BVH and $126.7\times$ faster than batched \code{wp.HashGrid} for this end-to-end directed multi-world workload---while stateless \code{directed-bvh8} reaches $1.52\text{M}$ world-steps/s ($0.674$\,ms) at $W=1{,}024$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/directed_vt_scaling.pdf}
+  \caption{\textbf{Multi-environment directed point-to-surface scaling ($W=1$--$1{,}024$, RTX~PRO~6000 Blackwell).} End-to-end detector time (left, log--log) and aggregate throughput (right, log--log) on the sub-CFL scene ($2{,}025$ vertices / $3{,}872$ triangles, $6{,}400$ probes/world, $r=6$\,mm). Directed FCD (Top-4 faces/probe) is compared against packed general FCD BVH8 and Newton/Warp's \code{wp.Mesh} BVH (CUDA-graph captured per-world refit + query) and batched \code{wp.HashGrid} (nearest face/probe). At $W=1{,}024$ ($6.55\text{M}$ probes/step), directed \STNCMeshlet{} + mask runs in $0.606$\,ms ($1.69\text{M}$ world-steps/s; $68.9\times$ faster than \code{wp.Mesh} BVH and $126.7\times$ faster than \code{wp.HashGrid}). Source data: \code{bench/directed\_vt/results/scaling\_rtx\_pro\_6000.csv}.}
+  \Description{Two log-log plots over world counts 1 to 1,024. Left: batch step time stays below 0.7 ms for all three directed FCD variants while general FCD BVH8 reaches 6.8 ms, Warp wp.Mesh BVH reaches 41.8 ms, and Warp wp.HashGrid reaches 76.8 ms. Right: aggregate throughput rises to 1.5--1.8M world-steps per second for directed FCD, whereas Warp wp.Mesh BVH flatlines near 25k and Warp wp.HashGrid peaks at 81k at 64 worlds before falling to 13k at 1,024 worlds.}
+  \label{fig:directed-vt-scaling}
+\end{figure*}
