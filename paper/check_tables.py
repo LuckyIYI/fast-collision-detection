@@ -2,6 +2,7 @@
 
 Run from any directory with Python 3.9+. No GPU, TeX or plotting dependencies.
 """
+import csv
 import json
 from pathlib import Path
 import re
@@ -179,10 +180,75 @@ def directed_vt(tex):
             raise ValueError(f'directed-vt mismatch for {label}: got {vals}, expected {expected}')
 
 
+def directed_vt_scaling(tex):
+    path = BENCH / 'directed_vt/results/scaling_rtx_pro_6000.csv'
+    rows = {}
+    with path.open() as f:
+        for r in csv.DictReader(f):
+            rows[(r['method'], int(r['worlds']))] = {
+                'ms': float(r['batch_ms']),
+                'wps': float(r['world_steps_per_s']),
+                'vram': float(r['vram_mib']),
+                'hits': int(r['last_hits']),
+            }
+    worlds = [1, 4, 16, 32, 64, 128, 256, 512, 1024]
+    fcd_methods = (
+        'fcd_directed_meshlet_mask', 'fcd_directed_meshlet',
+        'fcd_directed_bvh8', 'fcd_general_bvh8',
+    )
+    warp_methods = (
+        'warp_bvh_per_world', 'warp_bvh_per_world_mask',
+        'warp_bvh_packed', 'warp_bvh_packed_mask',
+        'warp_hashgrid', 'warp_hashgrid_mask',
+    )
+    for w in worlds:
+        for m in fcd_methods + warp_methods:
+            if (m, w) not in rows:
+                raise ValueError(f'Missing scaling CSV row ({m}, {w})')
+        fcd_hits = {rows[(m, w)]['hits'] for m in fcd_methods}
+        warp_hits = {rows[(m, w)]['hits'] for m in warp_methods}
+        if len(fcd_hits) != 1:
+            raise ValueError(f'FCD hit mismatch at W={w}: {fcd_hits}')
+        if len(warp_hits) != 1:
+            raise ValueError(f'Warp hit mismatch at W={w}: {warp_hits}')
+
+    block = tex.split('scaling\\_rtx\\_pro\\_6000.csv', 1)[1]
+    fcd_m = rows[('fcd_directed_meshlet_mask', 1024)]
+    fcd_b = rows[('fcd_directed_bvh8', 1024)]
+    pk_m = rows[('warp_bvh_packed_mask', 1024)]
+    pk_u = rows[('warp_bvh_packed', 1024)]
+    pw_m = rows[('warp_bvh_per_world_mask', 1024)]
+    hg_m = rows[('warp_hashgrid_mask', 1024)]
+    hg_u = rows[('warp_hashgrid', 1024)]
+    peak_w, peak_r = max(
+        ((w, rows[('fcd_directed_meshlet_mask', w)]) for w in worlds),
+        key=lambda item: item[1]['wps'],
+    )
+    expected_snippets = [
+        f"${pw_m['ms']:.2f}$\\,ms",
+        f"${pk_m['ms']:.3f}$\\,ms",
+        f"${pk_u['ms']:.3f}$\\,ms",
+        f"${hg_m['ms']:.3f}$\\,ms",
+        f"${hg_u['ms']:.3f}$\\,ms",
+        f"${peak_r['wps']/1e6:.2f}\\text{{M}}$ world-steps/s at $W={peak_w}$ (${peak_r['ms']:.3f}$\\,ms)",
+        f"${fcd_m['ms']:.3f}$\\,ms",
+        f"${fcd_m['wps']/1e6:.2f}\\text{{M}}$ world-steps/s",
+        f"${pk_m['ms']/fcd_m['ms']:.1f}\\times$ faster than packed",
+        f"${hg_m['ms']/fcd_m['ms']:.1f}\\times$ faster than",
+        f"${pw_m['ms']/fcd_m['ms']:.1f}\\times$ faster than per-world",
+        f"${fcd_b['ms']:.3f}$\\,ms",
+        f"${pk_u['ms']/fcd_b['ms']:.2f}\\times$ faster than unmasked packed",
+    ]
+    for snippet in expected_snippets:
+        if snippet not in block:
+            raise ValueError(f'Missing or stale scaling claim in 06_evaluation.tex: {snippet}')
+
+
 if __name__ == '__main__':
     source = (PAPER / 'sections/06_evaluation.tex').read_text()
     shapes(source)
     sliver_capacity()
     scale(source)
     directed_vt(source)
-    print('Verified 64 shape cells, 9 capacity trials, 64 GPU times, 32 scale ratios and 63 directed-VT cells.')
+    directed_vt_scaling(source)
+    print('Verified 64 shape cells, 9 capacity trials, 64 GPU times, 32 scale ratios, 63 directed-VT cells and 90 scaling rows.')
