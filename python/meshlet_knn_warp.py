@@ -559,12 +559,16 @@ def ms_warp_ee_kernel(
         f_lim = wp.where(is_disc or high_recall, 4, 2)
         total_q = 2 + v_cnt
         for qi in range(total_q):
+            if dists[3] <= 0.0:
+                break
             vts = vt0
             if qi == 1:
                 vts = vt1
             elif qi >= 2:
                 vts = vt_prev[new_phase, v_base + (qi - 2)]
             for fj in range(f_lim):
+                if dists[3] <= 0.0:
+                    break
                 f_slot = ms_select4(vts, fj)
                 if f_slot < 0:
                     break
@@ -1136,6 +1140,8 @@ def ms_warp_ee_k8_kernel(
         vt1 = vt_prev[new_phase, u1]
         vspan = edge_virt_span[edge_id]
         for qi in range(2 + vspan[1]):
+            if dists[7] <= 0.0:
+                break
             vts = vt0
             if qi == 1:
                 vts = vt1
