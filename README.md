@@ -12,6 +12,31 @@ A standalone, zero-dependency GPU self-collision detection module & **crowdsourc
 
 ---
 
+## Modes & Backend Support
+
+| Category | Mode / API | Queries | CUDA | Metal | Warp | Vulkan |
+|---|---|---|:-:|:-:|:-:|:-:|
+| **1. Surface Self-Collision** | `bvh8` (`exact, s=1` / `amort, s=2`) | All-pairs VT + EE | Yes (`K=4/8/16`) | Yes (`K=4/8/12`) | Yes (`K=4/8`) | Yes (`exact`) |
+| *(single mesh)* | `st-knn` (`hash s=1/2` / `fast, s=6`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4`) | Yes (`K=4/8`) | — |
+| | `meshlet-knn` (`s=6` / `s=6, high`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4`) | Yes (`K=4/8`) | — |
+| | `grid-hash` (`exact` reference) | All-pairs VT + EE | Yes | Yes | — | — |
+| **2. Split Multi-Body** | `SplitCollisionDetector` / `SplitCollisionEngine` | Separate self & external VT + EE | Yes (`K=4/8`, Linux) | Yes (`K=4`) | Yes (`K=4/8`) | — |
+| **3. Directed Point-to-Surface** | `fcd_create_directed_vt` (`bvh8` / `meshlet-knn` + optional active mask) | External points → mesh VT (`W` worlds) | Yes (`K=4/8/16`) | — | — | — |
+| **4. 1D Segments / Rods** | `fast_collision_segments.h` / `SegmentCollisionEngine` (stateless / temporal / tiles) | Segment–segment EE | Yes (Linux) | Yes | — | — |
+
+### Where each mode fits best
+
+- **Surface Self-Collision (`fcd_create`):**
+  - **`bvh8`:** Best when you need `100%` exact Top-K recall every step (`exact, s=1`), large displacements/teleports, or zero temporal state; `amort, s=2` trades minor EE recall for speed.
+  - **`st-knn`:** Best for cloth and deformable self-collision on small-to-medium meshes (2K–32K verts), unstructured meshes, or tight VRAM budgets (`hash s=2` for high recall, `fast, s=6` for lowest latency).
+  - **`meshlet-knn`:** Best for larger coherent meshes (≥32K–512K verts) and fine-substep trajectories where CFL-gated `s=6` temporal reuse amortizes broadphase discovery (`s=6, high` for `≥99.5%` EE recall).
+  - **`grid-hash`:** Exact uniform-grid spatial-hash reference baseline.
+- **Split Multi-Body (`SplitCollisionDetector`):** Best for multi-body scenes where dense self-contact would otherwise exhaust external inter-body Top-K slots (or vice versa), allowing independent backend/slot budgets per channel.
+- **Directed Point-to-Surface (`fcd_create_directed_vt`):** Best for batched parallel environments (`W = 1..1,024+`) and probe-based contact pipelines querying external points against a shared target surface without EE or self-contact. Use `bvh8` for minimal VRAM / rapid shear, or `meshlet-knn` (+ optional coarse-AABB active mask) for peak fine-substep throughput.
+- **1D Segments / Rods (`fast_collision_segments.h` / `SegmentCollisionEngine`):** Best for cables, sutures, hair, or rod piles with no triangles. Use the stateless BVH for incoherent motion and temporal 8-segment meshlets (or broadphase `8×8` tiles) for coherent bundles.
+
+---
+
 ## 1-Command Scoreboard (~10 seconds, Zero Dependencies)
 
 ```bash
@@ -162,6 +187,28 @@ det.close()
 Each search reserves its own four or eight slots per query. Omit either search
 to disable it. See [split search usage](docs/split.md) for the CUDA stream API,
 output sizes, and how labels affect exclusions.
+
+### Directed point-to-surface batching (CUDA)
+
+For probe-based contact or parallel RL rollouts querying external points against a shared target mesh across `W` worlds (no EE or target self-contact), use `fcd_create_directed_vt` / `fcd_cuda_encode_directed_vt` (`FCD_BACKEND_BVH8` or `FCD_BACKEND_MESHLET_KNN`). Static topology is built once and shared read-only across all worlds; an optional `d_active_queries` byte mask lets upstream coarse-AABB culling skip distant probes:
+
+```c
+#include "fast_collision_cuda.h"
+
+FcdConfig cfg;
+fcd_default_config(FCD_BACKEND_MESHLET_KNN, 0.006f, &cfg);
+FcdDetector* det = fcd_create_directed_vt(
+    rest_target, target_verts, faces, face_count,
+    rest_queries, query_count, world_count, &cfg
+);
+// Zero-copy, single-step CUDA Graph capturable (d_active_queries may be NULL):
+fcd_cuda_encode_directed_vt(
+    det, d_target_xyz, d_query_xyz, d_active_queries,
+    0.006f, d_vt_q, d_vt_f, d_counters, 0, stream
+);
+```
+
+Benchmark source and RTX PRO 6000 results (`W = 1..1,024`) are in [`cuda/bench/directed_vt.cpp`](cuda/bench/directed_vt.cpp) and [`bench/directed_vt/results/rtx_pro_6000.md`](bench/directed_vt/results/rtx_pro_6000.md).
 
 ### Indexed segments (optional CUDA & Metal)
 
