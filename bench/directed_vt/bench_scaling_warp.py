@@ -313,6 +313,9 @@ def eval_face_dist2(
     if f < 0:
         out_dist2[w, q] = radius_sq
         return
+    if f >= faces.shape[0]:
+        out_dist2[w, q] = 1.0e30
+        return
     tri = faces[f]
     out_dist2[w, q] = tri_dist_sq(targets[w, tri[0]], targets[w, tri[1]], targets[w, tri[2]], queries[w, q])
 
@@ -755,8 +758,9 @@ def verify_top1_per_probe_cycle(lib, worlds: int, target_rest, faces, query_rest
     mesh_ids = wp.array([m.id for m in meshes], dtype=wp.uint64, device=dev)
     ref_face = wp.empty((worlds, q_cnt), dtype=int, device=dev)
     ref_d2 = wp.empty((worlds, q_cnt), dtype=float, device=dev)
-    fcd_face = wp.empty(worlds * q_cnt, dtype=wp.int32, device=dev)
+    fcd_face = wp.empty((worlds, q_cnt), dtype=wp.int32, device=dev)
     fcd_d2 = wp.empty(worlds * q_cnt, dtype=wp.float32, device=dev)
+    actual_d2 = wp.empty((worlds, q_cnt), dtype=float, device=dev)
     stream = wp.Stream(dev)
     s_ptr = stream.cuda_stream
 
@@ -790,18 +794,30 @@ def verify_top1_per_probe_cycle(lib, worlds: int, target_rest, faces, query_rest
             lib.fcd_cuda_encode_directed_vt_nearest(det, d_targets[s].ptr, d_queries[s].ptr, m_ptr, QUERY_RADIUS, fcd_face.ptr, fcd_d2.ptr, s_ptr)
             if s >= 18:
                 wp.synchronize_stream(stream)
-                gf = fcd_face.numpy()
+                # Independently recompute exact squared distance to FCD's returned face ID.
+                wp.launch(eval_face_dist2, dim=(worlds, q_cnt), inputs=[d_targets[s], faces_wp, d_queries[s], fcd_face, r2, actual_d2], device=dev)
+                wp.synchronize()
+                gf = fcd_face.numpy().ravel()
                 gd2 = fcd_d2.numpy()
+                ad2 = actual_d2.numpy().ravel()
                 rf, rd2 = ref_steps[s]
                 ref_hit = rf >= 0
-                got_hit = gf >= 0
+                valid_face = (gf >= 0) & (gf < len(faces))
+                got_hit = valid_face
                 total_ref_hits += int(ref_hit.sum())
-                # Tied nearest faces & float32 ULP tolerance at large world offsets (<= 2 um).
-                d_err = np.abs(np.sqrt(np.maximum(gd2, 0.0)) - np.sqrt(np.maximum(rd2, 0.0)))
-                ok_hit = ref_hit & got_hit & (d_err <= 2e-6)
-                ok_miss = (~ref_hit) & (~got_hit) & (np.abs(gd2 - r2) <= 1e-5 * r2)
+                # Verify both the returned face ID (ad2 vs rd2) and FCD's reported distance (gd2 vs ad2).
+                d_face_err = np.abs(np.sqrt(np.maximum(ad2, 0.0)) - np.sqrt(np.maximum(rd2, 0.0)))
+                d_rep_err = np.abs(np.sqrt(np.maximum(gd2, 0.0)) - np.sqrt(np.maximum(ad2, 0.0)))
+                ok_hit = ref_hit & got_hit & (d_face_err <= 2e-6) & (d_rep_err <= 2e-6)
+                ok_miss = (~ref_hit) & (gf == -1) & (np.abs(gd2 - r2) <= 1e-5 * r2)
                 # Allow 1-ULP boundary flips strictly at d == r (within 2 um of QUERY_RADIUS).
-                ok_boundary = (ref_hit != got_hit) & (np.abs(np.sqrt(np.maximum(rd2, 0.0)) - QUERY_RADIUS) <= 2e-6) & (np.abs(np.sqrt(np.maximum(gd2, 0.0)) - QUERY_RADIUS) <= 2e-6)
+                ok_boundary = (
+                    (ref_hit != got_hit)
+                    & ((gf == -1) | valid_face)
+                    & (np.abs(np.sqrt(np.maximum(rd2, 0.0)) - QUERY_RADIUS) <= 2e-6)
+                    & (np.abs(np.sqrt(np.maximum(ad2, 0.0)) - QUERY_RADIUS) <= 2e-6)
+                    & (d_rep_err <= 2e-6)
+                )
                 matched_hits += int((ok_hit | (ref_hit & ok_boundary)).sum())
                 mismatches += int((~(ok_hit | ok_miss | ok_boundary)).sum())
         recall = 100.0 * matched_hits / max(1, total_ref_hits)
@@ -810,7 +826,7 @@ def verify_top1_per_probe_cycle(lib, worlds: int, target_rest, faces, query_rest
         if require_exact and mismatches != 0:
             raise RuntimeError(f"Exact BVH8 Top-1 per-probe mismatch at W={worlds} ({label}): {mismatches} mismatches")
 
-    del meshes, mesh_pts, mesh_ids, faces_flat, faces_wp, ref_face, ref_d2, fcd_face, fcd_d2, stream
+    del meshes, mesh_pts, mesh_ids, faces_flat, faces_wp, ref_face, ref_d2, fcd_face, fcd_d2, actual_d2, stream
     gc.collect()
 
 
