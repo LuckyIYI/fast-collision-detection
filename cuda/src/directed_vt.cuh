@@ -56,6 +56,16 @@ public:
         cudaStream_t stream
     );
 
+    int32_t encodeDetectNearest(
+        const float* d_targetXyz,
+        const float* d_queryXyz,
+        const uint8_t* d_activeQueries,
+        float queryRadius,
+        int32_t* d_nearestFace,
+        float* d_nearestDist2,
+        cudaStream_t stream
+    );
+
     int32_t detectRaw(
         const float* targetXyz,
         const float* queryXyz,

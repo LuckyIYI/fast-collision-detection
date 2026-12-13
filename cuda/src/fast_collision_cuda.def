@@ -16,5 +16,6 @@ EXPORTS
     fcd_detect_directed_vt
     fcd_cuda_encode_detect
     fcd_cuda_encode_directed_vt
+    fcd_cuda_encode_directed_vt_nearest
     fcd_cuda_device_name
     fcd_cuda_set_device

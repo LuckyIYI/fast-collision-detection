@@ -81,6 +81,31 @@ int32_t fcd_cuda_encode_directed_vt(
     cudaStream_t stream
 );
 
+// Zero-copy GPU-resident directed VT nearest-face (Top-1) query across `world_count`
+// worlds encoded directly into a caller-provided CUDA stream (single-step CUDA Graph
+// capturable, zero host copies, zero host synchronization, zero global atomics).
+//
+// Supported on handles created with `fcd_create_directed_vt` (`FCD_BACKEND_BVH8` or
+// `FCD_BACKEND_MESHLET_KNN`). Every element of `d_nearest_face` is deterministically
+// written every call:
+//   d_nearest_face  : int32_t[world_count * query_count]
+//                     Local target face index in [0, face_count - 1], or -1 if inactive
+//                     or no target face lies within `query_radius`.
+//   d_nearest_dist2 : optional float[world_count * query_count] (may be NULL).
+//                     Exact squared distance to `d_nearest_face`, or `query_radius^2` on miss.
+//
+// Returns 1 if GPU kernels were enqueued into `stream`, <0 on invalid arguments or error.
+int32_t fcd_cuda_encode_directed_vt_nearest(
+    FcdDetector* det,
+    const float* d_target_xyz,
+    const float* d_query_xyz,
+    const uint8_t* d_active_queries,
+    float query_radius,
+    int32_t* d_nearest_face,
+    float* d_nearest_dist2,
+    cudaStream_t stream
+);
+
 // Query the active CUDA device name (returns 0 on success, -1 on failure).
 int32_t fcd_cuda_device_name(char* out_name, size_t max_len);
 

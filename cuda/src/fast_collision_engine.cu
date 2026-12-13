@@ -1412,6 +1412,25 @@ FCD_API int32_t fcd_cuda_encode_directed_vt(
     );
 }
 
+FCD_API int32_t fcd_cuda_encode_directed_vt_nearest(
+    FcdDetector* det,
+    const float* d_target_xyz,
+    const float* d_query_xyz,
+    const uint8_t* d_active_queries,
+    float query_radius,
+    int32_t* d_nearest_face,
+    float* d_nearest_dist2,
+    cudaStream_t stream
+) {
+    if (!det || !det->directed || !d_target_xyz || !d_query_xyz || !d_nearest_face) {
+        return -1;
+    }
+    return det->directed->encodeDetectNearest(
+        d_target_xyz, d_query_xyz, d_active_queries, query_radius,
+        d_nearest_face, d_nearest_dist2, stream
+    );
+}
+
 FCD_API int32_t fcd_cuda_device_name(char* out_name, size_t max_len) {
     if (!out_name || max_len == 0) return -1;
     int dev = 0;

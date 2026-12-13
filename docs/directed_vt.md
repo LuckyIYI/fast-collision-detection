@@ -21,9 +21,17 @@ FcdDetector* det = fcd_create_directed_vt(
 );
 
 // Zero-copy, single-step CUDA Graph capturable (d_active_queries may be NULL):
+// Option A: Top-K compacted pair list (d_vt_q, d_vt_f, d_counters)
 fcd_cuda_encode_directed_vt(
     det, d_target_xyz, d_query_xyz, d_active_queries,
     0.006f, d_vt_q, d_vt_f, d_counters, 0, stream
+);
+
+// Option B: Nearest-face (Top-1) direct output (zero global atomics; d_nearest_dist2 may be NULL):
+// d_nearest_face[w * query_count + q] = local face index in [0, face_count - 1], or -1 on miss.
+fcd_cuda_encode_directed_vt_nearest(
+    det, d_target_xyz, d_query_xyz, d_active_queries,
+    0.006f, d_nearest_face, d_nearest_dist2, stream
 );
 ```
 

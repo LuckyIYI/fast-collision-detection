@@ -75,6 +75,7 @@ def load_fcd(lib_path: str):
     bind("fcd_cuda_set_device", i32, i32)
     bind("fcd_cuda_encode_detect", i32, p, p, f, p, p, p, p, p, u, u, p)
     bind("fcd_cuda_encode_directed_vt", i32, p, p, p, p, f, p, p, p, u, p)
+    bind("fcd_cuda_encode_directed_vt_nearest", i32, p, p, p, p, f, p, p, p)
     return lib
 
 
@@ -375,6 +376,60 @@ def bench_fcd_directed(lib, backend_id: int, use_mask: bool, worlds: int, target
     cnt = int(d_cnt.numpy()[0])
     lib.fcd_destroy(det)
     del d_vt_q, d_vt_f, d_cnt, stream
+    gc.collect()
+    return ms, vram_mib, cnt
+
+
+def bench_fcd_directed_nearest(lib, backend_id: int, use_mask: bool, worlds: int, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat):
+    dev = wp.get_device("cuda:0")
+    q_cnt = len(query_rest)
+    cfg = _FcdConfig()
+    lib.fcd_default_config(backend_id, QUERY_RADIUS, C.byref(cfg))
+    lib.fcd_cuda_set_device(0)
+
+    v_before = vram_used_bytes()
+    det = lib.fcd_create_directed_vt(
+        target_rest.ctypes.data, len(target_rest),
+        faces.ctypes.data, len(faces),
+        query_rest.ctypes.data, q_cnt,
+        worlds, C.byref(cfg),
+    )
+    if not det:
+        raise RuntimeError(f"fcd_create_directed_vt failed (backend={backend_id}, W={worlds})")
+    v_after = vram_used_bytes()
+    vram_mib = max(0.0, (v_after - v_before) / (1024.0 * 1024.0))
+
+    d_nearest_f = wp.empty(worlds * q_cnt, dtype=wp.int32, device=dev)
+    stream = wp.Stream(dev)
+    s_ptr = stream.cuda_stream
+
+    for _ in range(WARMUP_REPEATS):
+        lib.fcd_reset(det)
+        for s in range(NUM_STEPS):
+            m_ptr = d_masks_flat[s].ptr if use_mask else None
+            rc = lib.fcd_cuda_encode_directed_vt_nearest(det, d_targets[s].ptr, d_queries[s].ptr, m_ptr, QUERY_RADIUS, d_nearest_f.ptr, None, s_ptr)
+            if rc != 1:
+                raise RuntimeError(f"fcd_cuda_encode_directed_vt_nearest failed (rc={rc})")
+        wp.synchronize_stream(stream)
+
+    ev0 = wp.Event(dev, enable_timing=True)
+    ev1 = wp.Event(dev, enable_timing=True)
+    times = []
+    for _ in range(TIMED_REPEATS):
+        lib.fcd_reset(det)
+        wp.synchronize_stream(stream)
+        stream.record_event(ev0)
+        for s in range(NUM_STEPS):
+            m_ptr = d_masks_flat[s].ptr if use_mask else None
+            lib.fcd_cuda_encode_directed_vt_nearest(det, d_targets[s].ptr, d_queries[s].ptr, m_ptr, QUERY_RADIUS, d_nearest_f.ptr, None, s_ptr)
+        stream.record_event(ev1)
+        wp.synchronize_stream(stream)
+        times.append(wp.get_event_elapsed_time(ev0, ev1) / NUM_STEPS)
+
+    ms = float(np.median(times))
+    cnt = int((d_nearest_f.numpy() >= 0).sum())
+    lib.fcd_destroy(det)
+    del d_nearest_f, stream
     gc.collect()
     return ms, vram_mib, cnt
 
@@ -731,16 +786,20 @@ def main():
         wp.synchronize()
 
         runs = [
-            ("fcd_directed_meshlet_mask", lambda: bench_fcd_directed(lib, 3, True,  W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
-            ("fcd_directed_meshlet",      lambda: bench_fcd_directed(lib, 3, False, W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
-            ("fcd_directed_bvh8",         lambda: bench_fcd_directed(lib, 1, False, W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
-            ("fcd_general_bvh8",          lambda: bench_fcd_general_bvh8(lib, W, target_rest, faces, query_rest, h_targets, h_queries)),
-            ("warp_bvh_per_world",        lambda: bench_warp_mesh_bvh_per_world(W, faces, d_targets, d_queries, d_masks_2d, False)),
-            ("warp_bvh_per_world_mask",   lambda: bench_warp_mesh_bvh_per_world(W, faces, d_targets, d_queries, d_masks_2d, True)),
-            ("warp_bvh_packed",           lambda: bench_warp_mesh_bvh_packed(W, faces, d_targets, d_queries, d_masks_2d, False, args.spacing)),
-            ("warp_bvh_packed_mask",      lambda: bench_warp_mesh_bvh_packed(W, faces, d_targets, d_queries, d_masks_2d, True,  args.spacing)),
-            ("warp_hashgrid",             lambda: bench_warp_hashgrid(W, faces, d_targets, d_queries, d_masks_2d, False, args.spacing)),
-            ("warp_hashgrid_mask",        lambda: bench_warp_hashgrid(W, faces, d_targets, d_queries, d_masks_2d, True,  args.spacing)),
+            ("fcd_directed_meshlet_top1_mask", lambda: bench_fcd_directed_nearest(lib, 3, True,  W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_directed_meshlet_top1",      lambda: bench_fcd_directed_nearest(lib, 3, False, W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_directed_bvh8_top1_mask",    lambda: bench_fcd_directed_nearest(lib, 1, True,  W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_directed_bvh8_top1",         lambda: bench_fcd_directed_nearest(lib, 1, False, W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_directed_meshlet_mask",      lambda: bench_fcd_directed(lib, 3, True,  W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_directed_meshlet",           lambda: bench_fcd_directed(lib, 3, False, W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_directed_bvh8",              lambda: bench_fcd_directed(lib, 1, False, W, target_rest, faces, query_rest, d_targets, d_queries, d_masks_flat)),
+            ("fcd_general_bvh8",               lambda: bench_fcd_general_bvh8(lib, W, target_rest, faces, query_rest, h_targets, h_queries)),
+            ("warp_bvh_per_world",             lambda: bench_warp_mesh_bvh_per_world(W, faces, d_targets, d_queries, d_masks_2d, False)),
+            ("warp_bvh_per_world_mask",        lambda: bench_warp_mesh_bvh_per_world(W, faces, d_targets, d_queries, d_masks_2d, True)),
+            ("warp_bvh_packed",                lambda: bench_warp_mesh_bvh_packed(W, faces, d_targets, d_queries, d_masks_2d, False, args.spacing)),
+            ("warp_bvh_packed_mask",           lambda: bench_warp_mesh_bvh_packed(W, faces, d_targets, d_queries, d_masks_2d, True,  args.spacing)),
+            ("warp_hashgrid",                  lambda: bench_warp_hashgrid(W, faces, d_targets, d_queries, d_masks_2d, False, args.spacing)),
+            ("warp_hashgrid_mask",             lambda: bench_warp_hashgrid(W, faces, d_targets, d_queries, d_masks_2d, True,  args.spacing)),
         ]
         hit_map = {}
         for name, fn in runs:
@@ -752,9 +811,13 @@ def main():
             lines.append(row)
             print(f"  {name:26s}: {ms:7.3f} ms/step ({us_w:6.2f} us/w, {wps/1e3:7.1f}k w-steps/s, {vram:6.1f} MiB, hits={hits})", file=sys.stderr, flush=True)
 
-        # Verify all Top-1 Warp methods (masked & unmasked) agree identically on valid hits.
+        # Verify all Top-1 methods (FCD exact BVH8 + Warp, masked & unmasked) agree identically on valid hits.
         ref_hits = hit_map["warp_bvh_per_world"]
-        for wname in ("warp_bvh_per_world_mask", "warp_bvh_packed", "warp_bvh_packed_mask", "warp_hashgrid", "warp_hashgrid_mask"):
+        for wname in (
+            "fcd_directed_bvh8_top1", "fcd_directed_bvh8_top1_mask",
+            "warp_bvh_per_world_mask", "warp_bvh_packed", "warp_bvh_packed_mask",
+            "warp_hashgrid", "warp_hashgrid_mask",
+        ):
             if hit_map[wname] != ref_hits:
                 raise RuntimeError(f"Hit mismatch at W={W}: {wname}={hit_map[wname]} vs warp_bvh_per_world={ref_hits}")
 

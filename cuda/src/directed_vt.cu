@@ -247,7 +247,7 @@ __global__ void dvt_bvh8_refit_bottom_kernel(
     const uint32_t tgId = blockIdx.x;
     const uint32_t lid = threadIdx.x;
 
-    if (w == 0u && tgId == 0u && lid == 0u) {
+    if (pairCounts && w == 0u && tgId == 0u && lid == 0u) {
         pairCounts[0] = 0u;
         pairCounts[1] = 0u;
     }
@@ -664,6 +664,147 @@ __global__ void dvt_bvh8_query_kernel(
     }
 }
 
+// Kernel 3b (BVH8): Directed VT nearest-face (Top-1) traversal with immediate dynamic
+// radius tightening on the first close hit and zero global atomics.
+template <bool BOX_TEST>
+__global__ void dvt_bvh8_query_nearest_kernel(
+    DVT_GRID_CONSTANT const DvtBvh8Params p,
+    const float* __restrict__ queryXyz,
+    const uint8_t* __restrict__ activeQueries,
+    const uint32_t* __restrict__ queryOrder,
+    const float4* __restrict__ allTargetPos4,
+    const uint4* __restrict__ faceVertsOrdered,
+    const Bvh8Node* __restrict__ allFaceNodes,
+    const float4* __restrict__ worldOrigins,
+    int32_t* __restrict__ nearestFace,
+    float* __restrict__ nearestDist2
+) {
+    const uint32_t w = blockIdx.y;
+    const uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool inRange = (tid < p.queryCount);
+
+    const uint32_t origQ = inRange ? __ldg(queryOrder + tid) : 0u;
+    const uint32_t globalQ = w * p.queryCount + origQ;
+    bool active = inRange;
+    if (active && activeQueries && __ldg(activeQueries + globalQ) == 0u) {
+        active = false;
+    }
+
+    const float* queryWorld = queryXyz + static_cast<size_t>(w) * p.queryCount * 3u;
+    const float3 qPos = active ? readV3(queryWorld, origQ) : make_float3(0.0f, 0.0f, 0.0f);
+    if (active && f3_non_finite(qPos)) {
+        active = false;
+    }
+
+    const float4 o4 = __ldg(worldOrigins + w);
+    const float3 origin = make_float3(o4.x, o4.y, o4.z);
+    const float3 qRel = f3_sub(qPos, origin);
+
+    int32_t bestF = -1;
+    float r2 = p.faceU.queryRadiusSq;
+
+    [[maybe_unused]] __half2 loX, loY, loZ, hiX, hiY, hiZ;
+    [[maybe_unused]] float r2T = 0.0f;
+    if (active) {
+        if constexpr (BOX_TEST) {
+            dvtBvh8SetQueryBox(qPos, origin, p.faceU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
+        } else {
+            r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
+        }
+    }
+
+    const Bvh8Node* faceNodes = allFaceNodes + static_cast<size_t>(w) * p.totalNodes;
+    const float4* targetPos4 = allTargetPos4 + static_cast<size_t>(w) * p.targetVertexCount;
+
+    unsigned long long trail = 0ull;
+    uint32_t curLvl = p.faceU.numLevels - 1u;
+    uint32_t curIdx = 0u;
+    bool hasNode = active;
+
+    while (__any_sync(0xFFFFFFFFu, hasNode)) {
+        while (__any_sync(0xFFFFFFFFu, hasNode && curLvl != 0u)) {
+            if (hasNode && curLvl != 0u) {
+                const uint32_t nodeIdx = p.faceU.levelOffset[curLvl] + curIdx;
+                uint32_t mask;
+                if constexpr (BOX_TEST) {
+                    mask = dvtBvh8TestChildrenBox(faceNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ);
+                } else {
+                    mask = dvtBvh8TestChildrenF32(faceNodes + nodeIdx, qRel, r2T);
+                }
+                const uint32_t cBase = curIdx << 3u;
+                const uint32_t childCount = p.faceU.levelCount[curLvl - 1u];
+                const uint32_t validChildren = (cBase < childCount) ? min(8u, childCount - cBase) : 0u;
+                mask &= (1u << validChildren) - 1u;
+                if (mask != 0u) {
+                    const uint32_t nextLvl = curLvl - 1u;
+                    const uint32_t firstC = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
+                    mask &= (mask - 1u);
+                    if (mask != 0u) {
+                        trail |= static_cast<unsigned long long>(mask) << (nextLvl * 8u);
+                    }
+                    curLvl = nextLvl;
+                    curIdx = cBase + firstC;
+                } else if (trail != 0ull) {
+                    dvtBvh8PopTrail(trail, curLvl, curIdx);
+                } else {
+                    hasNode = false;
+                }
+            }
+        }
+        if (hasNode) {
+            const uint32_t nodeIdx = p.faceU.levelOffset[curLvl] + curIdx;
+            uint32_t mask;
+            if constexpr (BOX_TEST) {
+                mask = dvtBvh8TestChildrenBox(faceNodes + nodeIdx, loX, loY, loZ, hiX, hiY, hiZ);
+            } else {
+                mask = dvtBvh8TestChildrenF32(faceNodes + nodeIdx, qRel, r2T);
+            }
+            const uint32_t pBase = curIdx << 3u;
+            const uint32_t validSlots = (pBase < p.faceU.primCount) ? min(8u, p.faceU.primCount - pBase) : 0u;
+            mask &= (1u << validSlots) - 1u;
+            while (mask != 0u) {
+                const uint32_t c = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
+                mask &= (mask - 1u);
+                const uint4 fv = __ldg(faceVertsOrdered + (pBase + c));
+                const float4 pa = __ldg(targetPos4 + fv.x);
+                const float4 pb = __ldg(targetPos4 + fv.y);
+                const float4 pc = __ldg(targetPos4 + fv.z);
+                const float d2 = fcd_tri_dist_sq_bounded(
+                    make_float3(pa.x, pa.y, pa.z),
+                    make_float3(pb.x, pb.y, pb.z),
+                    make_float3(pc.x, pc.y, pc.z),
+                    qPos, r2
+                );
+                if (d2 < r2) {
+                    bestF = static_cast<int32_t>(fv.w);
+                    r2 = d2;
+                    if (r2 == 0.0f) {
+                        trail = 0ull;
+                        break;
+                    }
+                    if constexpr (BOX_TEST) {
+                        dvtBvh8SetQueryBox(qPos, origin, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                    } else {
+                        r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
+                    }
+                }
+            }
+            if (trail != 0ull) {
+                dvtBvh8PopTrail(trail, curLvl, curIdx);
+            } else {
+                hasNode = false;
+            }
+        }
+    }
+
+    if (inRange) {
+        nearestFace[globalQ] = bestF;
+        if (nearestDist2) {
+            nearestDist2[globalQ] = (bestF >= 0) ? r2 : p.faceU.queryRadiusSq;
+        }
+    }
+}
+
 // ============================================================================
 // PART 2: World-Batched Directed Meshlet-kNN (VT-Only, World-Local FP16, Per-World CFL)
 // ============================================================================
@@ -948,7 +1089,7 @@ __global__ void dvt_ms_gather_cfl_kernel(
     const uint32_t lid = threadIdx.x;
     const uint32_t lane = lid & 31u;
 
-    if (w == 0u && tgId == 0u && lid == 0u) {
+    if (pairCounts && w == 0u && tgId == 0u && lid == 0u) {
         pairCounts[0] = 0u;
         pairCounts[1] = 0u;
     }
@@ -1214,6 +1355,7 @@ __device__ __forceinline__ void dvtFlushMeshletCandList(
 }
 
 // Kernel 3 (Meshlet): World-local directed VT discovery (discovery worlds only).
+template <bool NEAREST_ONLY>
 __global__ void dvt_ms_query_vt_kernel(
     DVT_GRID_CONSTANT const DvtMeshletParams u,
     const float4* __restrict__ allTargetPos4,
@@ -1231,7 +1373,9 @@ __global__ void dvt_ms_query_vt_kernel(
     const DvtWorldState* __restrict__ worldStates,
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ vtPairQ,
-    uint32_t* __restrict__ vtPairF
+    uint32_t* __restrict__ vtPairF,
+    int32_t* __restrict__ nearestFace,
+    float* __restrict__ nearestDist2
 ) {
     const uint32_t w = blockIdx.y;
     const DvtWorldState& ws = worldStates[w];
@@ -1271,6 +1415,10 @@ __global__ void dvt_ms_query_vt_kernel(
 #if FCD_ST_KNN_SLOTS == 8
             vtTopK[myRq * 2u + 1u] = make_uint4(DVT_INVALID_ID, DVT_INVALID_ID, DVT_INVALID_ID, DVT_INVALID_ID);
 #endif
+            if constexpr (NEAREST_ONLY) {
+                nearestFace[myGlobalQ] = -1;
+                if (nearestDist2) nearestDist2[myGlobalQ] = u.queryRadiusSq;
+            }
         }
         return;
     }
@@ -1425,14 +1573,31 @@ __global__ void dvt_ms_query_vt_kernel(
         }
     }
 
-    const uint32_t globalQ = active ? myGlobalQ : 0u;
-    dvtEmitTopK(
-        active, globalQ, w * u.faceCount, maxSlot, u.faceCount, u.maxVtPairs,
-        u.queryRadiusSq, top, meshletFaceReordVerts, pairCounts, vtPairQ, vtPairF
-    );
+    if constexpr (NEAREST_ONLY) {
+        if (slotActive) {
+            int32_t outF = -1;
+            float outD2 = u.queryRadiusSq;
+            if (active && top.id[0] < maxSlot && top.d2[0] < u.queryRadiusSq) {
+                const uint32_t f = __ldg(meshletFaceReordVerts + top.id[0]).w;
+                if (f < u.faceCount) {
+                    outF = static_cast<int32_t>(f);
+                    outD2 = top.d2[0];
+                }
+            }
+            nearestFace[myGlobalQ] = outF;
+            if (nearestDist2) nearestDist2[myGlobalQ] = outD2;
+        }
+    } else {
+        const uint32_t globalQ = active ? myGlobalQ : 0u;
+        dvtEmitTopK(
+            active, globalQ, w * u.faceCount, maxSlot, u.faceCount, u.maxVtPairs,
+            u.queryRadiusSq, top, meshletFaceReordVerts, pairCounts, vtPairQ, vtPairF
+        );
+    }
 }
 
 // Kernel 4 (Meshlet): Fast CFL temporal reuse + warp-neighbor + 1-ring face expansion (reuse worlds only).
+template <bool NEAREST_ONLY>
 __global__ void dvt_ms_reuse_vt_kernel(
     DVT_GRID_CONSTANT const DvtMeshletParams u,
     const float4* __restrict__ allTargetPos4,
@@ -1445,7 +1610,9 @@ __global__ void dvt_ms_reuse_vt_kernel(
     const DvtWorldState* __restrict__ worldStates,
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ vtPairQ,
-    uint32_t* __restrict__ vtPairF
+    uint32_t* __restrict__ vtPairF,
+    int32_t* __restrict__ nearestFace,
+    float* __restrict__ nearestDist2
 ) {
     const uint32_t w = blockIdx.y;
     const DvtWorldState& ws = worldStates[w];
@@ -1529,10 +1696,26 @@ __global__ void dvt_ms_reuse_vt_kernel(
         }
     }
 
-    dvtEmitTopK(
-        doEmit, globalQ, w * u.faceCount, maxSlot, u.faceCount, u.maxVtPairs,
-        u.queryRadiusSq, top, meshletFaceReordVerts, pairCounts, vtPairQ, vtPairF
-    );
+    if constexpr (NEAREST_ONLY) {
+        if (inRange) {
+            int32_t outF = -1;
+            float outD2 = u.queryRadiusSq;
+            if (doEmit && top.id[0] < maxSlot && top.d2[0] < u.queryRadiusSq) {
+                const uint32_t f = __ldg(meshletFaceReordVerts + top.id[0]).w;
+                if (f < u.faceCount) {
+                    outF = static_cast<int32_t>(f);
+                    outD2 = top.d2[0];
+                }
+            }
+            nearestFace[myGlobalQ] = outF;
+            if (nearestDist2) nearestDist2[myGlobalQ] = outD2;
+        }
+    } else {
+        dvtEmitTopK(
+            doEmit, globalQ, w * u.faceCount, maxSlot, u.faceCount, u.maxVtPairs,
+            u.queryRadiusSq, top, meshletFaceReordVerts, pairCounts, vtPairQ, vtPairF
+        );
+    }
 }
 
 // Kernel 5 (Meshlet): Advance per-world step/stride counters on GPU (single-step CUDA Graph safe).
@@ -2137,24 +2320,157 @@ int32_t DirectedVtCudaEngine::encodeDetect(
         std::max<uint32_t>(1u, (u.queryClusterCount + DVT_MS_VT_SG_PER_TG - 1u) / DVT_MS_VT_SG_PER_TG),
         worldCount, 1u
     );
-    dvt_ms_query_vt_kernel<<<discGrid, DVT_MS_VT_SG_PER_TG * 32u, 0, stream>>>(
+    dvt_ms_query_vt_kernel<false><<<discGrid, DVT_MS_VT_SG_PER_TG * 32u, 0, stream>>>(
         u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_msQueryPrevDisc4,
         impl->d_msClusterSpans, impl->d_queryOrder,
         impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
         impl->d_msTriBoxes, impl->d_msMeshletBoxes32, impl->d_msSuperBoxes,
         impl->d_msVtTopK, impl->d_msWorldStates,
-        d_counters, d_vtQ, d_vtF
+        d_counters, d_vtQ, d_vtF, nullptr, nullptr
     );
 
     const dim3 reuseGrid(
         std::max<uint32_t>(1u, (queryCount + DVT_MS_REUSE_TG_SIZE - 1u) / DVT_MS_REUSE_TG_SIZE),
         worldCount, 1u
     );
-    dvt_ms_reuse_vt_kernel<<<reuseGrid, DVT_MS_REUSE_TG_SIZE, 0, stream>>>(
+    dvt_ms_reuse_vt_kernel<false><<<reuseGrid, DVT_MS_REUSE_TG_SIZE, 0, stream>>>(
         u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_queryOrder,
         impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
         impl->d_msVtTopK, impl->d_msWorldStates,
-        d_counters, d_vtQ, d_vtF
+        d_counters, d_vtQ, d_vtF, nullptr, nullptr
+    );
+
+    uint32_t curRadiusSqBits = 0u;
+    std::memcpy(&curRadiusSqBits, &u.queryRadiusSq, sizeof(uint32_t));
+    const uint32_t advBlocks = std::max<uint32_t>(1u, (worldCount + 255u) / 256u);
+    dvt_ms_advance_state_kernel<<<advBlocks, 256, 0, stream>>>(
+        worldCount, curRadiusSqBits, impl->d_msWorldStates
+    );
+
+    return dvtCudaOk(cudaGetLastError()) ? 1 : -1;
+}
+
+int32_t DirectedVtCudaEngine::encodeDetectNearest(
+    const float* d_targetXyz,
+    const float* d_queryXyz,
+    const uint8_t* d_activeQueries,
+    float queryRadius,
+    int32_t* d_nearestFace,
+    float* d_nearestDist2,
+    cudaStream_t stream
+) {
+    if (!valid || !impl || !d_targetXyz || !d_queryXyz || !d_nearestFace) {
+        return -1;
+    }
+    const float qR = (queryRadius > 0.0f) ? queryRadius : config.query_radius;
+    if (!std::isfinite(qR) || qR <= 0.0f) return -1;
+
+    if (config.backend == FCD_BACKEND_BVH8) {
+        if (!impl->bvhReady) return -1;
+        DvtBvh8Params p = impl->bvhParams;
+        p.faceU.queryRadius = qR;
+        p.faceU.queryRadiusSq = qR * qR;
+        p.faceU.maxPairs = 0u;
+
+        const uint32_t faceTg = (faceCount + 511u) / 512u;
+        const uint32_t vertTg = (targetVertexCount + 511u) / 512u;
+        const dim3 bottomGrid(faceTg + vertTg, worldCount, 1u);
+        dvt_bvh8_refit_bottom_kernel<<<bottomGrid, 512, 0, stream>>>(
+            p, d_targetXyz, impl->d_bvhFaceVertsOrdered,
+            impl->d_bvhFaceNodes, impl->d_bvhScratchA,
+            impl->d_bvhTargetPos4, impl->d_bvhWorldOrigins,
+            nullptr
+        );
+
+        BvhBounds* curIn = impl->d_bvhScratchA;
+        BvhBounds* curOut = impl->d_bvhScratchB;
+        uint32_t inStride = p.scratchAStride;
+        uint32_t outStride = p.scratchBStride;
+        for (uint32_t lvl = 3u; lvl < p.faceU.numLevels; lvl += 3u) {
+            const uint32_t inCount = p.faceU.levelCount[lvl - 1u];
+            const uint32_t groups = (inCount + 511u) / 512u;
+            const dim3 upperGrid(std::max<uint32_t>(1u, groups), worldCount, 1u);
+            dvt_bvh8_refit_upper_kernel<<<upperGrid, 512, 0, stream>>>(
+                p, lvl, inCount, inStride, outStride,
+                curIn, impl->d_bvhFaceNodes, curOut, impl->d_bvhWorldOrigins
+            );
+            std::swap(curIn, curOut);
+            std::swap(inStride, outStride);
+        }
+
+        const dim3 queryGrid((queryCount + 127u) / 128u, worldCount, 1u);
+        const bool boxTest = (qR < FCD_BVH8_BOX_TEST_RADIUS);
+        if (boxTest) {
+            dvt_bvh8_query_nearest_kernel<true><<<queryGrid, 128, 0, stream>>>(
+                p, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+                impl->d_bvhTargetPos4, impl->d_bvhFaceVertsOrdered,
+                impl->d_bvhFaceNodes, impl->d_bvhWorldOrigins,
+                d_nearestFace, d_nearestDist2
+            );
+        } else {
+            dvt_bvh8_query_nearest_kernel<false><<<queryGrid, 128, 0, stream>>>(
+                p, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+                impl->d_bvhTargetPos4, impl->d_bvhFaceVertsOrdered,
+                impl->d_bvhFaceNodes, impl->d_bvhWorldOrigins,
+                d_nearestFace, d_nearestDist2
+            );
+        }
+        return dvtCudaOk(cudaGetLastError()) ? 1 : -1;
+    }
+
+    // FCD_BACKEND_MESHLET_KNN
+    if (!impl->msReady) return -1;
+    DvtMeshletParams u = impl->msParams;
+    u.maxVtPairs = 0u;
+    u.queryRadiusSq = qR * qR;
+    const bool highRecall = (config.meshlet_high_recall != 0u);
+    const float discScale = highRecall ? 1.50f : 1.25f;
+    const float cflStepScale = highRecall ? 0.35f : 0.45f;
+    const float cflCumScale  = highRecall ? 0.25f : 0.45f;
+    u.discRadiusSq = (qR * discScale) * (qR * discScale);
+    u.cflStepSq    = (qR * cflStepScale) * (qR * cflStepScale);
+    u.cflCumSq     = (qR * cflCumScale) * (qR * cflCumScale);
+
+    const uint32_t maxGatherN = std::max(targetVertexCount, queryCount);
+    const dim3 gatherGrid(std::max<uint32_t>(1u, (maxGatherN + 255u) / 256u), worldCount, 1u);
+    dvt_ms_gather_cfl_kernel<<<gatherGrid, 256, 0, stream>>>(
+        u, d_targetXyz, d_queryXyz, d_activeQueries,
+        impl->d_msReordToOrigV, impl->d_queryOrder,
+        impl->d_msTargetPos4, impl->d_msTargetPrevDisc4,
+        impl->d_msQueryPrevDisc4,
+        impl->d_msWorldStates, nullptr
+    );
+
+    const dim3 boxGrid(std::max<uint32_t>(1u, u.numBlk), worldCount, 1u);
+    dvt_ms_build_boxes_kernel<<<boxGrid, 256, 0, stream>>>(
+        u, impl->d_msMeshletReordVerts, impl->d_msMeshletFaceCount,
+        impl->d_msMeshletFacesLocal, impl->d_msTargetPos4, impl->d_msTargetPrevDisc4,
+        impl->d_msTriBoxes, impl->d_msMeshletBoxes32, impl->d_msSuperBoxes,
+        impl->d_msWorldStates
+    );
+
+    const dim3 discGrid(
+        std::max<uint32_t>(1u, (u.queryClusterCount + DVT_MS_VT_SG_PER_TG - 1u) / DVT_MS_VT_SG_PER_TG),
+        worldCount, 1u
+    );
+    dvt_ms_query_vt_kernel<true><<<discGrid, DVT_MS_VT_SG_PER_TG * 32u, 0, stream>>>(
+        u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_msQueryPrevDisc4,
+        impl->d_msClusterSpans, impl->d_queryOrder,
+        impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
+        impl->d_msTriBoxes, impl->d_msMeshletBoxes32, impl->d_msSuperBoxes,
+        impl->d_msVtTopK, impl->d_msWorldStates,
+        nullptr, nullptr, nullptr, d_nearestFace, d_nearestDist2
+    );
+
+    const dim3 reuseGrid(
+        std::max<uint32_t>(1u, (queryCount + DVT_MS_REUSE_TG_SIZE - 1u) / DVT_MS_REUSE_TG_SIZE),
+        worldCount, 1u
+    );
+    dvt_ms_reuse_vt_kernel<true><<<reuseGrid, DVT_MS_REUSE_TG_SIZE, 0, stream>>>(
+        u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+        impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
+        impl->d_msVtTopK, impl->d_msWorldStates,
+        nullptr, nullptr, nullptr, d_nearestFace, d_nearestDist2
     );
 
     uint32_t curRadiusSqBits = 0u;
