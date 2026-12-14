@@ -1,0 +1,1200 @@
+{
+  "device" : "Apple M1",
+  "summary" : [
+    {
+      "avg_vt_crit" : 99.999800552071875,
+      "avg_bloat" : 0.30453537630427596,
+      "sum_gpu_ms" : 23.723541665967787,
+      "avg_ee_top4" : 99.996971583521983,
+      "avg_ee_crit" : 99.996625145591096,
+      "avg_vt_top4" : 99.99991133808561,
+      "backend" : "bvh8 (exact, s=1)",
+      "status" : "PASS",
+      "invalid" : 0
+    },
+    {
+      "avg_ee_crit" : 98.308108640824614,
+      "avg_ee_top4" : 97.857874730470542,
+      "avg_vt_crit" : 99.965953675949635,
+      "backend" : "bvh8 (amort, s=2)",
+      "sum_gpu_ms" : 16.998336666038085,
+      "avg_vt_top4" : 98.899020718797175,
+      "status" : "PASS",
+      "invalid" : 0,
+      "avg_bloat" : 0.52238891836472678
+    },
+    {
+      "avg_ee_top4" : 99.563208352454538,
+      "backend" : "st-knn (hash s=2)",
+      "status" : "PASS",
+      "avg_vt_top4" : 99.756971215047116,
+      "avg_bloat" : 0.30397400612985526,
+      "avg_vt_crit" : 99.942665025280647,
+      "avg_ee_crit" : 99.891358385286878,
+      "invalid" : 0,
+      "sum_gpu_ms" : 18.586582082534733
+    },
+    {
+      "backend" : "st-knn (fast, s=6)",
+      "avg_vt_crit" : 99.916146688322229,
+      "avg_vt_top4" : 99.581565751217894,
+      "status" : "PASS",
+      "invalid" : 0,
+      "sum_gpu_ms" : 14.138127084006555,
+      "avg_ee_crit" : 99.749969836175467,
+      "avg_bloat" : 0.30336103486919452,
+      "avg_ee_top4" : 98.957672184954291
+    },
+    {
+      "status" : "PASS",
+      "avg_ee_top4" : 99.66688182755577,
+      "avg_vt_crit" : 99.976615866073899,
+      "sum_gpu_ms" : 23.042251249280525,
+      "avg_vt_top4" : 99.870503560514493,
+      "avg_ee_crit" : 99.905253679182266,
+      "avg_bloat" : 0.30417476205644384,
+      "backend" : "st-knn (hash s=1)",
+      "invalid" : 0
+    },
+    {
+      "avg_ee_top4" : 99.999768450447235,
+      "backend" : "grid-hash (exact)",
+      "sum_gpu_ms" : 57.25107416841638,
+      "avg_bloat" : 0.30453537630427596,
+      "avg_vt_top4" : 99.99991133808561,
+      "status" : "PASS",
+      "invalid" : 0,
+      "avg_vt_crit" : 99.999800552071875,
+      "avg_ee_crit" : 99.999500142459411
+    },
+    {
+      "invalid" : 0,
+      "status" : "PASS",
+      "avg_bloat" : 0.30310575919993749,
+      "avg_ee_crit" : 99.467384258947476,
+      "sum_gpu_ms" : 13.154278750735102,
+      "backend" : "meshlet-knn (s=6)",
+      "avg_ee_top4" : 98.42010145222828,
+      "avg_vt_crit" : 99.876976535953943,
+      "avg_vt_top4" : 99.672997066349737
+    },
+    {
+      "avg_vt_top4" : 99.672997066349737,
+      "avg_vt_crit" : 99.876976535953943,
+      "backend" : "meshlet-knn (s=6, high)",
+      "invalid" : 0,
+      "status" : "PASS",
+      "avg_bloat" : 0.30360415089112347,
+      "sum_gpu_ms" : 13.544848333622213,
+      "avg_ee_crit" : 99.606090345490188,
+      "avg_ee_top4" : 98.970565817718906
+    }
+  ],
+  "scenes" : [
+    {
+      "results" : [
+        {
+          "ee_top4" : 99.993414499370814,
+          "vt_crit" : 100,
+          "bloat" : 0.33915857635334035,
+          "ee_crit" : 99.991529982763822,
+          "gpu_ms" : 0.86966833405313082,
+          "invalid" : 0,
+          "backend" : "bvh8 (exact, s=1)",
+          "vt_top4" : 100
+        },
+        {
+          "invalid" : 0,
+          "backend" : "bvh8 (amort, s=2)",
+          "gpu_ms" : 0.62035833354457282,
+          "ee_crit" : 98.767625077130944,
+          "ee_top4" : 97.141898212885565,
+          "vt_top4" : 98.555108736361987,
+          "bloat" : 0.63545924570540535,
+          "vt_crit" : 100
+        },
+        {
+          "gpu_ms" : 0.52078499982599169,
+          "bloat" : 0.3390007667188295,
+          "backend" : "st-knn (hash s=2)",
+          "vt_top4" : 99.930159661431915,
+          "ee_top4" : 99.978334366563786,
+          "ee_crit" : 100,
+          "invalid" : 0,
+          "vt_crit" : 100
+        },
+        {
+          "bloat" : 0.33876489198071841,
+          "ee_top4" : 99.918384391589228,
+          "gpu_ms" : 0.55600500025320798,
+          "ee_crit" : 100,
+          "vt_top4" : 99.822039829584213,
+          "invalid" : 0,
+          "backend" : "st-knn (fast, s=6)",
+          "vt_crit" : 100
+        },
+        {
+          "bloat" : 0.3391238794309574,
+          "vt_top4" : 99.972655181843038,
+          "invalid" : 0,
+          "ee_top4" : 100,
+          "gpu_ms" : 1.0757499998726416,
+          "vt_crit" : 100,
+          "backend" : "st-knn (hash s=1)",
+          "ee_crit" : 100
+        },
+        {
+          "invalid" : 0,
+          "gpu_ms" : 2.0081100000243168,
+          "ee_top4" : 100,
+          "backend" : "grid-hash (exact)",
+          "ee_crit" : 100,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "bloat" : 0.33915857635334035
+        },
+        {
+          "ee_top4" : 99.855020066457271,
+          "backend" : "meshlet-knn (s=6)",
+          "invalid" : 0,
+          "bloat" : 0.33863919637149253,
+          "ee_crit" : 100,
+          "gpu_ms" : 0.541230000089854,
+          "vt_crit" : 100,
+          "vt_top4" : 99.8317424568408
+        },
+        {
+          "ee_top4" : 99.883552632574023,
+          "bloat" : 0.33872345881765531,
+          "vt_crit" : 100,
+          "gpu_ms" : 0.61665833316510543,
+          "invalid" : 0,
+          "backend" : "meshlet-knn (s=6, high)",
+          "ee_crit" : 99.993350552521463,
+          "vt_top4" : 99.8317424568408
+        }
+      ],
+      "name" : "8K Two-Layer Shear"
+    },
+    {
+      "results" : [
+        {
+          "backend" : "bvh8 (exact, s=1)",
+          "ee_crit" : 100,
+          "invalid" : 0,
+          "gpu_ms" : 1.1343733334797435,
+          "vt_crit" : 100,
+          "ee_top4" : 99.997922380121324,
+          "bloat" : 0.42529889539968152,
+          "vt_top4" : 100
+        },
+        {
+          "gpu_ms" : 0.6037416665640194,
+          "vt_top4" : 99.998454357167148,
+          "ee_crit" : 99.941262848751833,
+          "ee_top4" : 99.956369982547983,
+          "backend" : "bvh8 (amort, s=2)",
+          "vt_crit" : 100,
+          "bloat" : 0.77426437645975121,
+          "invalid" : 0
+        },
+        {
+          "ee_crit" : 100,
+          "gpu_ms" : 0.61974499971256591,
+          "vt_top4" : 100,
+          "invalid" : 0,
+          "ee_top4" : 100,
+          "backend" : "st-knn (hash s=2)",
+          "bloat" : 0.42529889539968152,
+          "vt_crit" : 100
+        },
+        {
+          "bloat" : 0.42529889539968152,
+          "gpu_ms" : 0.39778166668838821,
+          "vt_top4" : 100,
+          "backend" : "st-knn (fast, s=6)",
+          "vt_crit" : 100,
+          "invalid" : 0,
+          "ee_crit" : 100,
+          "ee_top4" : 100
+        },
+        {
+          "ee_crit" : 100,
+          "gpu_ms" : 0.80949333307216875,
+          "bloat" : 0.42529889539968152,
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "ee_top4" : 100,
+          "backend" : "st-knn (hash s=1)",
+          "vt_top4" : 100
+        },
+        {
+          "bloat" : 0.42529889539968152,
+          "invalid" : 0,
+          "gpu_ms" : 1.8823566667560954,
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "ee_top4" : 100,
+          "backend" : "grid-hash (exact)",
+          "vt_crit" : 100
+        },
+        {
+          "gpu_ms" : 0.32515333339688368,
+          "ee_top4" : 100,
+          "ee_crit" : 100,
+          "backend" : "meshlet-knn (s=6)",
+          "bloat" : 0.42529889539968152,
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "vt_top4" : 100
+        },
+        {
+          "invalid" : 0,
+          "ee_top4" : 100,
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "gpu_ms" : 0.37373333383584395,
+          "backend" : "meshlet-knn (s=6, high)",
+          "bloat" : 0.42529889539968152,
+          "vt_crit" : 100
+        }
+      ],
+      "name" : "8K Folding Impact"
+    },
+    {
+      "name" : "8K Single-Layer Fold",
+      "results" : [
+        {
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "ee_top4" : 99.999149775268762,
+          "bloat" : 0.41618642840691855,
+          "invalid" : 0,
+          "backend" : "bvh8 (exact, s=1)",
+          "vt_crit" : 100,
+          "gpu_ms" : 1.1999033333268017
+        },
+        {
+          "vt_crit" : 100,
+          "backend" : "bvh8 (amort, s=2)",
+          "vt_top4" : 99.983380485597976,
+          "ee_top4" : 98.695245632912872,
+          "gpu_ms" : 1.1544016664265655,
+          "invalid" : 0,
+          "ee_crit" : 99.789938743427115,
+          "bloat" : 0.70316593979869246
+        },
+        {
+          "vt_crit" : 100,
+          "bloat" : 0.41618642840691855,
+          "invalid" : 0,
+          "vt_top4" : 100,
+          "backend" : "st-knn (hash s=2)",
+          "ee_top4" : 100,
+          "ee_crit" : 100,
+          "gpu_ms" : 0.98150666657602414
+        },
+        {
+          "bloat" : 0.4134085295745194,
+          "gpu_ms" : 0.7521783334959764,
+          "invalid" : 0,
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "backend" : "st-knn (fast, s=6)",
+          "vt_crit" : 100,
+          "ee_top4" : 97.866883054726529
+        },
+        {
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "ee_crit" : 100,
+          "backend" : "st-knn (hash s=1)",
+          "bloat" : 0.41618642840691855,
+          "gpu_ms" : 1.2478066662151832,
+          "vt_crit" : 100,
+          "vt_top4" : 100
+        },
+        {
+          "vt_crit" : 100,
+          "gpu_ms" : 2.2708183329086751,
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "backend" : "grid-hash (exact)",
+          "ee_top4" : 100,
+          "bloat" : 0.41618642840691855,
+          "invalid" : 0
+        },
+        {
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "vt_crit" : 100,
+          "bloat" : 0.41401925270987483,
+          "ee_top4" : 98.74148746196154,
+          "invalid" : 0,
+          "gpu_ms" : 0.65230166670517065,
+          "backend" : "meshlet-knn (s=6)"
+        },
+        {
+          "vt_crit" : 100,
+          "backend" : "meshlet-knn (s=6, high)",
+          "gpu_ms" : 0.8397483333828859,
+          "bloat" : 0.41349126580730655,
+          "invalid" : 0,
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "ee_top4" : 98.623962182113573
+        }
+      ]
+    },
+    {
+      "results" : [
+        {
+          "backend" : "bvh8 (exact, s=1)",
+          "vt_crit" : 99.997407176934246,
+          "ee_crit" : 99.993393046401309,
+          "ee_top4" : 99.993243305536751,
+          "gpu_ms" : 1.3092716665414628,
+          "vt_top4" : 99.998847395112961,
+          "invalid" : 0,
+          "bloat" : 0.37203008279668648
+        },
+        {
+          "ee_top4" : 95.586556968535135,
+          "bloat" : 0.68196913320413777,
+          "invalid" : 0,
+          "vt_top4" : 98.267537608254628,
+          "backend" : "bvh8 (amort, s=2)",
+          "ee_crit" : 96.651829228669826,
+          "gpu_ms" : 0.88377833322738297,
+          "vt_crit" : 100
+        },
+        {
+          "vt_crit" : 99.997407176934246,
+          "ee_crit" : 99.993501851972184,
+          "ee_top4" : 99.992431555148571,
+          "bloat" : 0.37199598423325675,
+          "invalid" : 0,
+          "backend" : "st-knn (hash s=2)",
+          "gpu_ms" : 0.72257500039995648,
+          "vt_top4" : 99.973098797378015
+        },
+        {
+          "ee_top4" : 99.924060949747698,
+          "gpu_ms" : 0.57226333345170133,
+          "vt_crit" : 99.997407176934246,
+          "bloat" : 0.37170942747082625,
+          "invalid" : 0,
+          "vt_top4" : 99.855146234186833,
+          "backend" : "st-knn (fast, s=6)",
+          "ee_crit" : 99.993501851972184
+        },
+        {
+          "bloat" : 0.37203008279668648,
+          "ee_crit" : 99.993501851972184,
+          "ee_top4" : 99.996989855814093,
+          "gpu_ms" : 0.87934666647925042,
+          "backend" : "st-knn (hash s=1)",
+          "invalid" : 0,
+          "vt_top4" : 99.998847395112961,
+          "vt_crit" : 99.997407176934246
+        },
+        {
+          "invalid" : 0,
+          "bloat" : 0.37203008279668648,
+          "vt_top4" : 99.998847395112961,
+          "ee_top4" : 99.996989855814093,
+          "ee_crit" : 99.993501851972184,
+          "gpu_ms" : 2.0834066664974671,
+          "backend" : "grid-hash (exact)",
+          "vt_crit" : 99.997407176934246
+        },
+        {
+          "backend" : "meshlet-knn (s=6)",
+          "ee_top4" : 99.787403888434923,
+          "vt_crit" : 99.997407176934246,
+          "invalid" : 0,
+          "bloat" : 0.37124880486439227,
+          "ee_crit" : 99.993501851972184,
+          "gpu_ms" : 0.40757333292276599,
+          "vt_top4" : 99.715590762651132
+        },
+        {
+          "backend" : "meshlet-knn (s=6, high)",
+          "vt_crit" : 99.997407176934246,
+          "bloat" : 0.37137585684131053,
+          "ee_crit" : 99.991877314965237,
+          "invalid" : 0,
+          "ee_top4" : 99.861051446176575,
+          "vt_top4" : 99.715590762651132,
+          "gpu_ms" : 0.46506000042427331
+        }
+      ],
+      "name" : "8K Rotated Crossing"
+    },
+    {
+      "name" : "32K Two-Layer Shear",
+      "results" : [
+        {
+          "ee_crit" : 99.985577230658862,
+          "gpu_ms" : 5.4716333330361522,
+          "vt_top4" : 100,
+          "vt_crit" : 100,
+          "invalid" : 0,
+          "ee_top4" : 99.993194655396749,
+          "backend" : "bvh8 (exact, s=1)",
+          "bloat" : 0.21188729112705726
+        },
+        {
+          "gpu_ms" : 3.7121124998520827,
+          "bloat" : 0.34238438104009855,
+          "vt_top4" : 99.481439948021986,
+          "ee_crit" : 92.976820611354455,
+          "ee_top4" : 97.35050095619745,
+          "invalid" : 0,
+          "backend" : "bvh8 (amort, s=2)",
+          "vt_crit" : 100
+        },
+        {
+          "vt_crit" : 100,
+          "backend" : "st-knn (hash s=2)",
+          "gpu_ms" : 3.7290041664164164,
+          "ee_crit" : 100,
+          "bloat" : 0.2118523196780944,
+          "ee_top4" : 99.969642037312099,
+          "vt_top4" : 99.804661803877863,
+          "invalid" : 0
+        },
+        {
+          "ee_top4" : 99.700493764681809,
+          "invalid" : 0,
+          "vt_top4" : 99.419800272834436,
+          "bloat" : 0.21162853007758997,
+          "backend" : "st-knn (fast, s=6)",
+          "ee_crit" : 100,
+          "gpu_ms" : 2.6080270830789232,
+          "vt_crit" : 100
+        },
+        {
+          "invalid" : 0,
+          "gpu_ms" : 4.7884875006275252,
+          "vt_top4" : 99.918687857536597,
+          "backend" : "st-knn (hash s=1)",
+          "ee_top4" : 99.984644597858519,
+          "vt_crit" : 100,
+          "bloat" : 0.21187199500292644,
+          "ee_crit" : 100
+        },
+        {
+          "backend" : "grid-hash (exact)",
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "vt_crit" : 100,
+          "ee_top4" : 100,
+          "gpu_ms" : 12.853989583163639,
+          "invalid" : 0,
+          "bloat" : 0.21188729112705726
+        },
+        {
+          "invalid" : 0,
+          "bloat" : 0.2079154019211534,
+          "backend" : "meshlet-knn (s=6)",
+          "vt_top4" : 99.578327733198307,
+          "vt_crit" : 100,
+          "ee_crit" : 100,
+          "ee_top4" : 97.296033698132035,
+          "gpu_ms" : 2.9731333333984367
+        },
+        {
+          "gpu_ms" : 2.4068354165137862,
+          "ee_crit" : 100,
+          "vt_top4" : 99.578327733198307,
+          "bloat" : 0.21181135466052928,
+          "invalid" : 0,
+          "ee_top4" : 99.887189094146905,
+          "backend" : "meshlet-knn (s=6, high)",
+          "vt_crit" : 100
+        }
+      ]
+    },
+    {
+      "results" : [
+        {
+          "ee_top4" : 99.992308277330679,
+          "gpu_ms" : 4.7639083330068388,
+          "bloat" : 0.070368810379372995,
+          "vt_top4" : 100,
+          "backend" : "bvh8 (exact, s=1)",
+          "ee_crit" : 99.992041062330074,
+          "vt_crit" : 100,
+          "invalid" : 0
+        },
+        {
+          "invalid" : 0,
+          "ee_crit" : 99.829267902511106,
+          "ee_top4" : 99.311979728421704,
+          "vt_top4" : 99.923096707818914,
+          "backend" : "bvh8 (amort, s=2)",
+          "gpu_ms" : 3.3756958333469811,
+          "vt_crit" : 100,
+          "bloat" : 0.14064159414592245
+        },
+        {
+          "ee_crit" : 99.923896432659959,
+          "backend" : "st-knn (hash s=2)",
+          "bloat" : 0.070368537006135948,
+          "ee_top4" : 99.816349318288687,
+          "invalid" : 0,
+          "vt_top4" : 99.780349794238688,
+          "gpu_ms" : 4.2579895838571247,
+          "vt_crit" : 99.855573521162384
+        },
+        {
+          "bloat" : 0.070366804638204397,
+          "vt_crit" : 99.856773287557644,
+          "backend" : "st-knn (fast, s=6)",
+          "invalid" : 0,
+          "gpu_ms" : 2.9956000003949157,
+          "ee_top4" : 98.739076025332565,
+          "vt_top4" : 99.613168724279831,
+          "ee_crit" : 99.515371280931546
+        },
+        {
+          "vt_top4" : 99.915123456790113,
+          "vt_crit" : 99.991102536308333,
+          "bloat" : 0.070368533623001148,
+          "ee_top4" : 99.85886985259549,
+          "backend" : "st-knn (hash s=1)",
+          "invalid" : 0,
+          "ee_crit" : 99.924766187715264,
+          "gpu_ms" : 5.5010020834743045
+        },
+        {
+          "backend" : "grid-hash (exact)",
+          "gpu_ms" : 13.735222917057399,
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "bloat" : 0.070368810379372995
+        },
+        {
+          "backend" : "meshlet-knn (s=6)",
+          "ee_crit" : 99.427553755175254,
+          "vt_top4" : 99.597993827160494,
+          "vt_crit" : 99.997454077930669,
+          "bloat" : 0.070367572203292331,
+          "gpu_ms" : 2.3806354163752985,
+          "ee_top4" : 97.71996598357255,
+          "invalid" : 0
+        },
+        {
+          "invalid" : 0,
+          "ee_top4" : 97.686865648939417,
+          "vt_crit" : 99.997454077930669,
+          "ee_crit" : 98.891849855267267,
+          "backend" : "meshlet-knn (s=6, high)",
+          "gpu_ms" : 2.6161312498516054,
+          "bloat" : 0.070368810379372995,
+          "vt_top4" : 99.597993827160494
+        }
+      ],
+      "name" : "32K Single-Layer Fold"
+    },
+    {
+      "results" : [
+        {
+          "backend" : "bvh8 (exact, s=1)",
+          "ee_crit" : 100,
+          "vt_crit" : 100,
+          "gpu_ms" : 1.3823416667582933,
+          "vt_top4" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "bloat" : 0.16054764835301732
+        },
+        {
+          "ee_crit" : 99.998920459452449,
+          "vt_top4" : 99.998447976160904,
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "gpu_ms" : 1.0145066668337677,
+          "backend" : "bvh8 (amort, s=2)",
+          "ee_top4" : 99.997896109907217,
+          "bloat" : 0.3143867470129097
+        },
+        {
+          "ee_top4" : 99.968158519675214,
+          "gpu_ms" : 1.3011450001795311,
+          "invalid" : 0,
+          "vt_crit" : 99.972092407848493,
+          "ee_crit" : 99.959739509548825,
+          "bloat" : 0.16054468070556593,
+          "backend" : "st-knn (hash s=2)",
+          "vt_top4" : 99.979790043631112
+        },
+        {
+          "ee_top4" : 99.650137143211808,
+          "bloat" : 0.16046642976972222,
+          "vt_top4" : 99.983677575446947,
+          "invalid" : 0,
+          "vt_crit" : 99.977418590801335,
+          "gpu_ms" : 0.9990116668632254,
+          "ee_crit" : 99.680188279167481,
+          "backend" : "st-knn (fast, s=6)"
+        },
+        {
+          "vt_crit" : 99.99026875824859,
+          "backend" : "st-knn (hash s=1)",
+          "vt_top4" : 99.993001854718614,
+          "bloat" : 0.16054434290013914,
+          "ee_top4" : 99.973673519118904,
+          "invalid" : 0,
+          "gpu_ms" : 1.3549333334958646,
+          "ee_crit" : 99.966611887660278
+        },
+        {
+          "ee_top4" : 100,
+          "backend" : "grid-hash (exact)",
+          "invalid" : 0,
+          "gpu_ms" : 4.4595100004517008,
+          "vt_crit" : 100,
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "bloat" : 0.16054764835301732
+        },
+        {
+          "vt_crit" : 99.994807460640558,
+          "gpu_ms" : 0.89981666722451337,
+          "bloat" : 0.16042177484056797,
+          "backend" : "meshlet-knn (s=6)",
+          "ee_crit" : 97.457085794207316,
+          "vt_top4" : 99.996119940402281,
+          "invalid" : 0,
+          "ee_top4" : 98.089317312054163
+        },
+        {
+          "invalid" : 0,
+          "ee_top4" : 98.497081774335456,
+          "gpu_ms" : 1.0782466665841639,
+          "vt_crit" : 99.994807460640558,
+          "bloat" : 0.16053385446249582,
+          "ee_crit" : 97.9013224889718,
+          "vt_top4" : 99.996119940402281,
+          "backend" : "meshlet-knn (s=6, high)"
+        }
+      ],
+      "name" : "8K Tight Twist"
+    },
+    {
+      "name" : "8K Fast Flick",
+      "results" : [
+        {
+          "gpu_ms" : 0.79823666703305207,
+          "ee_top4" : 99.997638390326841,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "invalid" : 0,
+          "bloat" : 0.087621486470137511,
+          "backend" : "bvh8 (exact, s=1)",
+          "ee_crit" : 100
+        },
+        {
+          "ee_top4" : 90.116663517853766,
+          "gpu_ms" : 0.66471833328250796,
+          "bloat" : 0.26984615074404161,
+          "vt_top4" : 93.878752207180696,
+          "backend" : "bvh8 (amort, s=2)",
+          "invalid" : 0,
+          "ee_crit" : 92.470398277717976,
+          "vt_crit" : 100
+        },
+        {
+          "bloat" : 0.087339194257369843,
+          "invalid" : 0,
+          "ee_crit" : 100,
+          "vt_top4" : 99.793996468510898,
+          "vt_crit" : 100,
+          "gpu_ms" : 0.42677166682551615,
+          "backend" : "st-knn (hash s=2)",
+          "ee_top4" : 100
+        },
+        {
+          "invalid" : 0,
+          "backend" : "st-knn (fast, s=6)",
+          "ee_top4" : 99.988191951634235,
+          "ee_crit" : 100,
+          "gpu_ms" : 0.4918683337746188,
+          "vt_top4" : 99.793996468510898,
+          "vt_crit" : 100,
+          "bloat" : 0.08731398959551559
+        },
+        {
+          "ee_top4" : 100,
+          "bloat" : 0.087339194257369843,
+          "backend" : "st-knn (hash s=1)",
+          "vt_top4" : 99.793996468510898,
+          "gpu_ms" : 0.57853499994962476,
+          "ee_crit" : 100,
+          "invalid" : 0,
+          "vt_crit" : 100
+        },
+        {
+          "vt_top4" : 100,
+          "invalid" : 0,
+          "ee_crit" : 100,
+          "gpu_ms" : 1.1609466667869128,
+          "vt_crit" : 100,
+          "backend" : "grid-hash (exact)",
+          "bloat" : 0.087621486470137511,
+          "ee_top4" : 100
+        },
+        {
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "gpu_ms" : 0.24288500004331581,
+          "ee_top4" : 99.997638390326841,
+          "backend" : "meshlet-knn (s=6)",
+          "bloat" : 0.087616445537766666,
+          "invalid" : 0,
+          "ee_crit" : 100
+        },
+        {
+          "backend" : "meshlet-knn (s=6, high)",
+          "invalid" : 0,
+          "bloat" : 0.087616445537766666,
+          "vt_crit" : 100,
+          "ee_top4" : 99.997638390326841,
+          "gpu_ms" : 0.40406666637863964,
+          "ee_crit" : 100,
+          "vt_top4" : 100
+        }
+      ]
+    },
+    {
+      "results" : [
+        {
+          "ee_top4" : 100,
+          "gpu_ms" : 0.29421500017633662,
+          "vt_crit" : 100,
+          "bloat" : 0.68445160136718985,
+          "vt_top4" : 100,
+          "invalid" : 0,
+          "ee_crit" : 100,
+          "backend" : "bvh8 (exact, s=1)"
+        },
+        {
+          "vt_crit" : 100,
+          "invalid" : 0,
+          "backend" : "bvh8 (amort, s=2)",
+          "gpu_ms" : 0.15886166642303579,
+          "ee_crit" : 100,
+          "bloat" : 0.95147407678137219,
+          "vt_top4" : 99.036030414627646,
+          "ee_top4" : 99.774986468552967
+        },
+        {
+          "ee_crit" : 100,
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "gpu_ms" : 0.60804166627349332,
+          "vt_top4" : 100,
+          "backend" : "st-knn (hash s=2)",
+          "ee_top4" : 100,
+          "bloat" : 0.68445160136718985
+        },
+        {
+          "ee_crit" : 100,
+          "backend" : "st-knn (fast, s=6)",
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "invalid" : 0,
+          "ee_top4" : 100,
+          "gpu_ms" : 0.44542500007082708,
+          "bloat" : 0.68445160136718985
+        },
+        {
+          "ee_top4" : 100,
+          "backend" : "st-knn (hash s=1)",
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "gpu_ms" : 0.74512500010314398,
+          "bloat" : 0.68445160136718985
+        },
+        {
+          "vt_crit" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "ee_crit" : 100,
+          "bloat" : 0.68445160136718985,
+          "gpu_ms" : 0.42567833341308869,
+          "backend" : "grid-hash (exact)",
+          "vt_top4" : 100
+        },
+        {
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "bloat" : 0.68445160136718985,
+          "backend" : "meshlet-knn (s=6)",
+          "gpu_ms" : 0.27996666714898311,
+          "ee_crit" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0
+        },
+        {
+          "bloat" : 0.68445160136718985,
+          "gpu_ms" : 0.29131166622391902,
+          "ee_crit" : 100,
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "backend" : "meshlet-knn (s=6, high)",
+          "ee_top4" : 100,
+          "vt_top4" : 100
+        }
+      ],
+      "name" : "Coarse X-Crossing"
+    },
+    {
+      "results" : [
+        {
+          "bloat" : 0.28641490284352394,
+          "ee_crit" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "backend" : "bvh8 (exact, s=1)",
+          "vt_top4" : 100,
+          "gpu_ms" : 1.8957599998975638,
+          "vt_crit" : 100
+        },
+        {
+          "vt_top4" : 99.753709173008218,
+          "gpu_ms" : 1.2338966665265616,
+          "backend" : "bvh8 (amort, s=2)",
+          "vt_crit" : 99.98815955198404,
+          "ee_top4" : 98.58775391589954,
+          "bloat" : 0.51438589880560781,
+          "invalid" : 0,
+          "ee_crit" : 99.292742315468715
+        },
+        {
+          "gpu_ms" : 1.3758533337386325,
+          "vt_crit" : 99.973868040757907,
+          "vt_top4" : 99.318282617010993,
+          "ee_top4" : 97.893135979350888,
+          "backend" : "st-knn (hash s=2)",
+          "invalid" : 0,
+          "ee_crit" : 99.661995858986799,
+          "bloat" : 0.28393557371605277
+        },
+        {
+          "invalid" : 0,
+          "backend" : "st-knn (fast, s=6)",
+          "ee_top4" : 96.095442588706732,
+          "vt_crit" : 99.938544074681261,
+          "ee_crit" : 99.16817227992351,
+          "vt_top4" : 98.665698116379758,
+          "gpu_ms" : 1.3831583333376329,
+          "bloat" : 0.2823171422664878
+        },
+        {
+          "backend" : "st-knn (hash s=1)",
+          "ee_crit" : 99.653028680919647,
+          "gpu_ms" : 1.5925649997370783,
+          "vt_top4" : 99.474555443528217,
+          "vt_crit" : 99.992735147201103,
+          "ee_top4" : 98.236726893959784,
+          "bloat" : 0.28446597826892794,
+          "invalid" : 0
+        },
+        {
+          "ee_crit" : 100,
+          "bloat" : 0.28641490284352394,
+          "gpu_ms" : 5.2439350003260188,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "backend" : "grid-hash (exact)"
+        },
+        {
+          "vt_top4" : 99.066294925586391,
+          "ee_top4" : 95.728764493040771,
+          "vt_crit" : 99.684175619701705,
+          "invalid" : 0,
+          "bloat" : 0.28203448122933694,
+          "ee_crit" : 99.121686462874194,
+          "backend" : "meshlet-knn (s=6)",
+          "gpu_ms" : 1.543176666891668
+        },
+        {
+          "vt_crit" : 99.684175619701705,
+          "bloat" : 0.28368436605762837,
+          "gpu_ms" : 1.2856866662332322,
+          "ee_crit" : 99.429851534709584,
+          "vt_top4" : 99.066294925586391,
+          "invalid" : 0,
+          "backend" : "meshlet-knn (s=6, high)",
+          "ee_top4" : 96.939661078243432
+        }
+      ],
+      "name" : "10K Unstructured Fold"
+    },
+    {
+      "results" : [
+        {
+          "gpu_ms" : 1.8219983331800904,
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "ee_top4" : 100,
+          "backend" : "bvh8 (exact, s=1)",
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "bloat" : 0.095868377258462284
+        },
+        {
+          "gpu_ms" : 1.2907199999608565,
+          "ee_crit" : 99.842673953431401,
+          "vt_crit" : 99.845894707516564,
+          "invalid" : 0,
+          "ee_top4" : 99.843988200341343,
+          "backend" : "bvh8 (amort, s=2)",
+          "bloat" : 0.1859370211211287,
+          "vt_top4" : 99.885416666666671
+        },
+        {
+          "invalid" : 0,
+          "backend" : "st-knn (hash s=2)",
+          "vt_top4" : 99.353124999999991,
+          "ee_top4" : 97.90333645463096,
+          "vt_crit" : 99.475051636111886,
+          "gpu_ms" : 2.0437933332868852,
+          "ee_crit" : 99.449307760569923,
+          "bloat" : 0.095445189585023099
+        },
+        {
+          "ee_crit" : 98.997949205533871,
+          "bloat" : 0.095146450690226092,
+          "ee_top4" : 96.575444135340874,
+          "gpu_ms" : 1.3934799999697134,
+          "backend" : "st-knn (fast, s=6)",
+          "invalid" : 0,
+          "vt_top4" : 98.912500000000009,
+          "vt_crit" : 99.172092304706723
+        },
+        {
+          "ee_crit" : 99.620204298113663,
+          "bloat" : 0.09563698516978382,
+          "invalid" : 0,
+          "vt_top4" : 99.608854166666674,
+          "backend" : "st-knn (hash s=1)",
+          "ee_top4" : 98.542709851302305,
+          "gpu_ms" : 2.0324983335740399,
+          "vt_crit" : 99.72449264026848
+        },
+        {
+          "vt_top4" : 100,
+          "bloat" : 0.095868377258462284,
+          "gpu_ms" : 5.5148733331589028,
+          "backend" : "grid-hash (exact)",
+          "ee_top4" : 100,
+          "vt_crit" : 100,
+          "ee_crit" : 100,
+          "invalid" : 0
+        },
+        {
+          "vt_top4" : 99.656770833333326,
+          "gpu_ms" : 1.3034100001095794,
+          "vt_crit" : 99.764902554219063,
+          "backend" : "meshlet-knn (s=6)",
+          "ee_top4" : 94.181463627655802,
+          "bloat" : 0.095097305395177884,
+          "ee_crit" : 97.445774956542536,
+          "invalid" : 0
+        },
+        {
+          "vt_top4" : 99.656770833333326,
+          "ee_crit" : 99.152594155942708,
+          "backend" : "meshlet-knn (s=6, high)",
+          "vt_crit" : 99.764902554219063,
+          "bloat" : 0.095446784856952044,
+          "ee_top4" : 97.088486156572074,
+          "gpu_ms" : 1.3649983340292238,
+          "invalid" : 0
+        }
+      ],
+      "name" : "12K Irregular Sleeve"
+    },
+    {
+      "name" : "Coarse-on-Fine Contact",
+      "results" : [
+        {
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "ee_top4" : 100,
+          "bloat" : 0.54941707092039438,
+          "gpu_ms" : 1.7073749993869569,
+          "ee_crit" : 100,
+          "backend" : "bvh8 (exact, s=1)"
+        },
+        {
+          "vt_top4" : 96.98788636830129,
+          "ee_crit" : 98.446911031080006,
+          "gpu_ms" : 1.5510199998971075,
+          "vt_crit" : 99.723343527844591,
+          "invalid" : 0,
+          "bloat" : 0.76192152909439415,
+          "backend" : "bvh8 (amort, s=2)",
+          "ee_top4" : 95.867505667395676
+        },
+        {
+          "vt_top4" : 98.907161609533105,
+          "bloat" : 0.54553418833419554,
+          "ee_crit" : 99.599217594991629,
+          "backend" : "st-knn (hash s=2)",
+          "ee_top4" : 98.800320350938875,
+          "vt_crit" : 99.980652545833351,
+          "gpu_ms" : 1.4666616659087595,
+          "invalid" : 0
+        },
+        {
+          "backend" : "st-knn (fast, s=6)",
+          "vt_crit" : 99.967671513507909,
+          "gpu_ms" : 1.2251199994352646,
+          "vt_top4" : 98.500549365287185,
+          "ee_crit" : 99.394424972752546,
+          "bloat" : 0.54311885453726583,
+          "ee_top4" : 97.991624399434158,
+          "invalid" : 0
+        },
+        {
+          "bloat" : 0.54724526983038224,
+          "ee_top4" : 99.075849187575955,
+          "ee_crit" : 99.610184922988225,
+          "gpu_ms" : 1.6537383325339761,
+          "vt_crit" : 100,
+          "invalid" : 0,
+          "backend" : "st-knn (hash s=1)",
+          "vt_top4" : 99.640824461981282
+        },
+        {
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "gpu_ms" : 3.7167200005205814,
+          "ee_top4" : 100,
+          "ee_crit" : 100,
+          "bloat" : 0.54941707092039438,
+          "backend" : "grid-hash (exact)",
+          "invalid" : 0
+        },
+        {
+          "vt_crit" : 98.961948077974952,
+          "ee_crit" : 99.630392545545604,
+          "ee_top4" : 98.064223957331805,
+          "invalid" : 0,
+          "vt_top4" : 98.306121383373835,
+          "gpu_ms" : 1.3733283331384882,
+          "bloat" : 0.54355541747945535,
+          "backend" : "meshlet-knn (s=6)"
+        },
+        {
+          "bloat" : 0.54434254711691077,
+          "vt_crit" : 98.961948077974952,
+          "gpu_ms" : 1.4082566667639185,
+          "ee_crit" : 99.518328588994351,
+          "backend" : "meshlet-knn (s=6, high)",
+          "invalid" : 0,
+          "vt_top4" : 98.306121383373835,
+          "ee_top4" : 98.151867226917361
+        }
+      ]
+    },
+    {
+      "name" : "8K Approaching Impact",
+      "results" : [
+        {
+          "ee_crit" : 99.993585570530271,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "bloat" : 0.25970872027980513,
+          "invalid" : 0,
+          "ee_top4" : 99.9937593024341,
+          "backend" : "bvh8 (exact, s=1)",
+          "gpu_ms" : 1.0748566660913639
+        },
+        {
+          "backend" : "bvh8 (amort, s=2)",
+          "gpu_ms" : 0.73452500015264377,
+          "ee_crit" : 99.997021881724024,
+          "vt_crit" : 100,
+          "vt_top4" : 99.938008695194981,
+          "ee_top4" : 99.921026134665837,
+          "invalid" : 0,
+          "bloat" : 0.51521984482798622
+        },
+        {
+          "ee_top4" : 100,
+          "gpu_ms" : 0.5327099995338358,
+          "vt_crit" : 100,
+          "backend" : "st-knn (hash s=2)",
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "bloat" : 0.25970872027980513,
+          "invalid" : 0
+        },
+        {
+          "vt_crit" : 100,
+          "vt_top4" : 99.993778179322575,
+          "invalid" : 0,
+          "backend" : "st-knn (fast, s=6)",
+          "ee_crit" : 100,
+          "ee_top4" : 100,
+          "bloat" : 0.25970190593158132,
+          "gpu_ms" : 0.31820833319216035
+        },
+        {
+          "gpu_ms" : 0.78297000014572404,
+          "invalid" : 0,
+          "ee_top4" : 100,
+          "backend" : "st-knn (hash s=1)",
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "ee_crit" : 100,
+          "bloat" : 0.25970872027980513
+        },
+        {
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "vt_top4" : 100,
+          "bloat" : 0.25970872027980513,
+          "gpu_ms" : 1.895506667351583,
+          "ee_top4" : 100,
+          "ee_crit" : 100,
+          "backend" : "grid-hash (exact)"
+        },
+        {
+          "ee_crit" : 100,
+          "vt_top4" : 100,
+          "backend" : "meshlet-knn (s=6)",
+          "invalid" : 0,
+          "vt_crit" : 100,
+          "gpu_ms" : 0.2316683332901448,
+          "ee_top4" : 100,
+          "bloat" : 0.25970872027980513
+        },
+        {
+          "bloat" : 0.25970872027980513,
+          "vt_top4" : 100,
+          "backend" : "meshlet-knn (s=6, high)",
+          "gpu_ms" : 0.3941150002356153,
+          "ee_crit" : 100,
+          "ee_top4" : 100,
+          "invalid" : 0,
+          "vt_crit" : 100
+        }
+      ]
+    }
+  ]
+}
