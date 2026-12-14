@@ -221,3 +221,29 @@ def test_meshlet_mask_boundaries(k):
     for vertex in faces[query]:
         assert set(vt[vt[:, 0] == vertex, 1]) == {last, tail}
     assert len(np.unique(ee, axis=0)) == len(ee)
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_opposing_first_contact(k):
+    # Two disconnected parallel triangles 1.1r apart move 0.35r toward each other
+    # on step 2 (0.7r closing -> 0.4r gap), below the 0.45r single-vertex gate.
+    r = 0.0075
+    points, faces = layers(2)
+    points[faces[0], 2] = 0.0
+    points[faces[1], 2] = 1.1 * r
+
+    moved = points.copy()
+    moved[faces[0], 2] += 0.35 * r
+    moved[faces[1], 2] -= 0.35 * r
+
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=k, high_recall=True)
+    ref = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=k, high_recall=True, stride=1)
+
+    d.detect(points)
+    ref.detect(points)
+    vt, ee = d.detect(moved)
+    ref_vt, ref_ee = ref.detect(moved)
+
+    assert len(ref_vt) > 0 and len(ref_ee) > 0
+    assert set(map(tuple, vt.tolist())) == set(map(tuple, ref_vt.tolist()))
+    assert set(map(tuple, ee.tolist())) == set(map(tuple, ref_ee.tolist()))

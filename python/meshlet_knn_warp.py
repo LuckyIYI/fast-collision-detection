@@ -180,6 +180,7 @@ def ms_warp_begin_step_kernel(counts: wp.array[int], state: wp.array[int], strid
         state[2] = 1
     else:
         state[2] = 0
+    state[3] = 0
     last_radius[0] = radius
 
 
@@ -192,6 +193,7 @@ def ms_warp_gather_cfl_kernel(
     prev_disc_pos: wp.array[wp.vec3],
     state: wp.array[int],
     radius_sq: float,
+    high_recall: bool,
     v_count: int,
     total_q: int,
 ):
@@ -203,8 +205,14 @@ def ms_warp_gather_cfl_kernel(
         if state[0] > 0:
             dp_step = p - query_pos[tid]
             dp_cum = p - prev_disc_pos[tid]
-            if wp.length_sq(dp_step) > radius_sq * MS_CFL_STEP_SQ or wp.length_sq(dp_cum) > radius_sq * MS_CFL_CUM_SQ:
+            s_sq = wp.length_sq(dp_step)
+            c_sq = wp.length_sq(dp_cum)
+            if s_sq > radius_sq * MS_CFL_STEP_SQ or c_sq > radius_sq * MS_CFL_CUM_SQ:
                 wp.atomic_max(state, 2, 1)
+            elif high_recall:
+                rel_thresh = radius_sq * (0.225 * 0.225)
+                if s_sq > rel_thresh or c_sq > rel_thresh:
+                    wp.atomic_max(state, 3, 1)
         query_pos[tid] = p
     else:
         vi = virt_info[tid - v_count]
@@ -402,6 +410,7 @@ def ms_warp_reuse_vt_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
+    high_recall: bool,
 ):
     if state[2] != 0 or state[3] != 0:
         return
@@ -433,7 +442,8 @@ def ms_warp_reuse_vt_kernel(
                 ids, dists = ms_eval_tri(u0, u1, is_virt, p, ring0, ring1, s, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
 
         if not is_virt:
-            for k in range(6):
+            n_lim = wp.where(high_recall, 8, 6)
+            for k in range(n_lim):
                 nb = ms_select8(ring0.direct, k)
                 if nb < 0:
                     break
@@ -444,7 +454,8 @@ def ms_warp_reuse_vt_kernel(
                         break
                     ids, dists = ms_eval_tri(u0, u1, False, p, ring0, ring1, ns, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
         else:
-            for k in range(2):
+            v_lim = wp.where(high_recall, 4, 2)
+            for k in range(v_lim):
                 s0 = ms_select4(vt_prev[old_phase, u0], k)
                 s1 = ms_select4(vt_prev[old_phase, u1], k)
                 if s0 >= 0:
@@ -488,12 +499,15 @@ class DiscoveryBoxes:
     meshlet_hi: wp.array[wp.vec3]
     super_lo: wp.array[wp.vec3]
     super_hi: wp.array[wp.vec3]
+    meshlet_max_edge: wp.array[int]
+    super_max_edge: wp.array[int]
 
 
 @wp.kernel
 def ms_warp_ee_kernel(
     positions: wp.array[wp.vec3],
     edges: wp.array[wp.vec2i],
+    edge_order: wp.array[int],
     edge_virt_span: wp.array[wp.vec2i],
     rings: Rings,
     slot_face_edges: wp.array[wp.vec4i],
@@ -511,9 +525,10 @@ def ms_warp_ee_kernel(
     high_recall: bool,
     boxes: DiscoveryBoxes,
 ):
-    edge_id = wp.tid()
-    lane = edge_id & 31
-    active = edge_id < edge_count
+    tid = wp.tid()
+    lane = tid & 31
+    active = tid < edge_count
+    edge_id = edge_order[wp.min(tid, edge_count - 1)]
     step = state[0]
     is_disc = state[2] != 0
     new_phase = step & 1
@@ -552,19 +567,23 @@ def ms_warp_ee_kernel(
         f_lim = wp.where(is_disc or high_recall, 4, 2)
         total_q = 2 + v_cnt
         for qi in range(total_q):
+            if dists[3] <= 0.0:
+                break
             vts = vt0
             if qi == 1:
                 vts = vt1
             elif qi >= 2:
                 vts = vt_prev[new_phase, v_base + (qi - 2)]
             for fj in range(f_lim):
+                if dists[3] <= 0.0:
+                    break
                 f_slot = ms_select4(vts, fj)
                 if f_slot < 0:
-                    continue
+                    break
                 if qi == 1 and (f_slot == vt0[0] or f_slot == vt0[1] or f_slot == vt0[2] or f_slot == vt0[3]):
                     continue
                 fe = slot_face_edges[f_slot]
-                do_scat = (is_disc or high_recall) and fj <= 1
+                do_scat = is_disc and fj <= 1
                 if fe[3] <= edge_id and not do_scat:
                     continue
                 for k in range(3):
@@ -608,14 +627,21 @@ def ms_warp_ee_kernel(
                 ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
-        if high_recall and is_disc:
+        if high_recall and is_disc and dists[3] > 0.0:
             for sb in range(boxes.super_lo.shape[0]):
+                if dists[3] <= 0.0:
+                    break
+                if boxes.super_max_edge[sb] <= edge_id:
+                    continue
                 if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[3]:
                     continue
                 meshlets = box_mask(boxes.meshlet_lo, boxes.meshlet_hi, sb * 32, e_lo, e_hi, dists[3])
                 while meshlets != wp.uint32(0):
                     mi, meshlets = pop_first(meshlets)
-                    start_face = (sb * 32 + mi) * 32
+                    m_idx = sb * 32 + mi
+                    if boxes.meshlet_max_edge[m_idx] <= edge_id:
+                        continue
+                    start_face = m_idx * 32
                     faces = box_mask(boxes.tri_lo, boxes.tri_hi, start_face, e_lo, e_hi, dists[3])
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
@@ -972,6 +998,7 @@ def ms_warp_reuse_vt_k8_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
+    high_recall: bool,
 ):
     if state[2] != 0 or state[3] != 0:
         return
@@ -1004,7 +1031,8 @@ def ms_warp_reuse_vt_k8_kernel(
             ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, s, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
 
         if not is_virt:
-            for k in range(6):
+            n_lim = wp.where(high_recall, 8, 6)
+            for k in range(n_lim):
                 nb = ms_select8(ring0.direct, k)
                 if nb < 0:
                     break
@@ -1015,7 +1043,8 @@ def ms_warp_reuse_vt_k8_kernel(
                         break
                     ids, dists = ms_eval_tri8(u0, u1, False, p, ring0, ring1, ns, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
         else:
-            for k in range(2):
+            v_lim = wp.where(high_recall, 4, 2)
+            for k in range(v_lim):
                 s0 = ms_select8(vt_prev[old_phase, u0], k)
                 s1 = ms_select8(vt_prev[old_phase, u1], k)
                 if s0 >= 0:
@@ -1063,6 +1092,7 @@ def ms_warp_reuse_vt_k8_kernel(
 def ms_warp_ee_k8_kernel(
     positions: wp.array[wp.vec3],
     edges: wp.array[wp.vec2i],
+    edge_order: wp.array[int],
     edge_virt_span: wp.array[wp.vec2i],
     rings: Rings,
     slot_face_edges: wp.array[wp.vec4i],
@@ -1080,9 +1110,10 @@ def ms_warp_ee_k8_kernel(
     high_recall: bool,
     boxes: DiscoveryBoxes,
 ):
-    edge_id = wp.tid()
-    lane = edge_id & 31
-    active = edge_id < edge_count
+    tid = wp.tid()
+    lane = tid & 31
+    active = tid < edge_count
+    edge_id = edge_order[wp.min(tid, edge_count - 1)]
     step = state[0]
     is_disc = state[2] != 0
     new_phase = step & 1
@@ -1117,12 +1148,16 @@ def ms_warp_ee_k8_kernel(
         vt1 = vt_prev[new_phase, u1]
         vspan = edge_virt_span[edge_id]
         for qi in range(2 + vspan[1]):
+            if dists[7] <= 0.0:
+                break
             vts = vt0
             if qi == 1:
                 vts = vt1
             elif qi >= 2:
                 vts = vt_prev[new_phase, v_count + vspan[0] + (qi - 2)]
             for fj in range(8):
+                if dists[7] <= 0.0:
+                    break
                 f_slot = ms_select8(vts, fj)
                 if f_slot < 0:
                     break
@@ -1133,7 +1168,7 @@ def ms_warp_ee_k8_kernel(
                 # Offset the upper half by two so its first two reverse hints
                 # do not compete with the corresponding lower-half hints.
                 rank = fj & 3
-                do_scat = (is_disc or high_recall) and rank <= 1
+                do_scat = is_disc and rank <= 1
                 if fe[3] <= edge_id and not do_scat:
                     continue
                 hint = edge_id + qi + rank + (fj >> 2) * 2 + step
@@ -1177,14 +1212,21 @@ def ms_warp_ee_k8_kernel(
                 ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
-        if high_recall and is_disc:
+        if high_recall and is_disc and dists[7] > 0.0:
             for sb in range(boxes.super_lo.shape[0]):
+                if dists[7] <= 0.0:
+                    break
+                if boxes.super_max_edge[sb] <= edge_id:
+                    continue
                 if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[7]:
                     continue
                 meshlets = box_mask(boxes.meshlet_lo, boxes.meshlet_hi, sb * 32, e_lo, e_hi, dists[7])
                 while meshlets != wp.uint32(0):
                     mi, meshlets = pop_first(meshlets)
-                    start_face = (sb * 32 + mi) * 32
+                    m_idx = sb * 32 + mi
+                    if boxes.meshlet_max_edge[m_idx] <= edge_id:
+                        continue
+                    start_face = m_idx * 32
                     faces = box_mask(boxes.tri_lo, boxes.tri_hi, start_face, e_lo, e_hi, dists[7])
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
@@ -1259,9 +1301,19 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.meshlet_hi = wp.empty(self.meshlet_count, dtype=wp.vec3, device=self.device)
         self.super_lo = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
         self.super_hi = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
+        meshlet_max_edge = np.array(
+            [slot_face_edges[m * 32 : min((m + 1) * 32, self.face_count), 3].max(initial=-1) for m in range(self.meshlet_count)],
+            dtype=np.int32,
+        )
+        super_max_edge = np.array(
+            [meshlet_max_edge[sb * 32 : min((sb + 1) * 32, self.meshlet_count)].max(initial=-1) for sb in range(self.super_count)],
+            dtype=np.int32,
+        )
+        self.meshlet_max_edge = wp.array(meshlet_max_edge, dtype=int, device=self.device)
+        self.super_max_edge = wp.array(super_max_edge, dtype=int, device=self.device)
 
         self.boxes = DiscoveryBoxes()
-        for name in ("tri_lo", "tri_hi", "meshlet_lo", "meshlet_hi", "super_lo", "super_hi"):
+        for name in ("tri_lo", "tri_hi", "meshlet_lo", "meshlet_hi", "super_lo", "super_hi", "meshlet_max_edge", "super_max_edge"):
             setattr(self.boxes, name, getattr(self, name))
         prev_dtype = vec8i if self.top_k == 8 else wp.vec4i
         self.vt_prev = wp.full((2, self.total_q), -1, dtype=prev_dtype, device=self.device)
@@ -1269,7 +1321,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.ee_rev = wp.full((self.edge_count, 8), -1, dtype=int, device=self.device)
         # Step, age of last EE discovery, EE refresh flag, VT-only override.
         # A VT-only refresh must preserve the cumulative EE displacement.
-        self._initial_state = np.array([-1, 0, 1, int(self.high_recall)], np.int32)
+        self._initial_state = np.array([-1, 0, 1, 0], np.int32)
         self.state = wp.array(self._initial_state, dtype=int, device=self.device)
         self._query_vt_kernel = ms_warp_query_vt_k8_kernel if self.top_k == 8 else ms_warp_query_vt_kernel
         self._reuse_vt_kernel = ms_warp_reuse_vt_k8_kernel if self.top_k == 8 else ms_warp_reuse_vt_kernel
@@ -1297,7 +1349,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             ms_warp_gather_cfl_kernel,
             self.total_q,
             [positions, self.virt_info, self.virt_t, self.query_pos, self.prev_disc_pos,
-             self.state, radius_sq, self.vertex_count, self.total_q],
+             self.state, radius_sq, self.high_recall, self.vertex_count, self.total_q],
             block_dim=128,
             device=self.device,
         )
@@ -1334,7 +1386,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             q_threads,
             [positions, self.query_pos, self.virt_info, self.rings, self.slot_faces, self.face_adj4,
              self.tri_lo, self.tri_hi, self.vt_prev, self.counts, self.vt_query, self.vt_target,
-             self.state, radius_sq, self.vertex_count, self.total_q],
+             self.state, radius_sq, self.vertex_count, self.total_q, self.high_recall],
             block_dim=32,
             device=self.device,
         )
@@ -1342,7 +1394,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         wp.launch(
             self._ee_kernel,
             e_threads,
-            [positions, self.edge_vertices, self.edge_virt_span, self.rings, self.slot_face_edges,
+            [positions, self.edge_vertices, self.edge_order, self.edge_virt_span, self.rings, self.slot_face_edges,
              self.edge_adj4, self.vt_prev, self.ee_prev, self.ee_rev,
              self.counts, self.ee_query, self.ee_target, self.state,
              radius_sq, self.vertex_count, self.edge_count, self.high_recall, self.boxes],
