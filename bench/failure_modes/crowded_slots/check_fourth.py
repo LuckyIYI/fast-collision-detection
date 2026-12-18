@@ -78,6 +78,27 @@ def check(library):
             ids.assign(initial)
             method.apply(q, ids, exhaustive)
             np.testing.assert_array_equal(ids.numpy(), expected)
+    # Force sparse eight-face leaves across several roots, including a partial
+    # leaf in the next 32-root window. Keep the two unaligned owner rows.
+    last = 32 * 256 + 8
+    for winner in (256, 512 + 8, 31 * 256 + 248, last):
+        sparse = np.repeat(faces[6:7], last + 1, axis=0)
+        sparse[:4] = faces[:4]
+        sparse[[256, 512 + 8, 31 * 256 + 248, last]] = faces[5]
+        sparse[winner] = faces[4]
+        pos = rest.copy()
+        pos[faces[4], 2], pos[faces[5], 2] = 0.003, 0.005
+        q = wp.array(pos, dtype=wp.vec3)
+        expected = initial.copy()
+        expected[[6, 10]] = winner
+        packed = Fourth(library, sw, rest, sparse)
+        order = np.column_stack((sparse, np.arange(len(sparse), dtype=np.int32)))
+        packed.ordered.assign(order.ravel())
+        for exhaustive in (False, True):
+            ids.assign(initial)
+            packed.apply(q, ids, exhaustive)
+            np.testing.assert_array_equal(ids.numpy(), expected)
+
     sw.counters.zero_()
     ids.assign(initial)
     method.apply(q, ids)

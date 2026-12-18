@@ -177,6 +177,7 @@ __global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, 
         for (int b = 0; b < x.rootsN; b += 32) {
             unsigned visible = __ballot_sync(ALL, b + lane < x.rootsN &&
                                                       bound(x.roots[b + lane], p) <= best * 1.0001f + 1e-12f);
+            int carry = 0, pending = 0;
             while (visible) {
                 int root = b + __ffs(visible) - 1;
                 visible &= visible - 1;
@@ -185,17 +186,25 @@ __global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, 
                     lane < groups && offset * L < s.f && bound(x.leaves[offset], p) <= best * 1.0001f + 1e-12f;
                 // Each lane's current minimum is an upper bound on the final distance.
                 unsigned close = __ballot_sync(ALL, covered);
-                while (close) {
-                    int group = __fns(close, 0, 1 + lane / L);
-                    if (group >= 0) {
-                        int t = root * 256 + group * L + lane % L;
-                        if (t < s.f)
-                            take(s, u, x.faces[t], p, r, which, best);
-                    }
-#pragma unroll
-                    for (int k = 0; k < batch; k++)
-                        close &= close - 1;
+                // Each eight-lane team processes one leaf. Prepend up to three leaves
+                // from the previous roots and flush the tail on the last visible root.
+                int count = carry + __popc(close);
+                int stop = visible ? (count & ~(batch - 1)) : count;
+                for (int first = 0; first < stop; first += batch) {
+                    int rank = first + lane / L - carry;
+                    int group = __fns(close, 0, max(1, rank + 1));
+                    int t = rank < 0 ? pending : root * 256 + group * L + lane % L;
+                    if (first + lane / L < count && t < s.f)
+                        take(s, u, x.faces[t], p, r, which, best);
                 }
+                if (stop < count) {
+                    // A negative rank keeps this lane's pending face across sparse roots.
+                    int rank = stop + lane / L - carry;
+                    int group = __fns(close, 0, max(1, rank + 1));
+                    if (rank >= 0)
+                        pending = root * 256 + group * L + lane % L;
+                }
+                carry = count - stop;
             }
         }
     }
