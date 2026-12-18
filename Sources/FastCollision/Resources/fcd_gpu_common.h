@@ -327,7 +327,8 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p, flo
     const FcdF3 n = fcd_cross(ab, ac);
     const float dPlane = fcd_dot(ap, n);
     const float nn = fcd_dot(n, n);
-    if (dPlane * dPlane > r2 * nn) return 1.0e20f;
+    if (dPlane * dPlane > r2 * nn)
+        return r2 < 1.0e20f ? 1.0e20f : 0x1.fffffep127f;
 
     const float d1 = fcd_dot(ab, ap), d2 = fcd_dot(ac, ap);
     if (d1 <= 0.0f && d2 <= 0.0f) return fcd_dot(ap, ap);
@@ -443,7 +444,8 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded_branchless(FcdF3 a, FcdF3 b, FcdF3 c, F
         if (fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
     }
     const float dPlane = fcd_dot(ap, n);
-    if (dPlane * dPlane > r2 * nn) return 1.0e20f;
+    if (dPlane * dPlane > r2 * nn)
+        return r2 < 1.0e20f ? 1.0e20f : 0x1.fffffep127f;
 
     const FcdF3 bp = p - b;
     const FcdF3 cp = p - c;

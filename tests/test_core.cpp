@@ -397,6 +397,15 @@ static void testGpuMathPrimitives() {
     EXPECT_NEAR(fcd_tri_dist_sq_bounded(a, b, c, fcd_f3(0.25f, 0.25f, 0.5f), 0.30f), 0.25f, 1e-6f);
     EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, b, c, fcd_f3(0.25f, 0.25f, 0.5f), 0.10f) > 1e10f);
 
+    // A rejected plane must never enter Top-K, even when r*r > 1e20f.
+    const float bigR2 = 0x1p70f;
+    const FcdF3 outside = fcd_f3(0.25f, 0.25f, 0x1p36f);
+    const FcdF3 inside = fcd_f3(0.25f, 0.25f, 0x1p34f);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, b, c, outside, bigR2) >= bigR2);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded_branchless(a, b, c, outside, bigR2) >= bigR2);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, b, c, inside, bigR2) == 0x1p68f);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded_branchless(a, b, c, inside, bigR2) == 0x1p68f);
+
     // PR #23 collapsed triangle (coincident corners reduce face to segment) in all 6 corner orders
     const FcdF3 c0 = fcd_f3(0.0f, 0.0f, 0.0f);
     const FcdF3 c1 = fcd_f3(0.02f, 0.0f, 0.0f);
