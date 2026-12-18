@@ -344,7 +344,7 @@ Without a rest triangle manifold, 2-hop walks over the dynamic cache graph $C_{t
 Across four dynamic 32K--64K particle trajectories at $K=8$ (Table~\ref{tab:particles}, top), \code{1-cell s=2} ($2.26$--$2.33\times$ over exact \code{grid-hash}) and \code{octant s=4} ($1.90$--$1.95\times$) reach $99.95$--$99.96\%$ critical recall and $99.63$--$99.80\%$ single-step Top-8 recall.
 Disabling periodic reseeding (\code{init-only}) retains $99.2$--$99.99\%$ critical recall on connected clouds but drops to \textbf{0.00\%} inter-cluster recall on \emph{32K Colliding Clusters}; removing reverse hints ($R_{t-1}$) cuts colliding-cluster critical recall by $7$--$13$\,pp.
 
-Sweeping packing density $\bar{d}(r) \in [2.0, 29.7]$ against $K \in \{4,8,16,32\}$ (Table~\ref{tab:particles}, bottom) maps the exact fixed-$K$ capacity boundary $\sum_i \min(K, d_i) / \sum_i d_i$:
+Sweeping packing density $\bar{d}(r) \in [2.0, 29.7]$ against $K \in \{4,8,16,32\}$ (Figure~\ref{fig:particles-saturation} and Table~\ref{tab:particles}, bottom) maps the exact fixed-$K$ capacity boundary $\sum_i \min(K, d_i) / \sum_i d_i$:
 (i)~for $\bar{d}(r) \le 11.4$ with $K \ge \bar{d}(r)$, critical recall stays at $99.62$--$99.95\%$;
 (ii)~in sparse clouds ($\bar{d}=2.0$), few 2-hop paths hold single-step outer-shell recall at $88.6$--$88.8\%$ while 3-step critical recall stays $99.62$--$99.69\%$; and
 (iii)~at $\bar{d}=29.7$, $K=4$ saturates ($76.1\%$ critical recall, $13.5\%$ exact $K$-cap all-pairs coverage), while $K=16$--$32$ restores $97.0$--$98.4\%$ critical recall at $1.38$--$2.49\times$ speedup over exact \code{grid-hash}.
@@ -377,3 +377,10 @@ Sweeping packing density $\bar{d}(r) \in [2.0, 29.7]$ against $K \in \{4,8,16,32
     \bottomrule
   \end{tabular}
 \end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/particles_saturation.pdf}
+  \caption{Topology-free 3D particle density $\times\,K$ saturation sweep (32{,}768 moving particles, \code{octant s=4}, $\text{Invalid}=0$ across all 24 cells). \textbf{(a)}~STNC all-pairs recall (solid) closely tracks the exact directed Top-$K$ capacity ceiling $\sum_i \min(K,d_i)/\sum_i d_i$ (dashed) once $\bar{d}(r)$ saturates $K$, while sparse clouds ($\bar{d}=2.0$) exhibit a 2-hop outer-shell gap; right-edge callouts report critical recall ($d < 0.5r$) at $\bar{d}=29.7$. \textbf{(b)}~Speedup over exact \code{grid-hash} on Apple~M5 (Metal, solid) and NVIDIA~RTX~A6000 (CUDA, dotted open markers; shaded band spans both GPUs), rising to $4.0\times$ at $K=4$ and remaining $1.38$--$2.49\times$ at $K=16$--$32$.}
+  \label{fig:particles-saturation}
+\end{figure*}
