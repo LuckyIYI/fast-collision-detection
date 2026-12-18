@@ -13,9 +13,12 @@ public enum CollisionBackend: Int32 {
     /// meshlet-knn: exact meshlet-coherent Top-K discovery every few steps (and on fast motion),
     /// cheap Top-K re-verification in between; EE derived from VT, with samples on long edges.
     case meshletKnn = 3
+    /// Signed Transport. Current-pose, four nearest eligible VT/EE per owner.
+    /// Uses the original IDs on arbitrary triangle meshes. Rebuild on connectivity change.
+    case signedTransport = 4
 }
 
-/// Optional per-body candidate filter for ST-kNN and Meshlet-kNN.
+/// Optional per-body candidate filter for ST-kNN, Meshlet-kNN and Signed Transport.
 public enum CollisionBodyFilter: Int32 {
     /// Unfiltered (default, zero overhead).
     case all = 0
@@ -54,6 +57,8 @@ public struct CollisionConfig {
     public var stTopK: Int
     /// Optional per-body candidate filter (`.all` by default).
     public var bodyFilter: CollisionBodyFilter
+    /// Retain up to four Signed Transport labels per owner and reproject them on the next pose.
+    public var signedTransportReuse: Bool
 
     /// Resolved BVH8 top-K (4...16).
     public var resolvedBvhTopK: Int {
@@ -78,7 +83,8 @@ public struct CollisionConfig {
         meshletSpatialDiscovery: Bool = false,
         fastBudget: Bool = false,
         stTopK: Int = 4,
-        bodyFilter: CollisionBodyFilter = .all
+        bodyFilter: CollisionBodyFilter = .all,
+        signedTransportReuse: Bool = false
     ) {
         self.backend = backend
         self.queryRadius = queryRadius
@@ -93,6 +99,7 @@ public struct CollisionConfig {
         self.fastBudget = fastBudget
         self.stTopK = stTopK
         self.bodyFilter = bodyFilter
+        self.signedTransportReuse = signedTransportReuse
     }
 }
 
@@ -134,14 +141,21 @@ private struct Bvh8CflIndirectParams {
     var queryTg: UInt32 = 0
 }
 
-/// Pluggable GPU self-collision detection engine supporting `st-knn`, `bvh8`, `grid-hash`, and `meshlet-knn`.
+/// Pluggable GPU self-collision detection engine. See CollisionBackend for the available methods.
 /// Supports zero-copy encoding directly into a caller's `MTLComputeCommandEncoder` (zero overhead)
 /// as well as a standalone `detect(positions:)` API for C/Python/tests.
 public final class FastCollisionEngine {
     public let device: MTLDevice
     public let queue: MTLCommandQueue
     public let mesh: CollisionMesh
-    public var config: CollisionConfig
+    public var config: CollisionConfig {
+        didSet {
+            if oldValue.backend == .signedTransport && (config.backend != .signedTransport ||
+                oldValue.signedTransportReuse != config.signedTransportReuse) {
+                signedTransport?.reset()
+            }
+        }
+    }
     /// Output limits for raw pointer copies. Swept GPU calls can use the space in their buffers.
     /// Explicit configuration limits also apply to Swift-owned CollisionResult arrays.
     public let maxVtPairs: Int
@@ -311,6 +325,7 @@ public final class FastCollisionEngine {
 
     // meshlet-knn state (built lazily on first use)
     private var meshletKnn: MeshletKnn?
+    private var signedTransport: SignedTransportWorkspace?
 
     // Standalone (CPU/Python/C) scratch buffers, allocated by the first `detect` / `detectRaw`.
     private lazy var bufStandalonePos = Self.makeBuf(device, mesh.restPositions)
@@ -928,6 +943,7 @@ public final class FastCollisionEngine {
         if config.backend == .bvh8 { _ = bufVertAdj8; _ = bvh8Buffers }
         if config.backend == .stKnn { _ = ensureStKnn(sharing: stTopology); _ = stGeoBuffers }
         if config.backend == .gridHash { _ = (bufFaces, bufEdges, bufVertAdj8); _ = gridHashBuffers }
+        if config.backend == .signedTransport { try prepareSignedTransport() }
         if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
     }
 
@@ -939,6 +955,17 @@ public final class FastCollisionEngine {
         )
         stKnn = built
         return built
+    }
+
+    /// Optional preflight for a runtime backend switch. Throws on setup failure,
+    /// leaving the active backend and its buffers intact. Construction with
+    /// .signedTransport already performs this step.
+    public func prepareSignedTransport() throws {
+        if signedTransport == nil {
+            signedTransport = try SignedTransportWorkspace(device: device, mesh: mesh,
+                bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter)
+        }
+        try signedTransport?.setReuse(config.signedTransportReuse)
     }
 
     /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
@@ -983,6 +1010,7 @@ public final class FastCollisionEngine {
         lastFoundEeCount = 0
         // An ST-kNN workspace that does not exist yet starts in this state when it is built.
         stKnn?.reset()
+        signedTransport?.reset()
         memset(bufBvh8FastFlag.contents(), 0, 16)
         if config.backend == .bvh8 { bvh8Buffers.resetWarmStart() }
         if config.backend == .gridHash { gridHashBuffers.resetWarmStart() }
@@ -1030,6 +1058,22 @@ public final class FastCollisionEngine {
         // pose without increasing writes into a caller's original allocation.
         let vtCapacity = swept ? min(resultVtCapacity, min(vtPairV.length, vtPairF.length) / 4) : maxVtPairs
         let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
+        if config.backend == .signedTransport {
+            // As for meshletKnn, lazy setup after a switch must succeed on this
+            // nonthrowing path. Clients can preflight via prepareSignedTransport().
+            if signedTransport?.reuseEnabled != config.signedTransportReuse {
+                do { try prepareSignedTransport() }
+                catch { preconditionFailure("Signed Transport unavailable: \(error)") }
+            }
+            signedTransport!.encodeDetect(
+                encoder: enc, positions: bufPos, queryRadius: qR,
+                vtPairV: vtPairV, vtPairF: vtPairF, eePair0: eePair0, eePair1: eePair1,
+                counters: counters, maxVtPairs: overrideMaxVt ?? vtCapacity,
+                maxEePairs: overrideMaxEe ?? eeCapacity, preserveCounters: preserveCounters)
+            stepCounter &+= 1
+            return true
+        }
+
         let maxVt = UInt32(overrideMaxVt ?? vtCapacity)
         let maxEe = UInt32(overrideMaxEe ?? eeCapacity)
 

@@ -1,4 +1,4 @@
-"""Python + NumPy bindings for FastCollision (st-knn, bvh8 & grid-hash on Apple Metal and NVIDIA CUDA)."""
+"""Python and NumPy bindings for FastCollision."""
 
 from __future__ import annotations
 
@@ -42,10 +42,24 @@ BACKEND_MAP = {
     "grid_hash": 2,
     "meshlet-knn": 3,
     "meshlet_knn": 3,
+    "signed-transport": 4,
+    "signed_transport": 4,
+    "signed-transport-metal": 4,
 }
 
 
-def _find_library() -> Path:
+def _find_library(cpu: bool = False) -> Path:
+    if cpu:
+        root = Path(__file__).resolve().parent.parent / ".build" / "cpu"
+        name = {"darwin": "libFastCollisionCPU.dylib", "win32": "FastCollisionCPU.dll"}.get(
+            sys.platform, "libFastCollisionCPU.so"
+        )
+        for directory in (root, root / "Release", root / "Debug"):
+            if (directory / name).is_file():
+                return directory / name
+        raise FileNotFoundError("Build Signed Transport with cmake -S cpu -B .build/cpu "
+                                "and cmake --build .build/cpu --config Release")
+
     if "FCD_WARP_BUILD" in os.environ:
         return Path(os.environ["FCD_WARP_BUILD"]).resolve() / "libFastCollisionCUDA.so"
     root = Path(__file__).resolve().parent.parent
@@ -79,16 +93,18 @@ def _find_library() -> Path:
 
 
 _LIB: Optional[ctypes.CDLL] = None
+_CPU_LIB: Optional[ctypes.CDLL] = None
 _DLL_DIRS: list = []
 
 
-def _get_lib() -> ctypes.CDLL:
-    global _LIB
-    if _LIB is None:
-        lib_path = _find_library()
+def _get_lib(cpu: bool = False) -> ctypes.CDLL:
+    global _LIB, _CPU_LIB
+    lib = _CPU_LIB if cpu else _LIB
+    if lib is None:
+        lib_path = _find_library(cpu)
         if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
             _DLL_DIRS.append(os.add_dll_directory(str(lib_path.parent)))
-            cuda_path = os.environ.get("CUDA_PATH")
+            cuda_path = None if cpu else os.environ.get("CUDA_PATH")
             if cuda_path:
                 cuda_bin = Path(cuda_path) / "bin"
                 if cuda_bin.is_dir():
@@ -111,6 +127,10 @@ def _get_lib() -> ctypes.CDLL:
 
         lib.fcd_set_backend.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.fcd_set_backend.restype = None
+
+        if hasattr(lib, "fcd_set_signed_transport_reuse"):
+            lib.fcd_set_signed_transport_reuse.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.fcd_set_signed_transport_reuse.restype = ctypes.c_int32
 
         if hasattr(lib, "fcd_set_bvh_high_recall"):
             lib.fcd_set_bvh_high_recall.argtypes = [ctypes.c_void_p, ctypes.c_int32]
@@ -150,18 +170,25 @@ def _get_lib() -> ctypes.CDLL:
                 *lib.fcd_detect.argtypes[:-1], ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(FcdDetectStats)
             ]
             lib.fcd_detect_sized.restype = ctypes.c_int32
-        _LIB = lib
-    return _LIB
+        if cpu:
+            _CPU_LIB = lib
+        else:
+            _LIB = lib
+    return lib
+
+
+def _cpu_backend(name: str) -> bool:
+    return name.lower() in ("signed-transport", "signed_transport")
 
 
 class CollisionDetector:
-    """GPU self-collision detector supporting `st-knn` and `bvh8` backends."""
+    """Self-collision detector. Choose signed-transport (CPU) or signed-transport-metal."""
 
     def __init__(
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "signed-transport", "signed-transport-metal"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
@@ -169,14 +196,19 @@ class CollisionDetector:
         max_ee_pairs: int = 0,
         meshlet_high_recall: bool = False,
         bvh_high_recall: bool = False,
+        signed_transport_reuse: bool = False,
     ):
-        self._lib = _get_lib()
+        b_id = BACKEND_MAP[backend.lower()]
+        if signed_transport_reuse and b_id != BACKEND_MAP["signed-transport"]:
+            raise ValueError("signed_transport_reuse requires a Signed Transport backend")
+        self._cpu = _cpu_backend(backend)
+        self._lib = _get_lib(cpu=self._cpu)
+        self._check_provider(b_id)
         pos = np.ascontiguousarray(rest_positions, dtype=np.float32).reshape(-1, 3)
         tris = np.ascontiguousarray(faces, dtype=np.uint32).reshape(-1, 3)
         self.vertex_count = int(pos.shape[0])
         self.face_count = int(tris.shape[0])
 
-        b_id = BACKEND_MAP[backend.lower()]
         cfg = FcdConfig()
         self._lib.fcd_default_config(b_id, float(query_radius), ctypes.byref(cfg))
         cfg.hash_stride = int(hash_stride)
@@ -193,12 +225,16 @@ class CollisionDetector:
             ctypes.byref(cfg),
         )
         if not handle:
+            if self._cpu:
+                raise RuntimeError("Cannot create the Signed Transport detector. Check the mesh and radius.")
             raise RuntimeError(
                 "Failed to initialize FastCollision GPU detector "
                 "(no GPU device, an empty mesh, a face index >= vertex count, "
                 "or a NaN / infinite rest position)."
             )
         self._handle = handle
+        if signed_transport_reuse:
+            self.set_signed_transport_reuse(True)
         if bvh_high_recall:
             self.set_bvh_high_recall(True)
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
@@ -224,8 +260,22 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"]) -> None:
-        self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "signed-transport", "signed-transport-metal"]) -> None:
+        b_id = BACKEND_MAP[backend.lower()]
+        if _cpu_backend(backend) != self._cpu:
+            raise ValueError("Switching between libraries requires a new CollisionDetector")
+        self._check_provider(b_id)
+        self._lib.fcd_set_backend(self._handle, b_id)
+
+    def _check_provider(self, backend_id: int) -> None:
+        if backend_id == BACKEND_MAP["signed-transport"] and not hasattr(self._lib, "fcd_set_signed_transport_reuse"):
+            raise RuntimeError("The loaded FastCollision library does not provide Signed Transport")
+
+    def set_signed_transport_reuse(self, enabled: bool) -> None:
+        """Reproject previous labels on every new pose. Disabling discards all history."""
+        self._check_provider(BACKEND_MAP["signed-transport"])
+        if self._lib.fcd_set_signed_transport_reuse(self._handle, int(enabled)) != 0:
+            raise RuntimeError("Cannot change reuse on this detector")
 
     def set_bvh_high_recall(self, enabled: bool) -> None:
         if not hasattr(self._lib, "fcd_set_bvh_high_recall"):
@@ -246,7 +296,7 @@ class CollisionDetector:
         Returns:
             vt_pairs: uint32 array of shape (N_vt, 2) -> (vertex_id, face_id)
             ee_pairs: uint32 array of shape (N_ee, 2) -> (edge0_id, edge1_id)
-            gpu_ms:   exact hardware GPU command-buffer execution time in ms
+            gpu_ms:   GPU command-buffer time in ms, zero for CPU detection
         """
         pos = np.ascontiguousarray(positions, dtype=np.float32).reshape(-1, 3)
         if pos.shape[0] != self.vertex_count:

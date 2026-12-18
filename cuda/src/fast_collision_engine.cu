@@ -769,6 +769,9 @@ public:
 
     bool prepareBackend(FcdBackend backend) {
         if (backend == FCD_BACKEND_GRID_HASH || backend == FCD_BACKEND_MESHLET_KNN) return true;
+        // The public enum also contains providers without a CUDA workspace.
+        // Reject them even when ST-kNN has already been initialized.
+        if (backend != FCD_BACKEND_ST_KNN && backend != FCD_BACKEND_BVH8) return false;
         const bool bvh = backend == FCD_BACKEND_BVH8;
         bool& ready = bvh ? bvhReady : stReady;
         if (ready) return true;

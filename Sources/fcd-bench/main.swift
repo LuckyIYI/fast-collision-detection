@@ -73,7 +73,20 @@ if !external && benchTopK == 4 && args.contains("--bvh8-high") {
 if !external && benchTopK == 4 && args.contains("--meshlet-spatial") {
     algoSpecs.append(("meshlet-knn (s=6, spatial)", .meshletKnn, 1, 1, false, true, true, false))
 }
-var totals = algoSpecs.map { AlgoScore(label: $0.label) }
+// The standard stride-one BVH8 row retains history. Its reset control
+// and both Signed Transport rows use the same frames, radius and Top-4.
+enum History { case standard, reset, signedReuse }
+var runs = algoSpecs.map { (spec: $0, history: History.standard) }
+if args.contains("--signed-transport") {
+    guard !external && benchTopK == 4 else {
+        fputs("ERROR: --signed-transport requires native Top-4 scoring.\n", stderr)
+        exit(2)
+    }
+    runs.append((("bvh8 (s=1, reset)", .bvh8, 2, 1, false, false, false, false), .reset))
+    runs.append((("signed (reset)", .signedTransport, 2, 1, false, false, false, false), .reset))
+    runs.append((("signed (reuse)", .signedTransport, 2, 1, false, false, false, false), .signedReuse))
+}
+var totals = runs.map { AlgoScore(label: $0.spec.label) }
 var jsonScenes = [[String: Any]]()
 
 for sc in scenarios {
@@ -91,7 +104,8 @@ for sc in scenarios {
 
     var sceneRows = [[String: Any]]()
 
-    for (aIdx, spec) in algoSpecs.enumerated() {
+    for (aIdx, run) in runs.enumerated() {
+        let spec = run.spec
         let cfg = CollisionConfig(
             backend: spec.backend,
             queryRadius: sc.queryRadius,
@@ -102,7 +116,8 @@ for sc in scenarios {
             meshletHighRecall: spec.meshletHighRecall,
             meshletSpatialDiscovery: spec.meshletSpatial,
             fastBudget: spec.fastBudget,
-            stTopK: benchTopK
+            stTopK: benchTopK,
+            signedTransportReuse: run.history == .signedReuse
         )
         let eng = external ? nil : try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
 
@@ -121,6 +136,7 @@ for sc in scenarios {
             for s in 0..<sc.steps {
                 let r: (vtV: [UInt32], vtF: [UInt32], ee0: [UInt32], ee1: [UInt32], gpuMs: Double)
                 if let eng = eng {
+                    if run.history == .reset { eng.reset() }
                     let d = eng.detect(positions: frames[s], queryRadius: sc.queryRadius)
                     r = (d.vtV, d.vtF, d.ee0, d.ee1, d.gpuMs)
                 } else {

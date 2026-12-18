@@ -26,6 +26,7 @@ let package = Package(
             resources: [
                 .copy("Resources/fcd_gpu_common.h"),
                 .copy("Resources/StKnn.metal"),
+                .copy("Resources/SignedTransport.metal"),
                 .copy("Resources/Bvh8.metal"),
                 .copy("Resources/GridHash.metal"),
                 .copy("Resources/MeshletKnn.metal"),
@@ -42,7 +43,7 @@ let package = Package(
             dependencies: ["FastCollision"]
         ),
         .testTarget(name: "OracleTests", dependencies: ["fcd-bench", "FastCollision"]),
-        .testTarget(name: "FastCollisionTests", dependencies: ["FastCollision"]),
+        .testTarget(name: "FastCollisionTests", dependencies: ["FastCollision", "FastCollisionC"]),
     ],
     swiftLanguageVersions: [.v5],
     cxxLanguageStandard: .cxx17

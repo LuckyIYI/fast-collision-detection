@@ -224,6 +224,22 @@ public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int3
     }
 }
 
+@_cdecl("fcd_set_signed_transport_reuse")
+public func fcd_set_signed_transport_reuse(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
+    guard let ptr else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    guard case .general(let engine) = box.kind, engine.config.backend == .signedTransport else { return -1 }
+    let previous = engine.config.signedTransportReuse
+    engine.config.signedTransportReuse = enabled != 0
+    do {
+        try engine.prepareSignedTransport()
+        return 0
+    } catch {
+        engine.config.signedTransportReuse = previous
+        return -1
+    }
+}
+
 @_cdecl("fcd_set_bvh_high_recall")
 public func fcd_set_bvh_high_recall(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) {
     guard let ptr = ptr else { return }
@@ -336,6 +352,18 @@ public func fcd_get_edges(_ ptr: UnsafeRawPointer?, _ outEdges: UnsafeMutablePoi
     }
 }
 
+// A C caller can change backends through a void setter. Complete throwing
+// setup before entering either nonthrowing Swift detection path.
+private func prepareDetection(_ engine: FastCollisionEngine) -> Bool {
+    guard engine.config.backend == .signedTransport else { return true }
+    do {
+        try engine.prepareSignedTransport()
+        return true
+    } catch {
+        return false
+    }
+}
+
 @_cdecl("fcd_detect")
 public func fcd_detect(
     _ ptr: UnsafeMutableRawPointer?,
@@ -371,6 +399,7 @@ public func fcd_detect_sized(
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     guard case .general(let engine) = box.kind else { return -1 }
     if queryRadius.isNaN || (queryRadius > 0 && !queryRadius.isFinite) { return -1 }
+    guard prepareDetection(engine) else { return -1 }
     let qR = queryRadius > 0 ? queryRadius : engine.config.queryRadius
     let r = engine.detectRaw(
         positionsPtr: positions,
@@ -536,6 +565,7 @@ public func fcd_metal_encode_detect(
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     guard case .general(let engine) = box.kind else { return -1 }
     if queryRadius.isNaN || (queryRadius > 0 && !queryRadius.isFinite) { return -1 }
+    guard prepareDetection(engine) else { return -1 }
 
     let cmdBox = Unmanaged<FcdMetalCommandBox>.fromOpaque(cmdPtr).takeUnretainedValue()
     guard let enc = cmdBox.prepareEncoder() else { return -1 }

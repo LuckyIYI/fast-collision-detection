@@ -163,6 +163,12 @@ target_compile_options(fcd-bench-directed-vt PRIVATE
 
 include(CTest)
 if(BUILD_TESTING)
+    enable_language(C)
+    add_executable(fcd-test-cuda-backend ../tests/test_cuda_backend.c)
+    target_link_libraries(fcd-test-cuda-backend PRIVATE FastCollisionCUDA CUDA::cudart)
+    add_test(NAME fcd-test-cuda-backend COMMAND fcd-test-cuda-backend)
+    set_tests_properties(fcd-test-cuda-backend PROPERTIES RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
+
     add_executable(fcd-test-rigid-deformable
         ../bench/rigid_deformable/test.cpp
         ../core/src/collision_mesh.cpp
