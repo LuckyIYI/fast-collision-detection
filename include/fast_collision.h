@@ -179,7 +179,6 @@ int32_t fcd_detect_directed_vt(
     FcdDetectStats* out_stats
 );
 
-#if defined(__APPLE__) || defined(FCD_CPU)
 // Retain K candidate IDs per query for Signed Transport (disabled by default).
 // Each subsequent call reprojects them at the current pose. Disabling clears
 // history. Returns 0 on success or a nonzero value on failure, preserving mode.
@@ -197,6 +196,7 @@ int32_t fcd_set_top_k(FcdDetector* det, int32_t top_k);
 // Returns 0 on success or a nonzero value on unsupported mode or backend.
 int32_t fcd_set_st_signed_discovery(FcdDetector* det, int32_t mode);
 
+#if defined(__APPLE__) || defined(FCD_CPU)
 // Standalone result capacity. Includes both Top-K lists on a fast swept frame.
 // Explicit configuration limits apply to both detection entry points.
 void fcd_get_result_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee);

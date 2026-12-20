@@ -47,10 +47,12 @@ add_library(FastCollisionCUDA SHARED
     ../core/src/collision_mesh.cpp
     ../core/src/fcd_core.cpp
     ../core/src/meshlet_build.cpp
+    ../core/src/signed_transport.cpp
     src/st_knn.cu
     src/bvh8.cu
     src/grid_hash.cu
     src/meshlet_knn.cu
+    src/signed_transport.cu
     src/directed_vt.cu
     src/fast_collision_engine.cu
     $<$<BOOL:${WIN32}>:src/fast_collision_cuda.def>
@@ -212,6 +214,29 @@ if(BUILD_TESTING)
     )
     add_test(NAME fcd-test-cuda COMMAND fcd-test-cuda)
     set_tests_properties(fcd-test-cuda PROPERTIES
+        RUN_SERIAL TRUE
+        TIMEOUT 120
+        SKIP_RETURN_CODE 77
+    )
+
+    add_executable(fcd-test-signed-cuda
+        ../tests/test_signed_cuda.cpp
+        ../core/src/collision_mesh.cpp
+    )
+    target_include_directories(fcd-test-signed-cuda PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests
+    )
+    target_link_libraries(fcd-test-signed-cuda PRIVATE FastCollisionCUDA CUDA::cudart)
+    target_compile_options(fcd-test-signed-cuda PRIVATE
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2 -Wall -Wextra>
+        $<$<CXX_COMPILER_ID:MSVC>:/O2 /W4>
+    )
+    add_test(NAME fcd-test-signed-cuda COMMAND fcd-test-signed-cuda)
+    set_tests_properties(fcd-test-signed-cuda PROPERTIES
         RUN_SERIAL TRUE
         TIMEOUT 120
         SKIP_RETURN_CODE 77

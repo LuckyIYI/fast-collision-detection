@@ -39,6 +39,8 @@ struct AlgoSpec {
     uint32_t meshletHighRecall = 0u;
     bool fastBudget = false;
     bool bvhHighRecall = false;
+    bool signedReuse = false;
+    int32_t stDiscovery = 0; // 0 = hash, 1 = signed-transport Fast, 2 = signed-transport-exact
 };
 
 struct AlgoScore {
@@ -165,6 +167,8 @@ int main(int argc, char** argv) {
     bool deviceOnly = false;
     bool meshletSpatial = false;
     bool bvhHigh = false;
+    bool signedTransport = false;
+    bool stSigned = false;
     std::string auditScene;
     int auditStep = -1;
     for (int i = 1; i < argc; ++i) {
@@ -178,6 +182,10 @@ int main(int argc, char** argv) {
             meshletSpatial = true;
         } else if (std::strcmp(argv[i], "--bvh8-high") == 0) {
             bvhHigh = true;
+        } else if (std::strcmp(argv[i], "--signed-transport") == 0) {
+            signedTransport = true;
+        } else if (std::strcmp(argv[i], "--st-signed") == 0) {
+            stSigned = true;
         } else if (std::strcmp(argv[i], "--audit-frame") == 0) {
             if (i + 2 >= argc) {
                 std::fprintf(stderr, "ERROR: --audit-frame needs a scene name and step.\n");
@@ -339,6 +347,15 @@ int main(int argc, char** argv) {
         algoSpecs.insert(algoSpecs.end() - 1,
                          {"meshlet-knn (spatial)", FCD_BACKEND_MESHLET_KNN, 1u, 1u, 2u, false});
     }
+    if (signedTransport && !external) {
+        algoSpecs.push_back({"signed (cold)", FCD_BACKEND_SIGNED_TRANSPORT, 1u, 1u, 0u, false, false, false, 0});
+        algoSpecs.push_back({"signed (reuse)", FCD_BACKEND_SIGNED_TRANSPORT, 1u, 1u, 0u, false, false, true, 0});
+    }
+    if (stSigned && !external) {
+        algoSpecs.push_back({"st-knn (signed s=2)", FCD_BACKEND_ST_KNN, 2u, 1u, 0u, false, false, false, 1});
+        algoSpecs.push_back({"st-knn (signed fast s=6)", FCD_BACKEND_ST_KNN, 6u, 1u, 0u, true, false, false, 1});
+        algoSpecs.push_back({"st-knn (signed exact)", FCD_BACKEND_ST_KNN, 1u, 1u, 0u, false, false, false, 2});
+    }
     if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u, 0u, false}};
     // --only <label> (repeatable) keeps just the named backends, in scoreboard order.
     if (!onlyLabels.empty()) {
@@ -408,6 +425,20 @@ int main(int argc, char** argv) {
                 }
                 if (spec.bvhHighRecall) {
                     fcd_set_bvh_high_recall(det, 1);
+                }
+                if (spec.signedReuse) {
+                    if (fcd_set_signed_transport_reuse(det, 1) != 0) {
+                        std::fprintf(stderr, "ERROR: fcd_set_signed_transport_reuse failed for %s\n", spec.label.c_str());
+                        fcd_destroy(det);
+                        return 3;
+                    }
+                }
+                if (spec.stDiscovery != 0) {
+                    if (fcd_set_st_signed_discovery(det, spec.stDiscovery) != 0) {
+                        std::fprintf(stderr, "ERROR: fcd_set_st_signed_discovery failed for %s\n", spec.label.c_str());
+                        fcd_destroy(det);
+                        return 3;
+                    }
                 }
             }
 

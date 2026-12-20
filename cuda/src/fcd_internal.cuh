@@ -125,6 +125,17 @@ struct StRemapBuffers {
     float* pos = nullptr;                 // [V * 3]
 };
 
+cudaError_t launchStCflCheck(
+    const StCudaParams& params,
+    const float* d_pos,
+    float4* d_stPrevPos4,
+    uint32_t* d_stDoHashFlag,
+    uint32_t* d_pairCounts,
+    uint32_t* d_stLongState,
+    const StRemapBuffers& remap,
+    cudaStream_t stream
+);
+
 cudaError_t launchStKnn(
     const StCudaParams& params,
     bool cflCheck,

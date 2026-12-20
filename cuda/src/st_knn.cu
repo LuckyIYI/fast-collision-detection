@@ -1364,7 +1364,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
         }
 
         priorNonLocal += __popc(nlMask);
-        const uint32_t emitCnt = (active && outRaw != INVALID_ID) ? 1u : 0u;
+        const uint32_t emitCnt = (active && outRaw != INVALID_ID && (u.doHash & FCD_ST_FLAG_NO_EMIT) == 0u) ? 1u : 0u;
 #if FCD_ST_KNN_SLOTS == 8
         const uint32_t dst = reserveStPair(emitCnt != 0u, pairCounts + 0);
 #else
@@ -2119,8 +2119,9 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
     }
     const uint32_t a = callerId<kRemap>(edgePerm, first);
     const uint32_t b = callerId<kRemap>(edgePerm, last);
-    const bool takeA = first != INVALID_ID && (EE_BOTH_SIDES || a > extE);
-    const bool takeB = last != INVALID_ID && (EE_BOTH_SIDES || b > extE);
+    const bool allowEmit = (u.doHash & FCD_ST_FLAG_NO_EMIT) == 0u;
+    const bool takeA = allowEmit && first != INVALID_ID && (EE_BOTH_SIDES || a > extE);
+    const bool takeB = allowEmit && last != INVALID_ID && (EE_BOTH_SIDES || b > extE);
     const unsigned low = __ballot_sync(0xffffffffu, takeA);
     const unsigned high = __ballot_sync(0xffffffffu, takeB);
     if (low | high) {
@@ -2146,7 +2147,7 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
         }
 
         const uint32_t extOut = callerId<kRemap>(edgePerm, outE);
-        const uint32_t emitCnt = (active && outE != INVALID_ID && (EE_BOTH_SIDES || extOut > extE)) ? 1u : 0u;
+        const uint32_t emitCnt = (active && outE != INVALID_ID && (u.doHash & FCD_ST_FLAG_NO_EMIT) == 0u && (EE_BOTH_SIDES || extOut > extE)) ? 1u : 0u;
         uint32_t dst = 0u;
         warpReserveSlots(emitCnt, pairCounts + 1, dst);
         if (emitCnt != 0u && dst < u.maxEePairs) {
@@ -2473,7 +2474,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_ee_long_kernel(
             eeCandOut[e * CAND_STRIDE + lane] = outE;
         }
         const uint32_t extOut = callerId<kRemap>(edgePerm, outE);
-        const uint32_t emitCnt = (lane < CAND_STRIDE && outE != INVALID_ID && (EE_BOTH_SIDES || extOut > extE)) ? 1u : 0u;
+        const uint32_t emitCnt = (lane < CAND_STRIDE && outE != INVALID_ID && (u.doHash & FCD_ST_FLAG_NO_EMIT) == 0u && (EE_BOTH_SIDES || extOut > extE)) ? 1u : 0u;
         uint32_t dst = 0u;
         warpReserveSlots(emitCnt, pairCounts + 1, dst);
         if (emitCnt != 0u && dst < u.maxEePairs) {
@@ -2587,6 +2588,28 @@ static void dispatchStProp(
         if (alwaysHash) dispatch(launch, std::true_type{});
         else dispatch(launch, std::false_type{});
     }
+}
+
+cudaError_t launchStCflCheck(
+    const StCudaParams& params,
+    const float* d_pos,
+    float4* d_stPrevPos4,
+    uint32_t* d_stDoHashFlag,
+    uint32_t* d_pairCounts,
+    uint32_t* d_stLongState,
+    const StRemapBuffers& remap,
+    cudaStream_t stream
+) {
+    if (params.vertexCount == 0u) return cudaSuccess;
+    const uint32_t cflBlocks = (params.vertexCount + 255u) / 256u;
+    if (remap.vertPerm != nullptr) {
+        st_cfl_check_kernel<true><<<cflBlocks, 256, 0, stream>>>(
+            params, d_pos, d_stPrevPos4, d_stDoHashFlag, d_pairCounts, d_stLongState, remap.vertPerm, remap.pos);
+    } else {
+        st_cfl_check_kernel<false><<<cflBlocks, 256, 0, stream>>>(
+            params, d_pos, d_stPrevPos4, d_stDoHashFlag, d_pairCounts, d_stLongState, nullptr, nullptr);
+    }
+    return cudaGetLastError();
 }
 
 cudaError_t launchStKnn(

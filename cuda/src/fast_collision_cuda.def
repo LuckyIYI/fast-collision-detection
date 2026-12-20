@@ -8,6 +8,9 @@ EXPORTS
     fcd_set_backend
     fcd_set_fast_budget
     fcd_set_bvh_high_recall
+    fcd_set_signed_transport_reuse
+    fcd_set_top_k
+    fcd_set_st_signed_discovery
     fcd_set_directed_groups
     fcd_reset
     fcd_get_pair_capacity
