@@ -27,7 +27,10 @@ extern "C" {
 #define FCD_BVH8_REFIT_FULL_LOOKAHEAD 4u
 #define FCD_ST_DO_HASH_MASK          3u
 #define FCD_ST_FLAG_FAST_BUDGET      4u
+#define FCD_ST_FLAG_PRESERVE_COUNTERS 8u
 #define FCD_ST_FLAG_FAN_RECOVERY    16u
+#define FCD_ST_FLAG_NO_EMIT         32u
+#define FCD_ST_FLAG_SIGNED_REV8     64u
 
 /* GPU uniform buffer for ST-kNN kernels (48 bytes, 4-byte aligned). */
 typedef struct FcdStParams {

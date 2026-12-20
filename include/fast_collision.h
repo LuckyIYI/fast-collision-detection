@@ -179,17 +179,23 @@ int32_t fcd_detect_directed_vt(
     FcdDetectStats* out_stats
 );
 
-#if defined(__APPLE__) && !defined(FCD_CPU)
-// Metal ST_KNN only. Use Signed Transport for spatial proposals (1) or
-// restore hash discovery (0). Returns zero on success. Keeps the STNC cache.
-int32_t fcd_set_st_signed_discovery(FcdDetector* det, int32_t enabled);
-#endif
-
 #if defined(__APPLE__) || defined(FCD_CPU)
-// Retain four candidate IDs per query for Signed Transport (disabled by default).
+// Retain K candidate IDs per query for Signed Transport (disabled by default).
 // Each subsequent call reprojects them at the current pose. Disabling clears
 // history. Returns 0 on success or a nonzero value on failure, preserving mode.
 int32_t fcd_set_signed_transport_reuse(FcdDetector* det, int32_t enabled);
+
+// Select per-owner Top-K width (4 or 8) for Signed Transport and ST-kNN.
+// Updates auto-sized pair capacity when max_vt_pairs / max_ee_pairs were 0.
+// Returns 0 on success or a nonzero value on unsupported K or backend.
+int32_t fcd_set_top_k(FcdDetector* det, int32_t top_k);
+
+// Select ST-kNN spatial discovery source on supported GPU libraries:
+//   0 = hash (default)
+//   1 = signed-transport (Fast scheduled discovery, full K slots per owner)
+//   2 = signed-transport-exact (Exact current-pose Top-K seeded by STNC)
+// Returns 0 on success or a nonzero value on unsupported mode or backend.
+int32_t fcd_set_st_signed_discovery(FcdDetector* det, int32_t mode);
 
 // Standalone result capacity. Includes both Top-K lists on a fast swept frame.
 // Explicit configuration limits apply to both detection entry points.

@@ -74,12 +74,12 @@ if !external && benchTopK == 4 && args.contains("--meshlet-spatial") {
     algoSpecs.append(("meshlet-knn (s=6, spatial)", .meshletKnn, 1, 1, false, true, true, false))
 }
 // The standard stride-one BVH8 row retains history. Its reset control
-// and both Signed Transport rows use the same frames, radius and Top-4.
-enum History { case standard, reset, signedReuse, signedDiscovery }
+// and the Signed Transport rows use the same frames, radius and Top-K.
+enum History { case standard, reset, signedReuse, signedDiscovery, signedExact }
 var runs = algoSpecs.map { (spec: $0, history: History.standard) }
 if args.contains("--signed-transport") {
-    guard !external && benchTopK == 4 else {
-        fputs("ERROR: --signed-transport requires native Top-4 scoring.\n", stderr)
+    guard !external && [4, 8].contains(benchTopK) else {
+        fputs("ERROR: --signed-transport requires native Top-4 or Top-8 scoring.\n", stderr)
         exit(2)
     }
     runs.append((("bvh8 (s=1, reset)", .bvh8, 2, 1, false, false, false, false), .reset))
@@ -88,11 +88,12 @@ if args.contains("--signed-transport") {
 }
 if args.contains("--st-signed") {
     guard !external && [4, 8].contains(benchTopK) else {
-        fputs("ERROR: --st-signed requires native K4 or K8 scoring.\n", stderr)
+        fputs("ERROR: --st-signed requires native Top-4 or Top-8 scoring.\n", stderr)
         exit(2)
     }
     runs.append((("st-knn (signed s=2)", .stKnn, 2, 1, false, false, false, false), .signedDiscovery))
     runs.append((("st-knn (signed fast s=6)", .stKnn, 6, 1, false, false, false, true), .signedDiscovery))
+    runs.append((("st-knn (signed exact)", .stKnn, 1, 1, false, false, false, false), .signedExact))
 }
 var totals = runs.map { AlgoScore(label: $0.spec.label) }
 var jsonScenes = [[String: Any]]()
@@ -126,7 +127,8 @@ for sc in scenarios {
             fastBudget: spec.fastBudget,
             stTopK: benchTopK,
             signedTransportReuse: run.history == .signedReuse,
-            stDiscovery: run.history == .signedDiscovery ? .signedTransport : .hash
+            stDiscovery: run.history == .signedDiscovery ? .signedTransport : (run.history == .signedExact ? .signedTransportExact : .hash),
+            signedTransportTopK: benchTopK
         )
         let eng = external ? nil : try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
 

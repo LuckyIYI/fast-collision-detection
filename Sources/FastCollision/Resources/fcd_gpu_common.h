@@ -40,6 +40,8 @@
 #define FCD_ST_FLAG_FAST_BUDGET      4u
 #define FCD_ST_FLAG_PRESERVE_COUNTERS 8u
 #define FCD_ST_FLAG_FAN_RECOVERY    16u
+#define FCD_ST_FLAG_NO_EMIT         32u
+#define FCD_ST_FLAG_SIGNED_REV8     64u
 
 struct FcdStParams {
     uint32_t vertexCount;

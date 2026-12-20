@@ -24,16 +24,17 @@ using Block = FcdSignedBlock;
 static_assert(sizeof(Primitive) == 16 && sizeof(Block) == 12, "packed topology records");
 static_assert(sizeof(Directory) == 8 && sizeof(IndexRange) == 8, "two words per row");
 constexpr Index width = 32;
-constexpr Index rank = FCD_CAND_K;
-static_assert(rank == 4, "The reduction holds four distances");
 constexpr Index none = FCD_INVALID_ID;
 struct Topology {
     std::vector<Index> vertices;
     std::vector<Primitive> triangles, edges;
+    std::vector<Index> triOrigToMat, edgeOrigToMat;
     std::vector<Directory> rows;
     std::vector<Block> blocks;
     std::vector<IndexRange> rings;
     std::vector<Index> neighbors;
+    std::vector<Index> bodyIds;
+    int bodyFilter = 0; // 0 = all, 1 = selfOnly, 2 = externalOnly
 };
 
 struct Triple {
@@ -274,6 +275,12 @@ void prepare(Topology& p, const float* xyz, Index nv, const Index* faces, Index 
         p.vertices[i] = keys[i].original;
     order<3>(p.triangles, keys, grid, xyz, faces, nt, components);
     order<2>(p.edges, keys, grid, xyz, edges, ne, components);
+    p.triOrigToMat.assign(nt, none);
+    for (Index i = 0; i < nt; ++i)
+        p.triOrigToMat[p.triangles[i].id] = i;
+    p.edgeOrigToMat.assign(ne, none);
+    for (Index i = 0; i < ne; ++i)
+        p.edgeOrigToMat[p.edges[i].id] = i;
     Incidence ring(nv, p.edges, 2, true);
     const Incidence faceIndex(nv, p.triangles, 3, false);
     const Incidence edgeIndex(nv, p.edges, 2, false);
@@ -533,18 +540,55 @@ bool nearby(const Topology& p, Index v, Primitive target) {
     }
     return false;
 }
-struct Best {
-    Index id[rank] = {none, none, none, none};
-    float d[rank], limit;
-    explicit Best(float r) : d{r, r, r, r}, limit(r) {}
+inline bool acceptBody(const Topology& p, Index a, Index b) {
+    if (p.bodyFilter == 0 || p.bodyIds.empty())
+        return true;
+    const bool same = p.bodyIds[a] == p.bodyIds[b];
+    return p.bodyFilter == 1 ? same : !same;
+}
 
-    void add(Index j, float value) {
-        if (!(value < limit))
+template <Index K> struct Best {
+    Index id[K];
+    Index orig[K];
+    float d[K];
+    float radius2;
+    float limit;
+    Index worstOrig;
+    Index worstSlot;
+
+    explicit Best(float r2) : radius2(r2), limit(r2), worstOrig(none), worstSlot(0) {
+        for (Index i = 0; i < K; ++i) {
+            id[i] = none;
+            orig[i] = none;
+            d[i] = r2;
+        }
+    }
+
+    bool qualifies(float value, Index origId) const {
+        if (!(value < radius2))
+            return false;
+        return value < limit || (value == limit && origId < worstOrig);
+    }
+
+    void add(Index j, Index origId, float value) {
+        if (!qualifies(value, origId))
             return;
-        const Index k = d[0] == limit ? 0 : (d[1] == limit ? 1 : (d[2] == limit ? 2 : 3));
-        id[k] = j;
-        d[k] = value;
-        limit = std::max(std::max(d[0], d[1]), std::max(d[2], d[3]));
+        id[worstSlot] = j;
+        orig[worstSlot] = origId;
+        d[worstSlot] = value;
+        Index ws = 0;
+        float wd = d[0];
+        Index wo = orig[0];
+        for (Index i = 1; i < K; ++i) {
+            if (d[i] > wd || (d[i] == wd && orig[i] > wo)) {
+                ws = i;
+                wd = d[i];
+                wo = orig[i];
+            }
+        }
+        worstSlot = ws;
+        limit = wd;
+        worstOrig = wo;
     }
 };
 
@@ -584,20 +628,21 @@ template <bool Faces> inline Pair distances(const Feature& q, const Feature& b, 
 // The top bit records immutable crease membership. Geometry is never
 // cached here. A new query recomputes every distance and rank.
 constexpr Index creaseTag = 1U << 31;
+constexpr Index maxRank = 8;
 struct Previous {
-    Index id[rank] = {none, none, none, none};
+    Index id[maxRank] = {none, none, none, none, none, none, none, none};
 };
 struct Batch {
-    Index slot[rank];
+    Index slot[4];
     Index size = 0;
 };
 
 // The active rank bounds later words, even though four tests may be in
 // flight before it changes. A delayed update only widens the aperture.
-template <bool Faces, bool Complete>
-void reduce(const Channel& c, const Feature& q, Batch& batch, Best& best) {
-    const Index n = Complete ? rank : batch.size;
-    float d[rank];
+template <bool Faces, bool Complete, Index K>
+void reduce(const Channel& c, const std::vector<Primitive>& items, const Feature& q, Batch& batch, Best<K>& best) {
+    const Index n = Complete ? 4U : batch.size;
+    float d[4];
     Index first = 0;
 #if (defined(__clang__) || defined(__GNUC__)) && !defined(FCD_SIGNED_SCALAR)
     // Full groups contain two pairs. A partial group has at most one scalar tail.
@@ -613,40 +658,88 @@ void reduce(const Channel& c, const Feature& q, Batch& batch, Best& best) {
         d[j] = distance<Faces>(q, c.geometry[batch.slot[j] & ~creaseTag]);
     }
     for (Index j = 0; j < n; ++j) {
+        const Index mat = batch.slot[j] & ~creaseTag;
         if (!(batch.slot[j] & creaseTag) || d[j] < FCD_LOCAL_CREASE_R2)
-            best.add(batch.slot[j], d[j]);
+            best.add(batch.slot[j], items[mat].id, d[j]);
     }
     batch.size = 0;
 }
 
-template <bool Faces>
-void recheck(const Channel& c, const Feature& q, Previous old, Disposition* seen, Best& best) {
+template <bool Faces, Index K>
+void recheck(const Channel& c, const std::vector<Primitive>& items, const Feature& q, const Previous& old,
+             Disposition* seen, Best<K>& best) {
     // The old set is removed from the fresh stream exactly once.
-    // Rejected labels cannot qualify later as the fourth distance shrinks.
+    // Rejected labels cannot qualify later as the Kth distance shrinks.
     Batch batch{};
-    for (Index entry : old.id) {
+    for (Index s = 0; s < K; ++s) {
+        const Index entry = old.id[s];
         if (entry == none)
-            break;
+            continue;
         const Index j = entry & ~creaseTag;
-        seen[j / width].reject |= 1U << (j % width);
-        batch.slot[batch.size] = entry;
-        ++batch.size;
+        const Word bit = 1U << (j % width);
+        if (seen[j / width].reject & bit)
+            continue;
+        seen[j / width].reject |= bit;
+        batch.slot[batch.size++] = entry;
+        if (batch.size == 4U)
+            reduce<Faces, true, K>(c, items, q, batch, best);
     }
-    if (batch.size == rank)
-        reduce<Faces, true>(c, q, batch, best);
-    else if (batch.size != 0)
-        reduce<Faces, false>(c, q, batch, best);
+    if (batch.size != 0)
+        reduce<Faces, false, K>(c, items, q, batch, best);
+}
+
+template <bool Faces, bool Direct, Index K>
+void ingestExternalSeeds(const Topology& p, const Channel& c, const std::vector<Primitive>& items,
+                         const Primitive& key, const Feature& q, const Index* seeds, Index stride,
+                         Disposition* seen, Best<K>& best, std::vector<Index>& touchedPackets) {
+    if (!seeds || stride == 0)
+        return;
+    const std::vector<Index>& origToMat = Faces ? p.triOrigToMat : p.edgeOrigToMat;
+    const Index n = static_cast<Index>(items.size());
+    const Index* row = seeds + static_cast<std::size_t>(key.id) * stride;
+    Batch batch{};
+    for (Index s = 0; s < stride; ++s) {
+        const Index origTarget = row[s];
+        if (origTarget >= n)
+            continue;
+        const Index j = origToMat[origTarget];
+        if (j >= n)
+            continue;
+        if (!Faces && origTarget <= key.id)
+            continue;
+        const Primitive target = items[j];
+        if (!acceptBody(p, key.a, target.a))
+            continue;
+        const Index pkt = j / width;
+        const Word bit = 1U << (j % width);
+        if (seen[pkt].reject & bit)
+            continue;
+        if (Direct && (contains(target, key.a) || contains(target, key.b)))
+            continue;
+        const bool local = Direct ? (nearby(p, key.a, target) || (!Faces && nearby(p, key.b, target)))
+                                  : ((seen[pkt].crease & bit) != 0);
+        seen[pkt].reject |= bit;
+        touchedPackets.push_back(pkt);
+        batch.slot[batch.size++] = j | (local ? creaseTag : 0U);
+        if (batch.size == 4U)
+            reduce<Faces, true, K>(c, items, q, batch, best);
+    }
+    if (batch.size != 0)
+        reduce<Faces, false, K>(c, items, q, batch, best);
 }
 
 // Select topology storage and the reuse mode outside both primitive loops.
-template <bool Faces, bool Reuse, bool Direct>
+template <bool Faces, bool Reuse, bool Direct, Index K>
 void rowQuery(const Topology& p, const Channel& c, const float* xyz, float r2, fcd::SignedPairs& out,
-              Previous* prior, Disposition* seen) {
+              Previous* prior, Disposition* seen, const Index* extSeeds = nullptr, Index extStride = 0) {
     const std::vector<Primitive>& items = Faces ? p.triangles : p.edges;
     const Index n = static_cast<Index>(items.size());
     const Index nv = static_cast<Index>(p.vertices.size());
     const Index queries = Faces ? nv : n;
     const float radius = std::sqrt(expanded(r2));
+    std::vector<Index> touchedPackets;
+    if (extSeeds && extStride > 0)
+        touchedPackets.reserve(extStride);
     for (Index i = 0; i < queries; ++i) {
         const Index v = Faces ? p.vertices[i] : 0;
         const Primitive key = Faces ? Primitive{v, v, v, v} : items[i];
@@ -659,10 +752,15 @@ void rowQuery(const Topology& p, const Channel& c, const float* xyz, float r2, f
             const Block mask = p.blocks[t];
             seen[mask.packet] = Disposition{mask.exclude, mask.crease};
         }
-        Best best(r2);
+        Best<K> best(r2);
         if constexpr (Reuse)
-            recheck<Faces>(c, q, prior[i], seen, best);
-        const float aperture = Reuse ? std::sqrt(expanded(best.limit)) : radius;
+            recheck<Faces, K>(c, items, q, prior[i], seen, best);
+        if (extSeeds && extStride > 0) {
+            touchedPackets.clear();
+            ingestExternalSeeds<Faces, Direct, K>(p, c, items, key, q, extSeeds, extStride, seen, best,
+                                                  touchedPackets);
+        }
+        const float aperture = (Reuse || (extSeeds && extStride > 0)) ? std::sqrt(expanded(best.limit)) : radius;
         Batch batch{};
         for (Index h = 0; h < c.outer.size(); ++h) {
             Word group = c.outer[h].read<Faces>(b, aperture, ownerBin);
@@ -687,32 +785,43 @@ void rowQuery(const Topology& p, const Channel& c, const float* xyz, float r2, f
                         const Primitive target = items[j];
                         if (Direct && (contains(target, key.a) || contains(target, key.b)))
                             continue;
+                        if (!acceptBody(p, key.a, target.a))
+                            continue;
                         const bool local =
                             Direct ? nearby(p, key.a, target) || (!Faces && nearby(p, key.b, target))
                                    : (crease & (1U << lane)) != 0;
                         batch.slot[batch.size] = j | (local ? creaseTag : 0U);
                         ++batch.size;
-                        if (batch.size == rank)
-                            reduce<Faces, true>(c, q, batch, best);
+                        if (batch.size == 4U)
+                            reduce<Faces, true, K>(c, items, q, batch, best);
                     }
                 }
             }
         }
         if (batch.size)
-            reduce<Faces, false>(c, q, batch, best);
+            reduce<Faces, false, K>(c, items, q, batch, best);
         if constexpr (Reuse) {
-            for (Index entry : prior[i].id) {
+            for (Index s = 0; s < K; ++s) {
+                const Index entry = prior[i].id[s];
                 if (entry == none)
-                    break;
+                    continue;
                 seen[(entry & ~creaseTag) / width] = {};
             }
-            std::copy_n(best.id, rank, prior[i].id);
+            for (Index s = 0; s < K; ++s)
+                prior[i].id[s] = best.id[s];
+            for (Index s = K; s < maxRank; ++s)
+                prior[i].id[s] = none;
+        }
+        if (extSeeds && extStride > 0) {
+            for (Index pkt : touchedPackets)
+                seen[pkt] = {};
         }
         for (Index t = row.begin; t < row.begin + row.count; ++t)
             seen[p.blocks[t].packet] = {};
-        for (Index j : best.id) {
+        for (Index s = 0; s < K; ++s) {
+            const Index j = best.id[s];
             if (j == none)
-                break;
+                continue;
             if (out.count < out.capacity) {
                 if (out.first)
                     out.first[out.count] = key.id;
@@ -724,13 +833,13 @@ void rowQuery(const Topology& p, const Channel& c, const float* xyz, float r2, f
     }
 }
 
-template <bool Faces, bool Reuse>
+template <bool Faces, bool Reuse, Index K>
 void query(const Topology& p, const Channel& c, const float* xyz, float r2, fcd::SignedPairs& out,
-           Previous* prior, Disposition* seen) {
+           Previous* prior, Disposition* seen, const Index* extSeeds = nullptr, Index extStride = 0) {
     if (p.rows.empty())
-        rowQuery<Faces, Reuse, true>(p, c, xyz, r2, out, prior, seen);
+        rowQuery<Faces, Reuse, true, K>(p, c, xyz, r2, out, prior, seen, extSeeds, extStride);
     else
-        rowQuery<Faces, Reuse, false>(p, c, xyz, r2, out, prior, seen);
+        rowQuery<Faces, Reuse, false, K>(p, c, xyz, r2, out, prior, seen, extSeeds, extStride);
 }
 
 } // namespace
@@ -774,27 +883,54 @@ extern "C" void fcd_core_signed_destroy(FcdSignedTransport* handle) {
 struct fcd::SignedTransport::Data {
     Topology plan;
     Scratch scratch;
+    Index topK = 4;
     // One register per query in material order, first vertices then edges.
     std::vector<Previous> history;
 
-    static Topology build(const CollisionMesh& mesh) {
-        // One 32-bit label per original ID. Room for four emitted slots
+    static Topology build(const CollisionMesh& mesh, Index k, const uint32_t* bodyIds, int bodyFilter) {
+        if (k != 4 && k != 8)
+            throw std::invalid_argument("Signed Transport topK must be 4 or 8");
+        if (bodyFilter < 0 || bodyFilter > 2)
+            throw std::invalid_argument("Invalid body filter");
+        if (bodyFilter != 0 && !bodyIds)
+            throw std::invalid_argument("Body filter requires bodyIds");
+        // One 32-bit label per original ID. Room for up to 8 emitted slots
         // per owner and the two incidence entries of each edge.
-        if (!mesh.vertexCount || mesh.vertexCount > none / rank || mesh.faceCount > none / rank ||
-            mesh.edgeCount > none / rank) {
+        if (!mesh.vertexCount || mesh.vertexCount > none / maxRank || mesh.faceCount > none / maxRank ||
+            mesh.edgeCount > none / maxRank) {
             throw std::length_error("Signed Transport mesh size");
         }
         Topology plan;
         prepare(plan, mesh.restPositions.data(), mesh.vertexCount, mesh.faces.data(), mesh.faceCount,
                 mesh.edges.data(), mesh.edgeCount, mesh.compIds.data());
+        plan.bodyFilter = bodyFilter;
+        if (bodyFilter != 0 && bodyIds)
+            plan.bodyIds.assign(bodyIds, bodyIds + mesh.vertexCount);
         return plan;
     }
-    explicit Data(const CollisionMesh& mesh) : plan(build(mesh)), scratch(plan) {}
+    Data(const CollisionMesh& mesh, Index k, const uint32_t* bodyIds, int bodyFilter)
+        : plan(build(mesh, k, bodyIds, bodyFilter)), scratch(plan), topK(k) {}
 };
 
-fcd::SignedTransport::SignedTransport(const CollisionMesh& mesh) : data(std::make_unique<Data>(mesh)) {
+fcd::SignedTransport::SignedTransport(const CollisionMesh& mesh, uint32_t topK, const uint32_t* bodyIds,
+                                      int bodyFilter)
+    : data(std::make_unique<Data>(mesh, topK, bodyIds, bodyFilter)) {
 }
 fcd::SignedTransport::~SignedTransport() = default;
+
+uint32_t fcd::SignedTransport::topK() const noexcept {
+    return (*data).topK;
+}
+
+bool fcd::SignedTransport::setTopK(uint32_t k) noexcept {
+    if (k != 4 && k != 8)
+        return false;
+    if ((*data).topK != k) {
+        (*data).topK = k;
+        reset();
+    }
+    return true;
+}
 
 bool fcd::SignedTransport::setReuse(bool enabled) noexcept {
     Data& state = *data;
@@ -827,13 +963,46 @@ bool fcd::SignedTransport::detect(const float* xyz, float radius, SignedPairs& v
     ee.count = 0;
     acquire(s.triangles, p.triangles, xyz);
     acquire(s.edges, p.edges, xyz);
-    if (!(*data).history.empty()) {
-        Previous* prior = (*data).history.data();
-        query<true, true>(p, s.triangles, xyz, r2, vt, prior, s.filter.data());
-        query<false, true>(p, s.edges, xyz, r2, ee, prior + p.vertices.size(), s.filter.data());
+    const bool reuse = !(*data).history.empty();
+    Previous* prior = reuse ? (*data).history.data() : nullptr;
+    if ((*data).topK == 8) {
+        if (reuse) {
+            query<true, true, 8>(p, s.triangles, xyz, r2, vt, prior, s.filter.data());
+            query<false, true, 8>(p, s.edges, xyz, r2, ee, prior + p.vertices.size(), s.filter.data());
+        } else {
+            query<true, false, 8>(p, s.triangles, xyz, r2, vt, nullptr, s.filter.data());
+            query<false, false, 8>(p, s.edges, xyz, r2, ee, nullptr, s.filter.data());
+        }
     } else {
-        query<true, false>(p, s.triangles, xyz, r2, vt, nullptr, s.filter.data());
-        query<false, false>(p, s.edges, xyz, r2, ee, nullptr, s.filter.data());
+        if (reuse) {
+            query<true, true, 4>(p, s.triangles, xyz, r2, vt, prior, s.filter.data());
+            query<false, true, 4>(p, s.edges, xyz, r2, ee, prior + p.vertices.size(), s.filter.data());
+        } else {
+            query<true, false, 4>(p, s.triangles, xyz, r2, vt, nullptr, s.filter.data());
+            query<false, false, 4>(p, s.edges, xyz, r2, ee, nullptr, s.filter.data());
+        }
+    }
+    return true;
+}
+
+bool fcd::SignedTransport::detectWithSeeds(const float* xyz, float radius, SignedPairs& vt, SignedPairs& ee,
+                                           const uint32_t* vtSeeds, uint32_t vtSeedStride, const uint32_t* eeSeeds,
+                                           uint32_t eeSeedStride) noexcept {
+    const float r2 = radius * radius;
+    if (!xyz || !(radius > 0.f && std::isnormal(r2)))
+        return false;
+    const Topology& p = (*data).plan;
+    Scratch& s = (*data).scratch;
+    vt.count = 0;
+    ee.count = 0;
+    acquire(s.triangles, p.triangles, xyz);
+    acquire(s.edges, p.edges, xyz);
+    if ((*data).topK == 8) {
+        query<true, false, 8>(p, s.triangles, xyz, r2, vt, nullptr, s.filter.data(), vtSeeds, vtSeedStride);
+        query<false, false, 8>(p, s.edges, xyz, r2, ee, nullptr, s.filter.data(), eeSeeds, eeSeedStride);
+    } else {
+        query<true, false, 4>(p, s.triangles, xyz, r2, vt, nullptr, s.filter.data(), vtSeeds, vtSeedStride);
+        query<false, false, 4>(p, s.edges, xyz, r2, ee, nullptr, s.filter.data(), eeSeeds, eeSeedStride);
     }
     return true;
 }

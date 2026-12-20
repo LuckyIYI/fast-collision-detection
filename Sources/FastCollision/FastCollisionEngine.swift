@@ -28,12 +28,14 @@ public enum CollisionBodyFilter: Int32 {
     case externalOnly = 2
 }
 
-/// Metal spatial search used by .stKnn. Both choices keep the STNC cache,
-/// neighbor propagation, distance tests and final K selection.
-public enum StDiscovery {
-    case hash
-    /// Up to four current-pose proposals per vertex and edge on refresh steps.
-    case signedTransport
+/// Spatial discovery operator used by `st-knn` (STNC).
+public enum StDiscovery: Int32 {
+    /// Default rotating lossy spatial hash.
+    case hash = 0
+    /// Scheduled Signed Transport discovery (Fast mode, full K fresh proposals per refresh).
+    case signedTransport = 1
+    /// Every-pose exact discrete per-owner Top-K Signed Transport seeded by STNC propagation.
+    case signedTransportExact = 2
 }
 
 public struct CollisionConfig {
@@ -41,9 +43,9 @@ public struct CollisionConfig {
     public var queryRadius: Float
     public var maxVtPairs: Int
     public var maxEePairs: Int
+    /// ST-kNN spatial discovery source (`.hash` by default).
     public var stDiscovery: StDiscovery
-    /// ST-kNN: spatial discovery every N steps (1 = every step, 0 = no discovery).
-    /// With stride > 1, fast motion or a wider radius can force an earlier search.
+    /// ST-kNN: spatial discovery every N steps (2 = alternating, 1 = every step, 0 = no discovery).
     public var hashStride: Int
     /// BVH8: refit + query every N steps (1 = exact every step, 2 = 2-step amortized).
     public var bvhStride: Int
@@ -64,10 +66,13 @@ public struct CollisionConfig {
     /// ST-kNN: use reduced Tier-3 fast propagation budget (fewer neighbor/frontier probes for max speed).
     public var fastBudget: Bool
     /// ST-kNN: nearest candidates kept per query (4 or 8; default 4).
+    /// Also sets standalone Signed Transport Top-K when `signedTransportTopK == 0`.
     public var stTopK: Int
+    /// Standalone Signed Transport Top-K (0 = inherit `stTopK`, or explicitly 4 or 8).
+    public var signedTransportTopK: Int
     /// Optional per-body candidate filter (`.all` by default).
     public var bodyFilter: CollisionBodyFilter
-    /// Retain up to four Signed Transport labels per owner and reproject them on the next pose.
+    /// Retain up to K Signed Transport labels per owner and reproject them on the next pose.
     public var signedTransportReuse: Bool
 
     /// Resolved BVH8 top-K (4...16).
@@ -78,6 +83,13 @@ public struct CollisionConfig {
     /// Resolved ST-kNN top-K (4 or 8).
     public var resolvedStTopK: Int {
         stTopK == 8 ? 8 : 4
+    }
+
+    /// Resolved standalone Signed Transport top-K (4 or 8).
+    public var resolvedSignedTopK: Int {
+        if signedTransportTopK == 8 { return 8 }
+        if signedTransportTopK == 4 { return 4 }
+        return resolvedStTopK
     }
 
     public init(
@@ -95,7 +107,8 @@ public struct CollisionConfig {
         stTopK: Int = 4,
         bodyFilter: CollisionBodyFilter = .all,
         signedTransportReuse: Bool = false,
-        stDiscovery: StDiscovery = .hash
+        stDiscovery: StDiscovery = .hash,
+        signedTransportTopK: Int = 0
     ) {
         self.backend = backend
         self.queryRadius = queryRadius
@@ -110,6 +123,7 @@ public struct CollisionConfig {
         self.meshletSpatialDiscovery = meshletSpatialDiscovery
         self.fastBudget = fastBudget
         self.stTopK = stTopK
+        self.signedTransportTopK = signedTransportTopK
         self.bodyFilter = bodyFilter
         self.signedTransportReuse = signedTransportReuse
     }
@@ -162,9 +176,9 @@ public final class FastCollisionEngine {
     public let mesh: CollisionMesh
     public var config: CollisionConfig {
         didSet {
-            // Force a new reference pose when re-entering a strided search.
+            // Force a new reference pose when re-entering a strided search or changing discovery mode.
             if oldValue.stDiscovery != config.stDiscovery ||
-                (config.stDiscovery == .signedTransport &&
+                (config.stDiscovery != .hash &&
                  (oldValue.backend != config.backend || oldValue.hashStride != config.hashStride)) {
                 lastStRadius = 0
             }
@@ -345,6 +359,7 @@ public final class FastCollisionEngine {
     private var meshletKnn: MeshletKnn?
     private var signedTransport: SignedTransportWorkspace?
     private var signedDiscovery: (workspace: SignedTransportWorkspace, inverse: MTLBuffer)?
+    private var signedExact: (workspace: SignedTransportWorkspace, inverse: MTLBuffer)?
 
     // Standalone (CPU/Python/C) scratch buffers, allocated by the first `detect` / `detectRaw`.
     private lazy var bufStandalonePos = Self.makeBuf(device, mesh.restPositions)
@@ -537,10 +552,10 @@ public final class FastCollisionEngine {
             vtCandB       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
             eeCandA       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
             eeCandB       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
-            vtRevA        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-            vtRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-            eeRevA        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
-            eeRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
+            vtRevA        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
+            vtRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
+            eeRevA        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
+            eeRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
             prevPos4      = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
             doHashFlag    = FastCollisionEngine.makeZeroBuf(device, 24)
@@ -769,10 +784,10 @@ public final class FastCollisionEngine {
             memset(vtCandB.contents(), 0xFF, v * stK * 4)
             memset(eeCandA.contents(), 0xFF, e * stK * 4)
             memset(eeCandB.contents(), 0xFF, e * stK * 4)
-            memset(vtRevA.contents(), 0xFF, v * 4 * 4)
-            memset(vtRevB.contents(), 0xFF, v * 4 * 4)
-            memset(eeRevA.contents(), 0xFF, e * 4 * 4)
-            memset(eeRevB.contents(), 0xFF, e * 4 * 4)
+            memset(vtRevA.contents(), 0xFF, v * stK * 4)
+            memset(vtRevB.contents(), 0xFF, v * stK * 4)
+            memset(eeRevA.contents(), 0xFF, e * stK * 4)
+            memset(eeRevB.contents(), 0xFF, e * stK * 4)
             memset(faceHashCount.contents(), 0, Int(hashBuckets) * 2 * 4)
             memset(doHashFlag.contents(), 0, 24)
             let indPtr = indirectArgs.contents().assumingMemoryBound(to: UInt32.self)
@@ -889,7 +904,7 @@ public final class FastCollisionEngine {
             }
             return false
         }()
-        let topK = UInt32(max(normalizedConfig.resolvedBvhTopK, stK))
+        let topK = UInt32(max(normalizedConfig.resolvedBvhTopK, max(stK, normalizedConfig.resolvedSignedTopK)))
         self.maxVtPairs = Int(fcd_core_resolve_max_pairs(UInt32(v), UInt32(max(0, normalizedConfig.maxVtPairs)), topK))
         self.maxEePairs = Int(fcd_core_resolve_max_pairs(UInt32(e), UInt32(max(0, normalizedConfig.maxEePairs)), topK))
         // A fast swept frame can return two disjoint Top-K lists. The engine owns
@@ -963,7 +978,7 @@ public final class FastCollisionEngine {
         if config.backend == .stKnn { _ = ensureStKnn(sharing: stTopology); _ = stGeoBuffers }
         if config.backend == .gridHash { _ = (bufFaces, bufEdges, bufVertAdj8); _ = gridHashBuffers }
         if config.backend == .signedTransport ||
-            (config.backend == .stKnn && config.stDiscovery == .signedTransport) {
+            (config.backend == .stKnn && config.stDiscovery != .hash) {
             try prepareSignedTransport()
         }
         if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
@@ -979,35 +994,53 @@ public final class FastCollisionEngine {
         return built
     }
 
+    private func buildStInverse(_ st: StKnnWorkspace) throws -> MTLBuffer {
+        let bytes = max(16, (mesh.vertexCount + mesh.faceCount + mesh.edgeCount) * 4)
+        guard bytes <= device.maxBufferLength,
+              let inverse = device.makeBuffer(length: bytes, options: .storageModeShared) else {
+            throw SignedTransportError.allocationFailed
+        }
+        var dst = inverse.contents().assumingMemoryBound(to: UInt32.self)
+        for (perm, count) in [(st.vertPerm, mesh.vertexCount), (st.facePerm, mesh.faceCount),
+                              (st.edgePerm, mesh.edgeCount)] {
+            let ids = perm?.contents().assumingMemoryBound(to: UInt32.self)
+            for i in 0..<count { dst[Int(ids?[i] ?? UInt32(i))] = UInt32(i) }
+            dst += count
+        }
+        return inverse
+    }
+
     /// Optional preflight for a runtime backend switch. Throws on setup failure,
     /// leaving the active backend and its buffers intact. Construction preflights
-    /// both the standalone backend and the STNC discovery option.
+    /// standalone Signed Transport and STNC Signed Transport discovery options.
     public func prepareSignedTransport() throws {
         if config.backend == .stKnn && config.stDiscovery == .signedTransport {
-            if signedDiscovery != nil { return }
-            let st = ensureStKnn()
-            let workspace = try SignedTransportWorkspace(device: device, mesh: mesh,
-                bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter, discovery: true)
-            // STNC may use Morton order. Invert each permutation just once,
-            // preserving original EE ownership in the Signed Transport search.
-            let bytes = (mesh.vertexCount + mesh.faceCount + mesh.edgeCount) * 4
-            guard bytes <= device.maxBufferLength,
-                  let inverse = device.makeBuffer(length: bytes, options: .storageModeShared) else {
-                throw SignedTransportError.allocationFailed
+            if signedDiscovery == nil || signedDiscovery!.workspace.topK != pipelines.stTopK {
+                let st = ensureStKnn()
+                let workspace = try SignedTransportWorkspace(device: device, mesh: mesh,
+                    bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter,
+                    topK: pipelines.stTopK, mode: .fastDiscovery)
+                let inverse = try signedExact?.inverse ?? buildStInverse(st)
+                signedDiscovery = (workspace, inverse)
             }
-            var dst = inverse.contents().assumingMemoryBound(to: UInt32.self)
-            for (perm, count) in [(st.vertPerm, mesh.vertexCount), (st.facePerm, mesh.faceCount),
-                                  (st.edgePerm, mesh.edgeCount)] {
-                let ids = perm?.contents().assumingMemoryBound(to: UInt32.self)
-                for i in 0..<count { dst[Int(ids?[i] ?? UInt32(i))] = UInt32(i) }
-                dst += count
-            }
-            signedDiscovery = (workspace, inverse)
             return
         }
-        if signedTransport == nil {
+        if config.backend == .stKnn && config.stDiscovery == .signedTransportExact {
+            if signedExact == nil || signedExact!.workspace.topK != pipelines.stTopK {
+                let st = ensureStKnn()
+                let workspace = try SignedTransportWorkspace(device: device, mesh: mesh,
+                    bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter,
+                    topK: pipelines.stTopK, mode: .exactDiscovery)
+                let inverse = try signedDiscovery?.inverse ?? buildStInverse(st)
+                signedExact = (workspace, inverse)
+            }
+            return
+        }
+        let wantK = config.resolvedSignedTopK
+        if signedTransport == nil || signedTransport!.topK != wantK {
             signedTransport = try SignedTransportWorkspace(device: device, mesh: mesh,
-                bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter)
+                bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter,
+                topK: wantK, mode: .standalone)
         }
         try signedTransport?.setReuse(config.signedTransportReuse)
     }
@@ -1609,7 +1642,7 @@ public final class FastCollisionEngine {
             return true
         }
 
-        // STNC propagation with hash or Signed Transport discovery.
+        // STNC propagation with hash, Signed Transport Fast, or Signed Transport Exact discovery.
         let st = ensureStKnn()
         stepCounter &+= 1
         var pingIdx: UInt32 = 0
@@ -1621,17 +1654,25 @@ public final class FastCollisionEngine {
             &stU, &pingIdx, &cflCheckInt
         )
         fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt)
-        let signed = config.stDiscovery == .signedTransport
+        let signedFast = config.stDiscovery == .signedTransport
+        let signedExactMode = config.stDiscovery == .signedTransportExact
+        let signedAny = signedFast || signedExactMode
         let scheduled = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
-        let doHashActive = scheduled && !signed
-        if signed { stU.doHash &= ~FCD_ST_DO_HASH_MASK }
+        let doHashActive = scheduled && !signedAny
+        if signedAny { stU.doHash &= ~FCD_ST_DO_HASH_MASK }
         if config.fastBudget {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
         } else if stFanRecovery {
             stU.doHash |= FCD_ST_FLAG_FAN_RECOVERY
         }
         if preserveCounters {
-            stU.doHash |= 8 // FCD_ST_FLAG_PRESERVE_COUNTERS
+            stU.doHash |= FCD_ST_FLAG_PRESERVE_COUNTERS
+        }
+        if signedExactMode {
+            stU.doHash |= FCD_ST_FLAG_NO_EMIT
+        }
+        if signedFast && pipelines.stTopK == 8 {
+            stU.doHash |= FCD_ST_FLAG_SIGNED_REV8
         }
         let ping = (pingIdx == 0)
         let vtIn     = ping ? st.vtCandA : st.vtCandB
@@ -1646,7 +1687,7 @@ public final class FastCollisionEngine {
         let cflSlot = Int(stU.detectCount & 1)
         let activePos = st.pos ?? bufPos
         let cflPso = st.remap ? pipelines.psoStCflCheckRemap : pipelines.psoStCflCheck
-        let cflRan = !doHashActive && cflCheckInt != 0
+        let cflRan = !doHashActive && !signedExactMode && cflCheckInt != 0
         var forgetBuild: UInt32 = 0
 
         if doHashActive {
@@ -1672,20 +1713,18 @@ public final class FastCollisionEngine {
             stHashStateMayBeSet = false
         }
 
-        if signed && (scheduled || cflRan) {
+        if signedFast && (scheduled || cflRan) {
             if signedDiscovery == nil {
                 do { try prepareSignedTransport() }
                 catch { preconditionFailure("Signed Transport discovery unavailable: \(error)") }
             }
             let discovery = signedDiscovery!
-            // Refresh replaces the four incoming reverse hints, never the K-wide cache.
-            // A skipped indirect grid leaves the hints from the previous pass intact.
+            // Refresh writes all K fresh hits per owner into vtRevIn / eeRevIn, preserving
+            // the K-wide candidate cache. A skipped indirect grid leaves prior reverse hints intact.
             discovery.workspace.encodeDiscovery(
                 encoder: enc, positions: bufPos, queryRadius: qR, counters: counters,
                 motionFlags: st.doHashFlag, motionSlot: cflRan ? cflSlot : nil,
                 vtHints: vtRevIn, eeHints: eeRevIn, reference: st.prevPos4, inverse: discovery.inverse)
-            // The motion flag has been consumed. Clear it and any stale long-edge
-            // reuse probe before the regular no-hash propagation kernels run.
             forgetBuild = 1
             stHashStateMayBeSet = false
         }
@@ -1697,7 +1736,7 @@ public final class FastCollisionEngine {
         let geo = stGeoBuffers
         let gatherRemap = st.remap && !cflRan
         precondition(!gatherRemap || (st.pos != nil && st.vertPerm != nil))
-        let clearThreads = !signed && (doHashActive || cflRan) ? ((Int(hashBuckets) + 3) >> 2) : 0
+        let clearThreads = !signedAny && (doHashActive || cflRan) ? ((Int(hashBuckets) + 3) >> 2) : 0
         let packThreads = max(max(f, e), max(gatherRemap ? v : 0, clearThreads))
         enc.setComputePipelineState(gatherRemap ? pipelines.psoStPackInsertRemap : pipelines.psoStPackInsert)
         enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
@@ -1810,6 +1849,23 @@ public final class FastCollisionEngine {
             }
             enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        }
+
+        if signedExactMode {
+            enc.memoryBarrier(scope: .buffers)
+            if signedExact == nil {
+                do { try prepareSignedTransport() }
+                catch { preconditionFailure("Signed Transport Exact unavailable: \(error)") }
+            }
+            let exact = signedExact!
+            exact.workspace.encodeExact(
+                encoder: enc, positions: bufPos, queryRadius: qR,
+                vtPairV: vtPairV, vtPairF: vtPairF, eePair0: eePair0, eePair1: eePair1,
+                counters: counters, maxVtPairs: Int(maxVt), maxEePairs: Int(maxEe),
+                preserveCounters: preserveCounters,
+                stVtCand: vtOut, stEeCand: eeOut, inverse: exact.inverse,
+                stRemap: st.remap, stFacePerm: st.facePerm, stEdgePerm: st.edgePerm
+            )
         }
         return true
     }

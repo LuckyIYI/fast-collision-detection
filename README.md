@@ -31,10 +31,10 @@ The [paper](docs/st_knn_paper.html) evaluates STNC-Hash and STNC-Meshlet. The [m
 |---|---|---|:-:|:-:|:-:|:-:|---|
 | **1. Surface Self-Collision** | `bvh8` (`exact, s=1` / `amort, s=2`) | All-pairs VT + EE | Yes (`K=4/8/16`) | Yes (`K=4/8/12`) | Yes (`K=4/8`) | Yes (`exact`) | [CUDA](docs/cuda.md) · [Warp](docs/warp.md) · [Vulkan](vulkan/README.md) |
 | *(single mesh)* | `st-knn` (`hash s=1/2` / `fast, s=6`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4/8`) | Yes (`K=4/8`) | — | [Paper](docs/st_knn_paper.html) · [CUDA](docs/cuda.md) · [Warp](docs/warp.md) |
-| | `st-knn` with Signed Transport discovery | VT + EE, up to 4 fresh proposals per query | — | Yes (`K=4/8`) | — | — | [Setup](#signed-transport-discovery-on-metal) |
+| | `st-knn` (`st_discovery="signed-transport"` / `"signed-transport-exact"`) | Scheduled Fast (`K=4/8`) or Exact (`K=4/8`) VT + EE | Planned (#280) | Yes (`K=4/8`) | Planned (#280) | — | [Signed Transport](#signed-transport-standalone--stnc-discovery) |
 | | `meshlet-knn` (`s=6` / `s=6, high`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4/8`) | Yes (`K=4/8`) | — | [CUDA](docs/cuda.md) · [Warp](docs/warp.md) |
 | | `grid-hash` (`exact` reference) | All-pairs VT + EE | Yes | Yes | — | — | — |
-| | `signed-transport` | Self VT + EE, optional label reuse | — | Yes (`K=4`) | — | — | [CPU and Metal](cpu/README.md) |
+| | `signed-transport` (Standalone) | Current-pose Top-4/Top-8 VT + EE, optional label reuse | Planned (#280) | Yes (`K=4/8`) | Planned (#280) | — | [CPU and Metal](cpu/README.md) · [Modes](#signed-transport-standalone--stnc-discovery) |
 | **2. Split Multi-Body** | `SplitCollisionDetector` / `SplitCollisionEngine` | Separate self & external VT + EE | Yes (`K=4/8`, Linux) | Yes (`K=4/8`) | Yes (`K=4/8`) | — | [docs/split.md](docs/split.md) |
 | **3. Directed Point-to-Surface** | `fcd_create_directed_vt` (`bvh8` / `meshlet-knn` + optional active mask) | External points → mesh VT (`W` worlds) | Yes (`K=4/8/16`) | — | — | — | [docs/directed_vt.md](docs/directed_vt.md) |
 | **4. 1D Segments / Rods** | `fast_collision_segments.h` / `SegmentCollisionEngine` (stateless / temporal / tiles) | Segment–segment EE | Yes (Linux) | Yes | — | — | [docs/segments.md](docs/segments.md) |
@@ -46,7 +46,41 @@ The [paper](docs/st_knn_paper.html) evaluates STNC-Hash and STNC-Meshlet. The [m
   - **`st-knn`:** Best for cloth and deformable self-collision on small-to-medium meshes (2K–32K verts), unstructured meshes, or tight VRAM budgets (`hash s=2` for high recall, `fast, s=6` for lowest latency).
   - **`meshlet-knn`:** Best for larger coherent meshes (≥32K–512K verts) and fine-substep trajectories where CFL-gated `s=6` temporal reuse amortizes broadphase discovery (`s=6, high` for `≥99.5%` EE recall).
   - **`grid-hash`:** Exact uniform-grid spatial-hash reference baseline.
-  - **[`signed-transport`](cpu/README.md):** Current-pose Top-4 VT and EE with optional label reuse. Available in `FastCollisionEngine` on Metal, in the C and Python APIs, and as a standalone C++17 CPU library.
+  - **[`signed-transport`](cpu/README.md):** Spatial acceleration structure for candidate discovery (Top-4 and Top-8 VT + EE), usable standalone (cold or with previous-ID reuse) or inside `st-knn` as STNC's spatial discovery operator in **Fast** (scheduled refresh) or **Exact** (STNC-seeded every-pose Top-K) mode.
+
+### Signed Transport: Standalone & STNC Discovery
+
+Signed Transport builds a 3-level hierarchy of 32-bit directional bitmasks per axis (`outer -> bands -> fine`) so queries reject non-overlapping groups and primitives before exact projection. It can run standalone or plugged into STNC (`st-knn`):
+
+```text
+  Standalone:        pose ──► Signed Transport (cold or prev-ID reuse) ──► Exact Top-K VT/EE
+  STNC + Exact:      pose ──► STNC propagate (seeds) ──► Signed Transport ──► Exact Top-K VT/EE ──► STNC cache
+  STNC + Fast:       pose ──► [stride / motion / radius? Signed Transport (K fresh hits)] ──► STNC merge + propagate ──► Top-K VT/EE
+```
+
+| Python API | Execution Device | Discovery Source | Scheduling | Top-K | Tier | Reuse / Default |
+|---|---|---|---|---|---|---|
+| `backend="signed-transport"` | CPU (`libFastCollisionCPU`) | Signed Transport | Every pose | `4, 8` | Tier 1 Exact | `signed_transport_reuse=False` (opt-in) |
+| `backend="signed-transport-metal"` | Apple Metal (`libFastCollisionC`) | Signed Transport | Every pose | `4, 8` | Tier 1 Exact | `signed_transport_reuse=False` (opt-in) |
+| `backend="st-knn", st_discovery="hash"` | Metal / CUDA / Warp | Rotating spatial hash | Stride + CFL motion | `4, 8` | Tier 2 / 3 | Default (`st_discovery="hash"`) |
+| `backend="st-knn", st_discovery="signed-transport"` | Apple Metal | Signed Transport (`K` hits/owner) | Stride + CFL motion | `4, 8` | Tier 2 / 3 | Opt-in Fast discovery |
+| `backend="st-knn", st_discovery="signed-transport-exact"` | Apple Metal | Signed Transport (STNC-seeded) | Every pose | `4, 8` | Tier 1 Exact | Opt-in Exact discovery |
+
+Unsupported combinations (e.g. `st_discovery != "hash"` with a non-`st-knn` backend, `top_k` outside `{4, 8}`, or requesting Metal-only modes on a CPU/CUDA library) raise `ValueError` / `RuntimeError` (or return non-zero in C) explicitly.
+
+```python
+from fast_collision import CollisionDetector
+
+# 1. Standalone exact Top-8 on CPU or Metal (optional previous-ID reuse)
+det_cpu = CollisionDetector(rest_pos, faces, backend="signed-transport", top_k=8, signed_transport_reuse=True)
+det_mtl = CollisionDetector(rest_pos, faces, backend="signed-transport-metal", top_k=8, signed_transport_reuse=True)
+
+# 2. STNC + Signed Transport Fast (scheduled refresh, full K=8 proposals per owner)
+det_fast = CollisionDetector(rest_pos, faces, backend="st-knn", st_discovery="signed-transport", hash_stride=6, top_k=8)
+
+# 3. STNC + Signed Transport Exact (STNC-seeded every-pose discrete Top-8)
+det_exact = CollisionDetector(rest_pos, faces, backend="st-knn", st_discovery="signed-transport-exact", top_k=8)
+```
 - **Split Multi-Body (`SplitCollisionDetector`):** Best for multi-body scenes where dense self-contact would otherwise exhaust external inter-body Top-K slots (or vice versa), allowing independent backend/slot budgets per channel.
 - **Directed Point-to-Surface (`fcd_create_directed_vt`):** Best for batched parallel environments (`W = 1..1,024+`) and probe-based contact pipelines querying external points against a shared target surface without EE or self-contact. Use `bvh8` for minimal VRAM / rapid shear, or `meshlet-knn` (+ optional coarse-AABB active mask) for peak fine-substep throughput.
 - **1D Segments / Rods (`fast_collision_segments.h` / `SegmentCollisionEngine`):** Best for cables, sutures, hair, or rod piles with no triangles. Use the stateless BVH for incoherent motion and temporal 8-segment meshlets (or broadphase `8×8` tiles) for coherent bundles.
