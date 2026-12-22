@@ -1868,7 +1868,7 @@ struct DvtStandaloneBuffers {
         d_queryXyz = dvtAllocDevice<float>(totalQueries * 3u);
         d_vtQ = dvtAllocDevice<uint32_t>(maxVt);
         d_vtF = dvtAllocDevice<uint32_t>(maxVt);
-        d_counts = dvtAllocZeroDevice<uint32_t>(16u);
+        d_counts = dvtAllocDevice<uint32_t>(16u); // every search zeroes the counters itself
         if (!d_targetXyz || !d_queryXyz || !d_vtQ || !d_vtF || !d_counts) return false;
         if (!dvtCudaOk(cudaHostAlloc(&h_targetXyz, std::max<size_t>(16u, totalTargetVerts * 3u * sizeof(float)), cudaHostAllocDefault)) ||
             !dvtCudaOk(cudaHostAlloc(&h_queryXyz,  std::max<size_t>(16u, totalQueries * 3u * sizeof(float)),     cudaHostAllocDefault)) ||

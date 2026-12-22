@@ -1756,6 +1756,62 @@ void testStK8FanRecovery() {
     }
 }
 
+// A radius jump rebuilds the meshlet engine on the caller's stream. The rebuilt buffers must be filled before the
+// first search, so it returns the same pairs as a detector created at that radius.
+void testMeshletRebuildOnNonBlockingStream() {
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    makeTwoSheets(40, 0.01f, 0.004f, pos, faces);
+    const uint32_t vCount = static_cast<uint32_t>(pos.size() / 3u);
+    const uint32_t fCount = static_cast<uint32_t>(faces.size() / 3u);
+    const float smallR = 0.003f, qR = 0.0075f;
+    cudaStream_t stream = nullptr;
+    float* dPos = nullptr;
+    CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream create failed");
+    CHECK(cudaMalloc(reinterpret_cast<void**>(&dPos), pos.size() * sizeof(float)) == cudaSuccess, "position alloc failed");
+    CHECK(cudaMemcpy(dPos, pos.data(), pos.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess,
+          "position upload failed");
+
+    const auto firstSearch = [&](float createR) {
+        std::vector<std::pair<uint32_t, uint32_t>> pairs[2];
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_MESHLET_KNN, createR, &cfg);
+        FcdDetector* det = fcd_create(pos.data(), vCount, faces.data(), fCount, &cfg);
+        CHECK(det != nullptr, "meshlet create failed");
+        if (!det) return std::make_pair(pairs[0], pairs[1]);
+        uint32_t cap[2] = {0u, 0u}, counts[2] = {0u, 0u};
+        fcd_get_pair_capacity(det, &cap[0], &cap[1]);
+        uint32_t* d[5] = {};
+        for (uint32_t i = 0u; i < 5u; ++i) {
+            const size_t n = i < 4u ? cap[i / 2u] : 16u;
+            CHECK(cudaMalloc(reinterpret_cast<void**>(&d[i]), n * sizeof(uint32_t)) == cudaSuccess, "pair alloc failed");
+        }
+        CHECK(cudaDeviceSynchronize() == cudaSuccess, "device sync failed");
+        CHECK(fcd_cuda_encode_detect(det, dPos, qR, d[0], d[1], d[2], d[3], d[4], 0u, 0u, stream) == 1, "encode failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "stream sync failed");
+        cudaMemcpy(counts, d[4], sizeof(counts), cudaMemcpyDeviceToHost);
+        for (uint32_t k = 0u; k < 2u; ++k) {
+            const uint32_t n = std::min(counts[k], cap[k]);
+            std::vector<uint32_t> a(n), b(n);
+            cudaMemcpy(a.data(), d[2u * k], n * sizeof(uint32_t), cudaMemcpyDeviceToHost);
+            cudaMemcpy(b.data(), d[2u * k + 1u], n * sizeof(uint32_t), cudaMemcpyDeviceToHost);
+            for (uint32_t i = 0u; i < n; ++i) pairs[k].emplace_back(a[i], b[i]);
+            std::sort(pairs[k].begin(), pairs[k].end());
+        }
+        for (uint32_t* p : d) cudaFree(p);
+        fcd_destroy(det);
+        return std::make_pair(pairs[0], pairs[1]);
+    };
+
+    const auto want = firstSearch(qR);
+    CHECK(!want.first.empty() && !want.second.empty(), "two sheets within the radius must give VT and EE pairs");
+    uint32_t wrong = 0u;
+    for (uint32_t i = 0u; i < 5u; ++i) wrong += firstSearch(smallR) != want;
+    CHECKF(wrong == 0u, "%u of 5 searches after a rebuild differ from a fresh detector", wrong);
+    cudaFree(dPos);
+    cudaStreamDestroy(stream);
+}
+
 void testMeshletK8UpperSlotVtToEeSeeding() {
     std::printf("[test] CUDA meshlet-knn K=8 upper-slot VT-to-EE seeding on discovery and reuse\n");
     CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
@@ -2298,6 +2354,7 @@ int main(int argc, char** argv) {
     testMeshletQueryRadiusIncreaseAndCapture();
     testMeshletApproachingSheetsNoTunneling();
     testMeshletVtUniqueAfterRediscovery();
+    testMeshletRebuildOnNonBlockingStream();
     testMeshletK8UpperSlotVtToEeSeeding();
     if (kMeshletSlots == 8u) testStK8FanRecovery();
     testMultiGpuDeviceIsolation();
