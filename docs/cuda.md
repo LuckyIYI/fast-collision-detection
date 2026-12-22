@@ -89,7 +89,7 @@ It checks reverse ownership on cold and reuse steps with more than K targets,
 then checks that the frame audit reports Top-4 and Top-8 respectively.
 
 - `FCD_CUDA_NEDO=1` admits both directions of every edge-edge pair (the default keeps one owner per pair), compiles `bvh8` with 16 slots per query (`FCD_BVH_TOP_K=16`), and adds `cuda/src/nedo_adapter.cu`, which converts the raw pairs to the solver's vertex-face and edge-edge lists: it drops pairs in the solver's 1-ring, applies an FP64 radius test, and deduplicates the two edge directions.
-- `FCD_ST_KNN_SLOTS=8` (requires `FCD_CUDA_NEDO=1`) widens the `st-knn` candidate caches from 4 to 8 slots per query. It costs about 2× the `st-knn` detector time in the closed-loop scene below.
+- `FCD_ST_KNN_SLOTS=8` widens the `st-knn` (and `signed-transport`) candidate caches from 4 to 8 slots per query; it works standalone (`FCD_ST_KNN_SLOTS=8 bash scripts/build_cuda.sh`) or combined with `FCD_CUDA_NEDO=1`. It costs about 2× the `st-knn` detector time in the closed-loop scene below.
 - Metal has no 8-slot `st-knn` yet. A port touches the shader-local slot count and caches in `StKnn.metal` (VT history, reverse hints, short and long EE caches, warm starts, scatter and compaction), the capacity and ping-pong allocation in `FastCollisionEngine.swift`, and the pipeline cache key in `CollisionPipelines.swift`.
 
 `python/bench_nedo_closed_loop.py` runs NeDO's two-layers cloth scene with FastCollision as its detector and counts cloth self-crossings per run (setup steps are in its docstring). With 4 slots per query both `st-knn` and exact `bvh8` cross in nearly every run, with 8 slots `st-knn` crosses in 5 of 60 runs, and `bvh8` with 16 slots and NeDO's own grid stay crossing-free in 60 of 60 (NVIDIA H100).

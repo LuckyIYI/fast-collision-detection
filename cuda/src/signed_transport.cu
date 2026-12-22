@@ -352,7 +352,9 @@ __device__ __forceinline__ uint32_t support(const SignedField& f, SignedBox q, u
     const uint4 b = bins4(make_float4(q.lo.x - rx, q.lo.y - ry, q.lo.z - rz, static_cast<float>(who + 1u)),
                           f.origin, f.scale);
     uint32_t mask = f.x[a.x] & f.y[a.y] & f.z[a.z] & f.x[32u + b.x] & f.y[32u + b.y] & f.z[32u + b.z];
+#ifndef FCD_EE_BOTH_SIDES
     if (!Faces) mask &= f.canonical[b.w];
+#endif
     return mask;
 }
 
@@ -498,7 +500,11 @@ __device__ __forceinline__ void resolveOwner(
         bool close = false;
         if (priorIsRawOrig) {
             if (raw >= nItems) continue;
+#ifdef FCD_EE_BOTH_SIDES
+            if (!Faces && raw == who.w) continue;
+#else
             if (!Faces && raw <= who.w) continue;
+#endif
             j = origToMat[raw];
             if (j >= nItems) continue;
             bool dup = false;
@@ -576,7 +582,11 @@ __device__ __forceinline__ void resolveOwner(
                 const uint32_t j = k * 32u + lane;
                 const SignedGeo other = loadTarget<Faces>(geoRaw, p.nt, j);
                 const uint32_t targetOrig = __float_as_uint(other.a.w);
+#ifdef FCD_EE_BOTH_SIDES
+                if (!Faces && targetOrig == who.w) continue;
+#else
                 if (!Faces && targetOrig <= who.w) continue;
+#endif
                 const uint4 target = items[j];
                 if (DirectRing) {
                     if (target.x == who.x || target.y == who.x || target.z == who.x ||

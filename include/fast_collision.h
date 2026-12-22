@@ -15,7 +15,7 @@ typedef enum FcdBackend {
     FCD_BACKEND_BVH8      = 1, // 8-wide conservative FP16 Newton-style GPU BVH8
     FCD_BACKEND_GRID_HASH = 2, // Counting-sort uniform-grid spatial hash (exact baseline)
     FCD_BACKEND_MESHLET_KNN = 3, // Meshlet Top-K discovery + temporal re-verification
-    FCD_BACKEND_SIGNED_TRANSPORT = 4 // Current-pose Top-4 on FastCollisionCPU or FastCollisionC
+    FCD_BACKEND_SIGNED_TRANSPORT = 4 // Current-pose Top-K (K=4 or K=8) on CPU, Metal, and CUDA
 } FcdBackend;
 
 typedef struct FcdConfig {
@@ -38,8 +38,8 @@ typedef struct FcdDetectStats {
 void fcd_default_config(FcdBackend backend, float query_radius, FcdConfig* out_config);
 
 // Create a collision detector from triangle mesh topology + rest positions.
-// FastCollisionCPU accepts only SIGNED_TRANSPORT. FastCollisionC supports it alongside the other backends.
-// FastCollisionCUDA returns NULL for SIGNED_TRANSPORT and other unsupported backends.
+// FastCollisionCPU accepts only SIGNED_TRANSPORT. FastCollisionC and FastCollisionCUDA
+// support SIGNED_TRANSPORT alongside the other backends.
 // rest_positions: float[vertex_count * 3] (x, y, z)
 // faces:          uint32_t[face_count * 3] (v0, v1, v2), each index < vertex_count
 // Returns NULL on failure (e.g., no GPU device) and on invalid input: a NULL rest_positions
