@@ -104,6 +104,17 @@ const Mode kModes[] = {
 // parallel. --check-reference compares the two on every pose of the smallest scene.
 struct Reference {
     std::vector<std::vector<Contact>> all[2]; // per owner, sorted by (distance, id)
+    std::vector<std::vector<Index>> ring;     // vertices one edge away
+    bool near(Index u, Index v) const { return std::find(ring[u].begin(), ring[u].end(), v) != ring[u].end(); }
+    // Whether some vertex of the owner is one edge away from some vertex of the target.
+    bool local(const fcd::CollisionMesh& mesh, bool edge, Index o, Index t) const {
+        const Index own[2] = {edge ? mesh.edges[2 * o] : o, edge ? mesh.edges[2 * o + 1] : o};
+        const Index* tgt = edge ? &mesh.edges[2 * t] : &mesh.faces[3 * t];
+        for (Index u : own)
+            for (int k = 0; k < (edge ? 2 : 3); ++k)
+                if (near(u, tgt[k])) return true;
+        return false;
+    }
 };
 
 class Grid {
@@ -179,17 +190,18 @@ template <class F> void parallelFor(Index n, int threads, F&& body) {
 Reference makeReference(const fcd::CollisionMesh& mesh, const std::vector<float>& xyz, float radius, int threads) {
     const Index nv = mesh.vertexCount, ne = mesh.edgeCount;
     const auto &faces = mesh.faces, &edges = mesh.edges;
-    std::vector<std::vector<Index>> ring(nv);
+    Reference ref;
+    auto& ring = ref.ring;
+    ring.resize(nv);
     for (Index e = 0; e < ne; ++e) {
         ring[edges[2 * e]].push_back(edges[2 * e + 1]);
         ring[edges[2 * e + 1]].push_back(edges[2 * e]);
     }
-    auto near = [&](Index u, Index v) { return std::find(ring[u].begin(), ring[u].end(), v) != ring[u].end(); };
+    auto near = [&](Index u, Index v) { return ref.near(u, v); };
     auto order = [](const Contact& a, const Contact& b) {
         return a.dist2 != b.dist2 ? a.dist2 < b.dist2 : a.target < b.target;
     };
     const float r2 = radius * radius, pad = radius * 1.001f;
-    Reference ref;
     ref.all[0].resize(nv);
     ref.all[1].resize(ne);
     const Grid faceGrid(xyz, faces, 3, radius), edgeGrid(xyz, edges, 2, radius);
@@ -235,9 +247,12 @@ struct Tally {
 
 // Missed reference pairs go to `lost` when given. A pair inside the rounding band of the radius counts as
 // tied, and so does one level with the owner's farthest returned pair when all 8 returned pairs are valid.
+// Pairs in the one-ring count only below the crease limit, so they are also tied in the band just under it.
 void compare(const std::vector<Index>& own, const std::vector<Index>& tgt, Index count,
-             const std::vector<std::vector<Contact>>& all, Index limit, bool edge, float radius, Tally& t,
+             const Reference& ref, const fcd::CollisionMesh& mesh, bool edge, float radius, Tally& t,
              std::vector<uint64_t>* lost) {
+    const auto& all = ref.all[edge];
+    const Index limit = edge ? mesh.edgeCount : mesh.faceCount;
     const double r2 = double(radius) * radius;
     std::vector<Index> found(all.size() * kTop, FCD_INVALID_ID);
     std::vector<Index> used(all.size(), 0);
@@ -266,7 +281,9 @@ void compare(const std::vector<Index>& own, const std::vector<Index>& tgt, Index
             t.critical += critical;
             if (std::find(row, end, c.target) != end) continue;
             const bool level = valid && end - row == kTop && c.dist2 >= worst * (1 - kRel) - 1e-12;
-            if (level || c.dist2 > r2 * (1 - kRel)) { ++t.tied; continue; }
+            const bool crease = c.dist2 < FCD_LOCAL_CREASE_R2 && c.dist2 > FCD_LOCAL_CREASE_R2 * (1 - kRel) &&
+                                ref.local(mesh, edge, Index(o), c.target);
+            if (level || crease || c.dist2 > r2 * (1 - kRel)) { ++t.tied; continue; }
             ++t.missed;
             t.criticalMissed += critical;
             if (lost) lost->push_back(uint64_t(o) << 32 | c.target);
@@ -306,8 +323,8 @@ struct Detector {
         require(vt <= maxVt && ee <= maxEe, "pair capacity exceeded");
     }
     void score(const Reference& ref, const fcd::CollisionMesh& mesh, float radius, Tally* t, std::vector<uint64_t>* lost) {
-        compare(a, b, stats.vt_count, ref.all[0], mesh.faceCount, false, radius, t[0], lost ? lost : nullptr);
-        compare(e0, e1, stats.ee_count, ref.all[1], mesh.edgeCount, true, radius, t[1], lost ? lost + 1 : nullptr);
+        compare(a, b, stats.vt_count, ref, mesh, false, radius, t[0], lost ? lost : nullptr);
+        compare(e0, e1, stats.ee_count, ref, mesh, true, radius, t[1], lost ? lost + 1 : nullptr);
     }
     std::vector<float4> guardPositions() const {
         std::vector<float4> p(det->engine->mesh.vertexCount);

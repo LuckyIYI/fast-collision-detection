@@ -206,8 +206,11 @@ def main():
         sys.exit(__doc__)
     logs = [load(p) for p in sys.argv[1:]]
     check_scenes(logs)
-    names = {r["device"] for rows in logs for r in rows if r["kind"] == "meta"}
-    print(f"Device: {', '.join(sorted(names))}")
+    for kind in ("accuracy", "timing"):
+        used = [rows for rows in logs if any(r["kind"] == kind for r in rows)]
+        names = {r["device"] for rows in used for r in rows if r["kind"] == "meta"}
+        if names:
+            print(f"{kind.capitalize()} device: {', '.join(sorted(names))}  ")
     for report in (accuracy, streaks, refresh, recovery, timing, setup):
         report(logs)
 
