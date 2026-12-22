@@ -1991,6 +1991,8 @@ void testDirectedVtGroupExclusion() {
         CHECK(cudaMalloc(reinterpret_cast<void**>(&dFace), static_cast<size_t>(W) * totalVerts * sizeof(int32_t)) == cudaSuccess, "cudaMalloc dFace failed");
         CHECK(cudaMalloc(reinterpret_cast<void**>(&dDist2), static_cast<size_t>(W) * totalVerts * sizeof(float)) == cudaSuccess, "cudaMalloc dDist2 failed");
         CHECK(cudaMemcpy(dPos, allPos.data(), allPos.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess, "cudaMemcpy failed");
+        // The copy may return before it lands on the device, and the search runs on another stream.
+        CHECK(cudaDeviceSynchronize() == cudaSuccess, "position upload failed");
 
         CHECKF(fcd_cuda_encode_directed_vt_nearest(det, dPos, dPos, nullptr, qR, dFace, dDist2, stream) == 1,
                "%s: fcd_cuda_encode_directed_vt_nearest failed", bNames[bi]);
