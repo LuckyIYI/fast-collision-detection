@@ -17,6 +17,18 @@ def load(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
+def check_scenes(logs):
+    """Refuse to add up logs that cover different scenes or lack a mode."""
+    for kind in ("accuracy", "timing"):
+        seen = {frozenset((r["scene"], r["mode"]) for r in rows if r["kind"] == kind) for rows in logs}
+        seen.discard(frozenset())
+        if len(seen) > 1:
+            sys.exit(f"the logs hold different sets of {kind} scenes")
+        for pairs in seen:
+            if len(pairs) != len({s for s, _ in pairs}) * len({m for _, m in pairs}):
+                sys.exit(f"a {kind} log is incomplete")
+
+
 def first_with(logs, kind):
     for rows in logs:
         found = [r for r in rows if r["kind"] == kind]
@@ -81,25 +93,26 @@ def streaks(logs):
     out = []
     for m in modes_of(rows):
         for c in ("VT", "EE"):
-            total, still = defaultdict(int), 0
+            total, still, longest = defaultdict(int), 0, 0
             for r in rows:
                 if r["mode"] != m or r["channel"] != c:
                     continue
                 still += sum(r["open_at_end"])
-                for key in ("ended", "open_at_end"):
-                    for length, n in enumerate(r[key]):
-                        total[length] += n
+                for length, n in enumerate(r["ended"]):
+                    total[length] += n
+                longest = max([longest] + [i for i, n in enumerate(r["ended"]) if n]
+                              + [i for i, n in enumerate(r["open_at_end"]) if n])
             counts = [total[i] for i in range(max(total) + 1)] if total else []
             n = sum(counts)
             if not n:
-                out.append([f"`{m}`", c, 0, "–", "–", "–", "–", 0])
+                out.append([f"`{m}`", c, 0, "–", "–", "–", longest or "–", f"{still:,}"])
                 continue
-            longest = max(i for i, x in enumerate(counts) if x)
             mean = sum(i * x for i, x in enumerate(counts)) / n
             out.append([f"`{m}`", c, f"{n:,}", f"{100 * counts[1] / n:.1f}%", f"{mean:.2f}",
                         percentile_of_counts(counts, 0.95), longest, f"{still:,}"])
     table("Missed-contact streaks (consecutive steps one reference pair stays missed)",
-          ["Mode", "Channel", "Streaks", "One step long", "Mean", "p95", "Longest", "Still missed at the last step"], out)
+          ["Mode", "Channel", "Ended streaks", "One step long", "Mean", "p95", "Longest, open ones included",
+           "Still missed at the last step"], out)
 
 
 def refresh(logs):
@@ -132,12 +145,14 @@ def recovery(logs):
                     bad = [i for i, x in enumerate(r["missed"]) if x]
                     lengths.append(bad[-1] + 1 if bad else 0)
                 full = len(sel[0]["missed"])
-                done = [x for x in lengths if x < full]
+
+                def show(x, full=full):
+                    return f"over {full - 1}" if x >= full else f"{x:g}"
                 cells = [f"{100 * curve[i] / max(1, expected):.3f}%" for i in (0, 1, 2, 5, full - 1)]
-                out.append([f"`{m}`", c, *cells, f"{len(done)} of {len(lengths)}",
-                            f"{statistics.median(done):g} / {max(done)}" if done else "–"])
+                out.append([f"`{m}`", c, *cells, f"{sum(x < full for x in lengths)} of {len(lengths)}",
+                            f"{show(statistics.median_high(lengths))} / {show(max(lengths))}"])
         table(title, ["Mode", "Channel", "Missed at step 0", "Step 1", "Step 2", "Step 5", "Step 11",
-                      "Runs that reach 0 missed", "Steps with misses, median / max"], out)
+                      "Runs at 0 by step 11", "First step that stays at 0, median / max"], out)
 
 
 def timing(logs):
@@ -146,19 +161,27 @@ def timing(logs):
     if not runs:
         return
     scenes = len({r["scene"] for r in runs[0]})
+    # The same scenes for every scheduled mode: those where each of them has both kinds of step.
+    both = None
+    for m in modes_of(runs[0]):
+        sel = [r for r in runs[0] if r["mode"] == m]
+        if any("refresh_p50_ms" in r for r in sel):
+            have = {r["scene"] for r in sel if "refresh_p50_ms" in r and "quiet_p50_ms" in r}
+            both = have if both is None else both & have
+    both = both or set()
     out = []
     for m in modes_of(runs[0]):
         def total(key):
             return [sum(r[key] for r in rows if r["mode"] == m) for rows in runs]
         row = [f"`{m}`", spread(total("p50_ms")), spread(total("p95_ms")), spread(total("mean_ms"))]
-        both = {r["scene"] for r in runs[0] if r["mode"] == m and "refresh_p50_ms" in r and "quiet_p50_ms" in r}
+        scheduled = both and any(r["mode"] == m and "refresh_p50_ms" in r for r in runs[0])
         for key in ("refresh_p50_ms", "quiet_p50_ms"):
             row.append(spread([sum(r[key] for r in rows if r["mode"] == m and r["scene"] in both) for rows in runs])
-                       if both else "–")
-        row.append(str(len(both)) if both else "–")
+                       if scheduled else "–")
         out.append(row)
     table(f"GPU ms per step, summed over {scenes} scenes, {len(runs)} run(s)",
-          ["Mode", "p50", "p95", "Mean", "Refresh step p50", "Quiet step p50", "Scenes with both"], out)
+          ["Mode", "Sum of p50", "Sum of p95", "Sum of means", f"Refresh step p50, {len(both)} scenes",
+           f"Quiet step p50, {len(both)} scenes"], out)
 
 
 def setup(logs):
@@ -182,6 +205,7 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     logs = [load(p) for p in sys.argv[1:]]
+    check_scenes(logs)
     names = {r["device"] for rows in logs for r in rows if r["kind"] == "meta"}
     print(f"Device: {', '.join(sorted(names))}")
     for report in (accuracy, streaks, refresh, recovery, timing, setup):

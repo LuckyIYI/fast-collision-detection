@@ -233,12 +233,12 @@ struct Tally {
     long expected = 0, missed = 0, critical = 0, criticalMissed = 0, tied = 0, extra = 0, invalid = 0, dup = 0;
 };
 
-// Missed reference pairs go to `lost` when given. A pair inside the rounding band of the radius, of the
-// crease limit or of the owner's Kth distance counts as tied.
+// Missed reference pairs go to `lost` when given. A pair inside the rounding band of the radius counts as
+// tied, and so does one level with the owner's farthest returned pair when all 8 returned pairs are valid.
 void compare(const std::vector<Index>& own, const std::vector<Index>& tgt, Index count,
              const std::vector<std::vector<Contact>>& all, Index limit, bool edge, float radius, Tally& t,
              std::vector<uint64_t>* lost) {
-    const double r2 = double(radius) * radius, crease = FCD_LOCAL_CREASE_R2;
+    const double r2 = double(radius) * radius;
     std::vector<Index> found(all.size() * kTop, FCD_INVALID_ID);
     std::vector<Index> used(all.size(), 0);
     for (Index i = 0; i < count; ++i) {
@@ -252,10 +252,11 @@ void compare(const std::vector<Index>& own, const std::vector<Index>& tgt, Index
     for (std::size_t o = 0; o < all.size(); ++o) {
         const Index *row = &found[o * kTop], *end = row + used[o];
         double worst = 0;
+        bool valid = true;
         for (const Index* x = row; x != end; ++x) {
             auto it = std::find_if(all[o].begin(), all[o].end(), [&](const Contact& c) { return c.target == *x; });
             if (it != all[o].end()) worst = std::max(worst, it->dist2);
-            else ++t.extra;
+            else { ++t.extra; valid = false; }
         }
         const std::size_t keep = std::min<std::size_t>(kTop, all[o].size());
         for (std::size_t i = 0; i < keep; ++i) {
@@ -264,8 +265,8 @@ void compare(const std::vector<Index>& own, const std::vector<Index>& tgt, Index
             ++t.expected;
             t.critical += critical;
             if (std::find(row, end, c.target) != end) continue;
-            const bool full = end - row == kTop && c.dist2 >= worst * (1 - kRel) - 1e-12;
-            if (full || c.dist2 > r2 * (1 - kRel) || std::abs(c.dist2 - crease) < crease * kRel) { ++t.tied; continue; }
+            const bool level = valid && end - row == kTop && c.dist2 >= worst * (1 - kRel) - 1e-12;
+            if (level || c.dist2 > r2 * (1 - kRel)) { ++t.tied; continue; }
             ++t.missed;
             t.criticalMissed += critical;
             if (lost) lost->push_back(uint64_t(o) << 32 | c.target);
@@ -609,9 +610,12 @@ int main(int argc, char** argv) {
         if (doAccuracy || doCheck) {
             std::vector<Reference> refs;
             for (const auto& f : frames) refs.push_back(makeReference(mesh, f, sc.queryRadius, threads));
-            if (doCheck && i == smallest)
-                std::printf("reference check on %s: %ld pairs identical over %zu poses\n", sc.name.c_str(),
-                            checkReference(sc, mesh, frames, refs), frames.size());
+            if (doCheck && i == smallest) {
+                const long pairs = checkReference(sc, mesh, frames, refs);
+                std::printf("reference check on %s: %ld pairs identical over %zu poses\n", sc.name.c_str(), pairs, frames.size());
+                std::fprintf(gOut, "{\"kind\":\"reference_check\",\"scene\":\"%s\",\"poses\":%zu,\"identical_pairs\":%ld}\n",
+                             sc.name.c_str(), frames.size(), pairs);
+            }
             if (doAccuracy) {
                 std::mt19937 rng(280);
                 std::normal_distribution<float> normal;
