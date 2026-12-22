@@ -344,7 +344,11 @@ __device__ __forceinline__ uint32_t support(const SignedField& f, SignedBox q, u
     const float gz = fmaxf(fmaxf(f.origin.z - q.hi.z, q.lo.z - f.upper.z), 0.f);
     const float dx = gx * gx, dy = gy * gy, dz = gz * gz;
     const float bound = limit * 1.00004f + 1.e-15f;
+#ifdef FCD_EE_BOTH_SIDES
+    if (dx + dy + dz > bound) return 0u;
+#else
     if (dx + dy + dz > bound || (!Faces && f.upper.w <= static_cast<float>(who))) return 0u;
+#endif
     const float rx = sqrtf(fmaxf(0.f, bound - (dy + dz))) + 1.e-8f;
     const float ry = sqrtf(fmaxf(0.f, bound - (dz + dx))) + 1.e-8f;
     const float rz = sqrtf(fmaxf(0.f, bound - (dx + dy))) + 1.e-8f;
