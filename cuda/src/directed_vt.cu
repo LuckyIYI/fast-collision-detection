@@ -2215,10 +2215,11 @@ DirectedVtCudaEngine::DirectedVtCudaEngine(
         return;
     }
 
+    // Init fills the buffers on the default stream, which a nonblocking stream does not wait for.
     const bool ok = (config.backend == FCD_BACKEND_BVH8)
         ? impl->initBvh8(maxVtPairs, config.query_radius)
         : impl->initMeshlet(maxVtPairs, config.query_radius, config.meshlet_high_recall);
-    if (!ok) {
+    if (!ok || !dvtCudaOk(cudaStreamSynchronize(nullptr))) {
         delete impl;
         impl = nullptr;
         return;
@@ -2240,7 +2241,7 @@ void DirectedVtCudaEngine::setBackend(FcdBackend backend) {
     const bool ok = (backend == FCD_BACKEND_BVH8)
         ? impl->initBvh8(maxVtPairs, config.query_radius)
         : impl->initMeshlet(maxVtPairs, config.query_radius, config.meshlet_high_recall);
-    if (!ok) return;
+    if (!ok || !dvtCudaOk(cudaStreamSynchronize(nullptr))) return;
     config.backend = backend;
     if (backend == FCD_BACKEND_MESHLET_KNN) {
         impl->resetMeshlet(impl->stream);
