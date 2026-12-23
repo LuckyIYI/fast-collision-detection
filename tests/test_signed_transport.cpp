@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -231,6 +232,87 @@ struct CutStrip {
     }
 };
 
+// One failed vertex must not hide nearby, entirely finite features in the
+// same broad-phase packet. Test both cold and history-reuse paths.
+void invalidFramePrimitiveIsolation() {
+    Scenario scene{};
+    scene.name = "separated triangle pairs";
+    scene.steps = 1;
+    scene.queryRadius = .0075f;
+    constexpr Index triangles = 64;
+    constexpr Index vertices = 3 * triangles;
+    for (Index face = 0; face < triangles; ++face) {
+        const float x = static_cast<float>(face / 2), z = .001f * (face % 2);
+        scene.restPos.insert(scene.restPos.end(), {x, 0, z, x + .01f, 0, z, x, .01f, z});
+        scene.faces.insert(scene.faces.end(), {3 * face, 3 * face + 1, 3 * face + 2});
+    }
+    scene.makeFrame = [&scene](int) { return scene.restPos; };
+    verify(scene); // The finite baseline also matches the unchanged oracle.
+    using Contact = std::pair<Index, Index>;
+    using ContactSet = std::set<Contact>;
+    FcdConfig config{};
+    fcd_default_config(FCD_BACKEND_SIGNED_TRANSPORT, scene.queryRadius, &config);
+    for (bool reuse : {false, true}) {
+        Handle plan(fcd_create(scene.restPos.data(), vertices, scene.faces.data(), triangles, &config), fcd_destroy);
+        check(plan != nullptr, "invalid-frame fixture build");
+        check(fcd_set_signed_transport_reuse(plan.get(), reuse) == 0, "invalid-frame reuse");
+        const Index ne = fcd_edge_count(plan.get());
+        std::vector<Index> endpoints(2 * ne), vv(4 * vertices), vf(4 * vertices), ea(4 * ne), eb(4 * ne);
+        fcd_get_edges(plan.get(), endpoints.data());
+        auto frame = scene.restPos;
+        auto detect = [&]() {
+            FcdDetectStats stats{};
+            check(fcd_detect(plan.get(), frame.data(), 0.f, vv.data(), vf.data(), ea.data(), eb.data(), &stats) == 0,
+                  "invalid frame must return successfully");
+            ContactSet vt, ee;
+            for (Index j = 0; j < stats.vt_count; ++j) {
+                check(vv[j] < vertices && vf[j] < triangles && vt.emplace(vv[j], vf[j]).second,
+                      "invalid or duplicate vertex/face label");
+            }
+            for (Index j = 0; j < stats.ee_count; ++j) {
+                check(ea[j] < eb[j] && eb[j] < ne && ee.emplace(ea[j], eb[j]).second,
+                      "invalid or duplicate edge label");
+            }
+            return std::make_pair(vt, ee);
+        };
+        const auto baseline = detect();
+        check(baseline.first.size() == vertices && !baseline.second.empty(), "invalid-frame baseline contact count");
+        // Hit the first primitive of a non-first leaf plus nearby and boundary
+        // labels. Exercise all components, both signs of infinity and NaN.
+        for (Index bad : {0u, 47u, 48u, 49u, 95u, 96u, 143u, 144u, 191u}) {
+            for (float invalid : {std::numeric_limits<float>::quiet_NaN(),
+                                  std::numeric_limits<float>::infinity(),
+                                  -std::numeric_limits<float>::infinity()}) {
+                for (Index axis = 0; axis < 3; ++axis) {
+                    frame[3 * bad + axis] = invalid;
+                    auto expected = baseline;
+                    for (auto i = expected.first.begin(); i != expected.first.end();) {
+                        if (i->first == bad || i->second == bad / 3)
+                            i = expected.first.erase(i);
+                        else
+                            ++i;
+                    }
+                    auto damaged = [&](Index edge) {
+                        return endpoints[2 * edge] == bad || endpoints[2 * edge + 1] == bad;
+                    };
+                    for (auto i = expected.second.begin(); i != expected.second.end();) {
+                        if (damaged(i->first) || damaged(i->second))
+                            i = expected.second.erase(i);
+                        else
+                            ++i;
+                    }
+                    const auto actual = detect();
+                    check(actual.first == expected.first, "nonfinite vertex must not hide unrelated VT contacts");
+                    check(actual.second == expected.second, "nonfinite vertex must not hide unrelated EE contacts");
+                    check(detect() == expected, "repeated invalid-frame isolation");
+                    frame[3 * bad + axis] = scene.restPos[3 * bad + axis];
+                    check(detect() == baseline, "valid frame must recover exactly");
+                }
+            }
+        }
+    }
+}
+
 void irregular() {
     Scenario s{};
     s.name = "permuted cut strip";
@@ -297,6 +379,7 @@ int main(int argc, char** argv) {
         basics();
         irregular();
         fan();
+        invalidFramePrimitiveIsolation();
         if (argc == 2 && std::strcmp(argv[1], "--suite") == 0) {
             for (const Scenario& scene : makeScenarios())
                 verify(scene);
