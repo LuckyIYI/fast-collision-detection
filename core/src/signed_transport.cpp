@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -435,7 +436,19 @@ Point low(Point a, Point b) {
 Point high(Point a, Point b) {
     return Point{std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)};
 }
+bool finite(Point p) {
+    return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+}
+bool finite(const Feature& f) {
+    return finite(f.a) && finite(f.b) && finite(f.c);
+}
 Box bounds(const Feature& f, Index id) {
+    // An invalid primitive is unspecified, but its finite neighbours are not.
+    // An empty box is the identity of join(), unlike a NaN or infinite bound.
+    if (!finite(f)) {
+        const float inf = std::numeric_limits<float>::infinity();
+        return Box{{inf, inf, inf}, {-inf, -inf, -inf}, 0};
+    }
     return Box{low(low(f.a, f.b), f.c), high(high(f.a, f.b), f.c), id};
 }
 Box join(Box a, Box b) {
@@ -524,7 +537,7 @@ inline Masks readWord(const Columns<leafWidth>& c, Box q, float limit, Index liv
         const float y = std::fmax(0.f, std::fmax(c.ly[i] - q.hi.y, q.lo.y - c.hy[i]));
         const float z = std::fmax(0.f, std::fmax(c.lz[i] - q.hi.z, q.lo.z - c.hz[i]));
         const float d = x * x + y * y + z * z;
-        const bool legal = Faces || c.last[i] > q.last;
+        const bool legal = c.lx[i] <= c.hx[i] && (Faces || c.last[i] > q.last);
         all |= (static_cast<Word>(legal) & static_cast<Word>(d <= radius2)) << i;
         close |= static_cast<Word>(d <= crease2) << i;
     }
@@ -682,6 +695,8 @@ void recheck(const Channel& c, const std::vector<Primitive>& items, const Featur
         if (seen[j / width].reject & bit)
             continue;
         seen[j / width].reject |= bit;
+        if (!finite(c.geometry[j]))
+            continue;
         batch.slot[batch.size++] = entry;
         if (batch.size == 4U)
             reduce<Faces, true, K>(c, items, q, batch, best);
@@ -705,7 +720,7 @@ void ingestExternalSeeds(const Topology& p, const Channel& c, const std::vector<
         if (origTarget >= n)
             continue;
         const Index j = origToMat[origTarget];
-        if (j >= n)
+        if (j >= n || !finite(c.geometry[j]))
             continue;
         if (!Faces && origTarget <= key.id)
             continue;
@@ -748,6 +763,11 @@ void rowQuery(const Topology& p, const Channel& c, const float* xyz, float r2, f
         const Point a = point(xyz, key.a);
         const Feature q = Faces ? Feature{a, a, a} : c.geometry[i];
         const Box b = bounds(q, key.id);
+        if (b.lo.x > b.hi.x) {
+            if constexpr (Reuse)
+                prior[i] = Previous{};
+            continue;
+        }
         const Directory row = Direct ? Directory{} : p.rows[Faces ? i : nv + i];
         const Index ownerBin = Faces ? 0 : key.id >> c.shift;
         for (Index t = row.begin; t < row.begin + row.count; ++t) {

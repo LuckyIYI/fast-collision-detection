@@ -101,6 +101,13 @@ run fails validation.
   GCC 11.4) at the default 70 W limit. The runs were consecutive, and the GPU
   was idle with no other compute process before each one. No porting fixes
   were needed. The paper's T4 reference column comes from an earlier revision.
+- The H100 group is an independent three-run replication from the pinned
+  revision (`git archive` of `85b612a9297ec6c8bf7c4688f48cd4074d34f036`),
+  built with `scripts/build_cuda.sh` (architecture from `nvidia-smi`, `sm_90`)
+  and run with `fcd-bench-cuda --device-only --json`. It ran in a single-GPU
+  Linux container (Ubuntu 22.04, driver 580.126.16, CUDA 13.1.115) at a 650 W
+  limit. The GPU was idle before the build and the runs were consecutive.
+  No porting fixes were needed.
 - The BVH8 mode called `exact` performs a full traversal at every step.
   The displayed 100.0% hides small disagreements with the CPU reference.
   On 32K Two-Layer Shear, for example, the first M5 run has 99.9856% critical
@@ -120,3 +127,4 @@ run fails validation.
 | [RTX 3090](results/rtx3090) | NVIDIA GeForce RTX 3090 (24 GB, 350 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_86 |
 | [V100](results/v100) | NVIDIA Tesla V100-DGXS-32GB (32 GB, 300 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_70 |
 | [M3](results/m3) | Apple M3 (8 CPU / 10 GPU cores, 24 GB), macOS 27.2, Swift 6.2.3 | Release Metal |
+| [H100](results/h100) | NVIDIA H100 (80 GB HBM3, 650 W), Linux (Ubuntu 22.04 container), CUDA 13.1.115, driver 580.126.16 | CUDA device-only, sm_90 |
