@@ -59,8 +59,10 @@ float edgeEdge2(vec3 p, vec3 u, float a, float invA, vec3 q, vec3 end) {
     vec3 r = p - q, v = end - q;
     float e = squared(v);
     float b = dot(u, v), c = dot(u, r), f = dot(v, r);
-    float denom = fma(a, e, -(b * b));
-    float s = denom > 1.0e-12 * a * e ? clamp(fma(b, f, -(c * e)) / denom, 0.0, 1.0) : 0.0;
+    // Match fcd_edge_dist_sq_bvh: a*e - b*b can round to zero for nearly parallel edges.
+    vec3 n = cross(u, v);
+    float denom = squared(n);
+    float s = denom > 1.0e-12 * a * e ? clamp(dot(cross(v, r), n) / denom, 0.0, 1.0) : 0.0;
     float tNumerator = fma(b, s, f);
     float t = 0.0;
     if (tNumerator <= 0.0) {
