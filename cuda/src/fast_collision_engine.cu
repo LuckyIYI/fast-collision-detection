@@ -7,6 +7,7 @@
 #include "directed_vt.cuh"
 #endif
 #include "meshlet_knn.cuh"
+#include "signed_transport.cuh"
 
 #include <algorithm>
 #include <cassert>
@@ -391,6 +392,11 @@ public:
 
     // Meshlet-kNN state and radius-dependent tables are per detector.
     std::unique_ptr<MeshletKnnCuda> meshletKnn;
+    // Signed Transport workspace (standalone and STNC discovery).
+    std::unique_ptr<SignedTransportCuda> signedTransport;
+    uint32_t* d_signedStInverse = nullptr;
+    uint32_t signedTopK = CAND_STRIDE;
+    int32_t stDiscovery = 0; // 0 = hash, 1 = signed-transport Fast, 2 = signed-transport-exact Exact
 
     std::unique_ptr<StandaloneBuffers> standalone;
     // Pairs the last detectRaw found before clamping to the output capacity.
@@ -491,6 +497,8 @@ public:
         releaseSt();
         releaseBvh();
         releaseGrid();
+        release(d_signedStInverse);
+        signedTransport.reset();
         if (stream) cudaStreamDestroy(stream);
     }
 
@@ -767,8 +775,49 @@ public:
         return resetBvh() && cudaOk(cudaStreamSynchronize(stream));
     }
 
+    bool ensureSignedTransport() {
+        if (signedTransport) return true;
+        std::unique_ptr<SignedTransportCuda> built(new (std::nothrow) SignedTransportCuda);
+        if (!built) return false;
+#ifdef FCD_SPLIT
+        const int bf = external ? 2 : 1;
+        if (!built->init(mesh, d_bodyIds, bf)) return false;
+#else
+        if (!built->init(mesh, nullptr, 0)) return false;
+#endif
+        signedTransport = std::move(built);
+        return true;
+    }
+
+    bool ensureSignedStInverse() {
+        if (d_signedStInverse) return true;
+        if (!stReady) return false;
+        const uint32_t v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount;
+        std::vector<uint32_t> inv(static_cast<size_t>(v) + f + e);
+        auto fillInv = [&](const uint32_t* d_perm, uint32_t n, size_t offset) -> bool {
+            if (!st->stRemap || !d_perm) {
+                for (uint32_t i = 0; i < n; ++i) inv[offset + i] = i;
+                return true;
+            }
+            std::vector<uint32_t> perm(n);
+            if (n > 0 && !cudaOk(cudaMemcpy(perm.data(), d_perm, n * sizeof(uint32_t), cudaMemcpyDeviceToHost)))
+                return false;
+            for (uint32_t i = 0; i < n; ++i) inv[offset + perm[i]] = i;
+            return true;
+        };
+        if (!fillInv(st->d_remapVertPerm, v, 0) ||
+            !fillInv(st->d_remapFacePerm, f, v) ||
+            !fillInv(st->d_remapEdgePerm, e, static_cast<size_t>(v) + f))
+            return false;
+        d_signedStInverse = uploadDevice(inv);
+        return d_signedStInverse != nullptr;
+    }
+
     bool prepareBackend(FcdBackend backend) {
         if (backend == FCD_BACKEND_GRID_HASH || backend == FCD_BACKEND_MESHLET_KNN) return true;
+        if (backend == FCD_BACKEND_SIGNED_TRANSPORT) {
+            return ensureSignedTransport();
+        }
         // The public enum also contains providers without a CUDA workspace.
         // Reject them even when ST-kNN has already been initialized.
         if (backend != FCD_BACKEND_ST_KNN && backend != FCD_BACKEND_BVH8) return false;
@@ -951,6 +1000,9 @@ public:
         if (meshletKnn) {
             ok = cudaOk(meshletKnn->reset(stream)) && ok;
         }
+        if (signedTransport) {
+            ok = cudaOk(signedTransport->reset(stream)) && ok;
+        }
         ok = cudaOk(cudaStreamSynchronize(stream)) && ok;
         stHashStateMayBeSet = false;
         lastStRadius = 0.0f;
@@ -986,6 +1038,15 @@ public:
         const float qR = (queryRadius > 0.0f) ? queryRadius : config.query_radius;
         const uint32_t maxVt = (overrideMaxVt > 0u) ? overrideMaxVt : maxVtPairs;
         const uint32_t maxEe = (overrideMaxEe > 0u) ? overrideMaxEe : maxEePairs;
+
+        if (config.backend == FCD_BACKEND_SIGNED_TRANSPORT) {
+            if (!ensureSignedTransport()) return -1;
+            ++stepCounter;
+            const cudaError_t err = signedTransport->encodeStandalone(
+                targetStream, d_pos, qR, d_vtV, d_vtF, d_ee0, d_ee1,
+                d_counters, maxVt, maxEe, false, signedTopK);
+            return cudaOk(err) ? 1 : -1;
+        }
 
         if (config.backend == FCD_BACKEND_BVH8) {
             const uint32_t stride = std::max<uint32_t>(1u, config.bvh_stride);
@@ -1149,17 +1210,25 @@ public:
             &stU, &pingIdx, &cflCheckInt
         );
         fcd_core_track_st_radius(&lastStRadius, &stU, &cflCheckInt);
-        const bool doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0u;
-        const bool cflCheck = (cflCheckInt != 0);
-        bool forgetBuild = false;
-        if (doHashActive || cflCheck) {
+        const bool signedFast = (stDiscovery == 1);
+        const bool signedExact = (stDiscovery == 2);
+        const bool signedAny = signedFast || signedExact;
+        const bool scheduled = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0u;
+        const bool doHashActive = scheduled && !signedAny;
+        if (signedAny) stU.doHash &= ~FCD_ST_DO_HASH_MASK;
+        const bool cflCheck = (cflCheckInt != 0) && !signedExact;
+        uint32_t forgetBuild = 0u;
+        if (doHashActive || (cflCheck && !signedAny)) {
             stHashStateMayBeSet = true;
         } else if (stHashStateMayBeSet) {
-            forgetBuild = true;
+            forgetBuild = 1u;
             stHashStateMayBeSet = false;
         }
         if (stFastBudget) {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET;
+        }
+        if (signedExact) {
+            stU.doHash |= FCD_ST_FLAG_NO_EMIT;
         }
         assert(stU.hashBuckets == hashBuckets && (hashBuckets & 3u) == 0u);
         assert(((stU.doHash & FCD_ST_FLAG_FAST_BUDGET) != 0u) == stFastBudget);
@@ -1182,8 +1251,28 @@ public:
             remap.edgePerm = st->d_remapEdgePerm;
             remap.pos = d_remapPos;
         }
+
+        bool runCflInStKnn = cflCheck;
+        if (signedFast && (scheduled || cflCheck)) {
+            if (!ensureSignedTransport() || !ensureSignedStInverse()) return -1;
+            int motionSlot = -1;
+            if (!scheduled && cflCheck) {
+                const cudaError_t cflErr = launchStCflCheck(
+                    stU, d_pos, d_stPrevPos4, d_stDoHashFlag, d_counters, d_stLongState, remap, targetStream);
+                if (!cudaOk(cflErr)) return -1;
+                motionSlot = static_cast<int>(stU.detectCount & 1u);
+                runCflInStKnn = false;
+            }
+            const cudaError_t sErr = signedTransport->encodeFastDiscovery(
+                targetStream, d_pos, qR, d_counters, d_stDoHashFlag, motionSlot,
+                vtRevIn, eeRevIn, d_stPrevPos4, d_signedStInverse, CAND_STRIDE);
+            if (!cudaOk(sErr)) return -1;
+            forgetBuild = scheduled ? 2u : 1u;
+            stHashStateMayBeSet = false;
+        }
+
         const cudaError_t err = launchStKnn(
-            stU, cflCheck, forgetBuild, st->canCompactVertAdj8, deviceMesh->ringMore, stFastBudget, st->canHaveFullFan,
+            stU, runCflInStKnn, forgetBuild, st->canCompactVertAdj8, deviceMesh->ringMore, stFastBudget, st->canHaveFullFan,
             d_pos, d_stPrevPos4, d_stDoHashFlag,
             d_stLongState, d_stLongEdgeQueue,
             st->stRemap ? st->d_remapFaces : deviceMesh->d_faces,
@@ -1196,7 +1285,17 @@ public:
             d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
             remap, targetStream
         );
-        return cudaOk(err) ? 1 : -1;
+        if (!cudaOk(err)) return -1;
+        if (signedExact) {
+            if (!ensureSignedTransport() || !ensureSignedStInverse()) return -1;
+            const cudaError_t eErr = signedTransport->encodeExactDiscovery(
+                targetStream, d_pos, qR, d_vtV, d_vtF, d_ee0, d_ee1,
+                d_counters, maxVt, maxEe, false,
+                vtOut, eeOut, d_signedStInverse, st->stRemap,
+                st->d_remapFacePerm, st->d_remapEdgePerm, CAND_STRIDE);
+            return cudaOk(eErr) ? 1 : -1;
+        }
+        return 1;
     }
 
     int32_t detectRaw(
@@ -1409,6 +1508,48 @@ FCD_API void fcd_set_bvh_high_recall(FcdDetector* det, int enabled) {
     det->engine->bvhHighRecall = (enabled != 0);
 }
 
+FCD_API int32_t fcd_set_signed_transport_reuse(FcdDetector* det, int32_t enabled) {
+    if (!det || !det->engine) return -1;
+    auto& e = *det->engine;
+    if (e.config.backend != FCD_BACKEND_SIGNED_TRANSPORT) return -1;
+    fcd::ScopedCudaDevice guard(e.deviceId);
+    if (!guard.ok || !e.ensureSignedTransport()) return -1;
+    return e.signedTransport->setReuse(enabled != 0, e.stream) ? 0 : -1;
+}
+
+FCD_API int32_t fcd_set_st_signed_discovery(FcdDetector* det, int32_t mode) {
+    if (!det || !det->engine || mode < 0 || mode > 2) return -1;
+    auto& e = *det->engine;
+    if (e.config.backend != FCD_BACKEND_ST_KNN) return -1;
+    fcd::ScopedCudaDevice guard(e.deviceId);
+    if (!guard.ok) return -1;
+    if (mode != 0 && (!e.ensureSignedTransport() || !e.ensureSignedStInverse())) return -1;
+    if (e.stDiscovery != mode) {
+        e.lastStRadius = 0.0f;
+        e.stDiscovery = mode;
+    }
+    return 0;
+}
+
+FCD_API int32_t fcd_set_top_k(FcdDetector* det, int32_t topK) {
+    if (!det || !det->engine || (topK != 4 && topK != 8)) return -1;
+    auto& e = *det->engine;
+    const uint32_t k = static_cast<uint32_t>(topK);
+    if (e.config.backend == FCD_BACKEND_ST_KNN) {
+        return (k == fcd::CAND_STRIDE) ? 0 : -1;
+    }
+    if (e.config.backend != FCD_BACKEND_SIGNED_TRANSPORT) {
+        return (k == 4u) ? 0 : -1;
+    }
+    e.signedTopK = k;
+    const uint32_t resolvedK = std::max(k, fcd_core_resolve_bvh_top_k(e.config.bvh_stride, 0u));
+    e.maxVtPairs = fcd_core_resolve_max_pairs(e.mesh.vertexCount, e.config.max_vt_pairs, resolvedK);
+    e.maxEePairs = fcd_core_resolve_max_pairs(e.mesh.edgeCount, e.config.max_ee_pairs, resolvedK);
+    e.standalone.reset();
+    if (e.signedTransport) (void)e.signedTransport->reset(e.stream);
+    return 0;
+}
+
 FCD_API void fcd_reset(FcdDetector* det) {
     if (!det) return;
     if (det->engine) {
@@ -1591,6 +1732,25 @@ FCD_TEST_API int32_t fcd_test_seed_ee_history(
     if (cudaDeviceSynchronize() != cudaSuccess ||
         cudaMemcpy(e.d_eeCandA, prev, bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
         cudaMemcpy(e.d_eeCandB, older, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return -1;
+    e.stDetectCount = 2u;
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+// Seed the two VT histories so that the next detection is step 2. Other state stays as the last detection left it.
+FCD_TEST_API int32_t fcd_test_seed_vt_history(
+    FcdDetector* det, const uint32_t* prev, const uint32_t* older, uint32_t count
+) {
+    if (!det || !det->engine || !prev || !older) return -1;
+    auto& e = *det->engine;
+    if (!e.st || e.st->stRemap || !e.d_vtCandA || !e.d_vtCandB || count != e.mesh.vertexCount) return -1;
+#if FCD_ST_KNN_SLOTS == 8
+    const size_t bytes = static_cast<size_t>(count) * 8u * sizeof(uint32_t);
+    if (cudaDeviceSynchronize() != cudaSuccess ||
+        cudaMemcpy(e.d_vtCandA, prev, bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(e.d_vtCandB, older, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return -1;
     e.stDetectCount = 2u;
     return 0;
 #else

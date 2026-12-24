@@ -245,7 +245,9 @@ bool compile(Topology& p, const Incidence& ring, const Incidence& faces, const I
         const Primitive edge = p.edges[i];
         row.collect(edge.a, edges, ring);
         row.collect(edge.b, edges, ring);
+#ifndef FCD_EE_BOTH_SIDES
         prefix[i >> 5] |= 1U << (i & 31U);
+#endif
         if (p.blocks.size() + row.active.size() > limit)
             return false;
         row.commit(p, nv + i, prefix);

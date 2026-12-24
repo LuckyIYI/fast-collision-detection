@@ -105,10 +105,12 @@ nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
     core/src/collision_mesh.cpp \
     core/src/fcd_core.cpp \
     core/src/meshlet_build.cpp \
+    core/src/signed_transport.cpp \
     cuda/src/st_knn.cu \
     cuda/src/bvh8.cu \
     cuda/src/grid_hash.cu \
     cuda/src/meshlet_knn.cu \
+    cuda/src/signed_transport.cu \
     cuda/src/directed_vt.cu \
     cuda/src/fast_collision_engine.cu \
     "${EXTRA_SOURCES[@]}" \

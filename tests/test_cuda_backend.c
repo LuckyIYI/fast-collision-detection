@@ -47,6 +47,5 @@ static int check_rejection(FcdBackend unsupported) {
 int main(void) {
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) return 77;
-    if (check_rejection(FCD_BACKEND_SIGNED_TRANSPORT)) return 1;
     return check_rejection((FcdBackend)5);
 }

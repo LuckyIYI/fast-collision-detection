@@ -125,10 +125,21 @@ struct StRemapBuffers {
     float* pos = nullptr;                 // [V * 3]
 };
 
+cudaError_t launchStCflCheck(
+    const StCudaParams& params,
+    const float* d_pos,
+    float4* d_stPrevPos4,
+    uint32_t* d_stDoHashFlag,
+    uint32_t* d_pairCounts,
+    uint32_t* d_stLongState,
+    const StRemapBuffers& remap,
+    cudaStream_t stream
+);
+
 cudaError_t launchStKnn(
     const StCudaParams& params,
     bool cflCheck,
-    bool forgetBuild,
+    uint32_t forgetBuild,  // 0 = keep, 1 = drop the stored hash, 2 = also a scheduled signed refresh
     bool compactAdj,
     bool ringMore,
     bool fastMode,
