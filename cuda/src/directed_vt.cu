@@ -1868,7 +1868,7 @@ struct DvtStandaloneBuffers {
         d_queryXyz = dvtAllocDevice<float>(totalQueries * 3u);
         d_vtQ = dvtAllocDevice<uint32_t>(maxVt);
         d_vtF = dvtAllocDevice<uint32_t>(maxVt);
-        d_counts = dvtAllocZeroDevice<uint32_t>(16u);
+        d_counts = dvtAllocDevice<uint32_t>(16u); // every search zeroes the counters itself
         if (!d_targetXyz || !d_queryXyz || !d_vtQ || !d_vtF || !d_counts) return false;
         if (!dvtCudaOk(cudaHostAlloc(&h_targetXyz, std::max<size_t>(16u, totalTargetVerts * 3u * sizeof(float)), cudaHostAllocDefault)) ||
             !dvtCudaOk(cudaHostAlloc(&h_queryXyz,  std::max<size_t>(16u, totalQueries * 3u * sizeof(float)),     cudaHostAllocDefault)) ||
@@ -2215,10 +2215,11 @@ DirectedVtCudaEngine::DirectedVtCudaEngine(
         return;
     }
 
+    // Init fills the buffers on the default stream, which a nonblocking stream does not wait for.
     const bool ok = (config.backend == FCD_BACKEND_BVH8)
         ? impl->initBvh8(maxVtPairs, config.query_radius)
         : impl->initMeshlet(maxVtPairs, config.query_radius, config.meshlet_high_recall);
-    if (!ok) {
+    if (!ok || !dvtCudaOk(cudaStreamSynchronize(nullptr))) {
         delete impl;
         impl = nullptr;
         return;
@@ -2240,7 +2241,7 @@ void DirectedVtCudaEngine::setBackend(FcdBackend backend) {
     const bool ok = (backend == FCD_BACKEND_BVH8)
         ? impl->initBvh8(maxVtPairs, config.query_radius)
         : impl->initMeshlet(maxVtPairs, config.query_radius, config.meshlet_high_recall);
-    if (!ok) return;
+    if (!ok || !dvtCudaOk(cudaStreamSynchronize(nullptr))) return;
     config.backend = backend;
     if (backend == FCD_BACKEND_MESHLET_KNN) {
         impl->resetMeshlet(impl->stream);

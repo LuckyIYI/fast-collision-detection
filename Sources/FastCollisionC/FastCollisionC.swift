@@ -262,6 +262,9 @@ public func fcd_set_top_k(_ ptr: UnsafeMutableRawPointer?, _ topK: Int32) -> Int
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     guard case .general(let engine) = box.kind else { return -1 }
     let k = Int(topK)
+    if k == 8 && (engine.config.backend == .bvh8 || engine.config.backend == .gridHash) {
+        return -1
+    }
     if engine.config.resolvedStTopK == k && engine.config.resolvedSignedTopK == k {
         return 0
     }

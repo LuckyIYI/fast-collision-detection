@@ -69,6 +69,9 @@ public struct CollisionConfig {
     /// Also sets standalone Signed Transport Top-K when `signedTransportTopK == 0`.
     public var stTopK: Int
     /// Standalone Signed Transport Top-K (0 = inherit `stTopK`, or explicitly 4 or 8).
+    /// Fixed at engine creation (pair capacities and shader specialization are allocated once);
+    /// mutating this property on a live `FastCollisionEngine` does not change K—use `fcd_set_top_k`
+    /// or create a new engine instead.
     public var signedTransportTopK: Int
     /// Optional per-body candidate filter (`.all` by default).
     public var bodyFilter: CollisionBodyFilter

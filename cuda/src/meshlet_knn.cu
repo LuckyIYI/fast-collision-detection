@@ -3057,7 +3057,8 @@ MeshletKnnCuda::MeshletKnnCuda(
     }
 
     if (valid) {
-        valid = (reset(initStream) == cudaSuccess);
+        // The buffers above were filled on the default stream, which a nonblocking initStream does not wait for.
+        valid = cudaStreamSynchronize(nullptr) == cudaSuccess && reset(initStream) == cudaSuccess;
     }
 }
 
