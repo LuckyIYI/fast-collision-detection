@@ -13,12 +13,15 @@
 struct FcdDetector {
     fcd::SignedTransport transport;
     std::vector<uint32_t> edges;
+    uint32_t vertexCount;
+    uint32_t explicitMaxVT, explicitMaxEE;
     uint32_t maxVT, maxEE;
     uint32_t foundVT = 0, foundEE = 0;
     float radius;
 
     FcdDetector(fcd::CollisionMesh& mesh, const FcdConfig& config)
-        : transport(mesh), edges(std::move(mesh.edges)),
+        : transport(mesh), edges(std::move(mesh.edges)), vertexCount(mesh.vertexCount),
+          explicitMaxVT(config.max_vt_pairs), explicitMaxEE(config.max_ee_pairs),
           maxVT(fcd_core_resolve_max_pairs(mesh.vertexCount, config.max_vt_pairs, FCD_CAND_K)),
           maxEE(fcd_core_resolve_max_pairs(mesh.edgeCount, config.max_ee_pairs, FCD_CAND_K)),
           radius(fcd_core_resolve_query_radius(config.query_radius)) {}
@@ -69,6 +72,21 @@ int32_t fcd_set_signed_transport_reuse(FcdDetector* det, int32_t enabled) {
     if (!det || !(*det).transport.setReuse(enabled != 0))
         return -1;
     return 0;
+}
+
+int32_t fcd_set_top_k(FcdDetector* det, int32_t topK) {
+    if (!det || (topK != 4 && topK != 8))
+        return -1;
+    const uint32_t k = static_cast<uint32_t>(topK);
+    if (!(*det).transport.setTopK(k))
+        return -1;
+    (*det).maxVT = fcd_core_resolve_max_pairs((*det).vertexCount, (*det).explicitMaxVT, k);
+    (*det).maxEE = fcd_core_resolve_max_pairs(static_cast<uint32_t>((*det).edges.size() / 2), (*det).explicitMaxEE, k);
+    return 0;
+}
+
+int32_t fcd_set_st_signed_discovery(FcdDetector*, int32_t) {
+    return -1;
 }
 
 void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* vt, uint32_t* ee) {

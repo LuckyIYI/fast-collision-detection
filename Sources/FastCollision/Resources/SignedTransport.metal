@@ -62,9 +62,8 @@ inline Projection edgeEdge(Vec a, Vec b, Vec c, Vec d) {
     const Real scale = directionScale(raw);
     const Vec n = raw * scale;
     const Real area = dot(n, n);
-    // The parameter numerators need the same compensated determinants as
-    // the normal. Cancellation can place a line intersection inside both
-    // segments even when their nearest endpoints are far apart.
+    // Compensated determinants for parameter numerators prevent false interior
+    // projections on nearly parallel separated coplanar edges (#278).
     const Real s = dot(normal(w, v), n) * scale, t = dot(normal(w, u), n) * scale;
     const bool high = t > area;
     const bool clipped = t < 0 || high || area == 0;
@@ -154,11 +153,20 @@ struct Field {
 };
 static_assert(sizeof(Field) == 944, "signed field layout");
 
+#ifndef SIGNED_K
+#define SIGNED_K 4
+#endif
+#ifndef SIGNED_MODE
+#define SIGNED_MODE 0 // 0 = standalone, 1 = STNC Fast discovery, 2 = STNC Exact
+#endif
+
 struct Params {
     uint nv, nt, ne, leafT, leafE, bandsT, bandsE, outerT;
     uint outerE, preserve, capacityT, capacityE;
     float radius;
-    uint reuse; // 0 disabled, 1 write only after reset, 2 recheck and write
+    uint reuse;   // 0 disabled, 1 write only after reset, 2 recheck and write
+    uint stRemap; // 0 = identity STNC order, 1 = use stFacePerm / stEdgePerm
+    uint pad0;
 };
 
 struct Box { float3 lo, hi; };
@@ -318,17 +326,75 @@ inline bool nearRing(uint v, uint3 target, device const uint2* rows, device cons
 #endif
 
 struct Best {
-    uint4 indices;
-    float4 distances;
+    uint indices[SIGNED_K];
+    uint origIds[SIGNED_K];
+    float distances[SIGNED_K];
+    float radius2;
     float limit;
+    uint worstOrig;
+    uint worstSlot;
+
+    inline void init(float r2) {
+        radius2 = r2;
+        limit = r2;
+        worstOrig = FCD_INVALID_ID;
+        worstSlot = 0u;
+        #pragma unroll
+        for (uint i = 0; i < SIGNED_K; ++i) {
+            indices[i] = FCD_INVALID_ID;
+            origIds[i] = FCD_INVALID_ID;
+            distances[i] = r2;
+        }
+    }
+
+    inline bool qualifies(float d2, uint origId) const {
+        if (!(d2 < radius2)) return false;
+        return d2 < limit || (d2 == limit && origId < worstOrig);
+    }
+
+    inline void record(uint target, uint origId, float d2) {
+        if (!qualifies(d2, origId)) return;
+        indices[worstSlot] = target;
+        origIds[worstSlot] = origId;
+        distances[worstSlot] = d2;
+        uint ws = 0u;
+        float wd = distances[0];
+        uint wo = origIds[0];
+        #pragma unroll
+        for (uint i = 1; i < SIGNED_K; ++i) {
+            if (distances[i] > wd || (distances[i] == wd && origIds[i] > wo)) {
+                ws = i;
+                wd = distances[i];
+                wo = origIds[i];
+            }
+        }
+        worstSlot = ws;
+        limit = wd;
+        worstOrig = wo;
+    }
 };
-inline void record(thread Best& best, uint target, float d2) {
-    const float4 a = best.distances;
-    const uint slot = a.x == best.limit ? 0u : a.y == best.limit ? 1u : a.z == best.limit ? 2u : 3u;
-    best.indices[slot] = target;
-    best.distances[slot] = d2;
-    best.limit = max(max(best.distances.x,best.distances.y),max(best.distances.z,best.distances.w));
+
+#if !DIRECT_RING
+// Query the sorted per-owner exclusion/crease block row for a single target material index.
+// Returns 0 = eligible non-local, 1 = eligible local crease, 2 = excluded (incident / earlier edge).
+inline uint classifyRowBlock(uint matIdx, uint rowBegin, uint rowCount, device const packed_uint3* blocks) {
+    const uint pkt = matIdx >> 5u;
+    const uint bit = 1u << (matIdx & 31u);
+    uint lo = 0u, hi = rowCount;
+    while (lo < hi) {
+        const uint mid = (lo + hi) >> 1u;
+        const uint mp = blocks[rowBegin + mid].x;
+        if (mp < pkt) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo < rowCount && blocks[rowBegin + lo].x == pkt) {
+        const uint3 blk = uint3(blocks[rowBegin + lo]);
+        if (blk.y & bit) return 2u;
+        if (blk.z & bit) return 1u;
+    }
+    return 0u;
 }
+#endif
 
 template<bool Faces>
 inline Geometry loadTarget(device const Geometry* geometry, uint j) {
@@ -344,7 +410,9 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
                     device const Field* bands, device const uint* order, device const uint2* rows,
                     device const packed_uint3* blocks, device uint* firstID, device uint* secondID,
                     device const Field* outer, device const uint* bodies, uint i,
-                    uint4 prior, thread uint4& next) {
+                    const thread uint* prior, uint priorCount, bool priorIsRawOrig,
+                    device const uint* origToMat, thread uint* nextOut) {
+    constexpr uint tag = 1u << 31;
     uint4 who;
     float3 a, b;
     if (Faces) {
@@ -363,30 +431,71 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
         a = edge.a.xyz;
         b = edge.b.xyz;
     }
+    const uint nItems = Faces ? p.nt : p.ne;
     const Box q = {min(a,b),max(a,b)};
     const float radius2 = p.radius * p.radius;
-    Best best{uint4(FCD_INVALID_ID),float4(radius2),radius2};
+    Best best;
+    best.init(radius2);
 #if !DIRECT_RING
     const uint2 row = rows[Faces ? i : p.nv + i];
     uint cursor = row.x;
     const uint end = row.x + row.y;
 #endif
-    // The tag belongs to the immutable one-ring relation. The distance
-    // and the rank of every retained label are recomputed at this pose.
-    constexpr uint tag = 1u << 31;
-    const uint4 indices = prior & ~tag;
-    if (p.reuse == 2u) {
-        for (uint j = 0; j < 4 && prior[j] != FCD_INVALID_ID; ++j) {
-            const Geometry other = loadTarget<Faces>(geometry, indices[j]);
-            const float d2 = Faces ? metric<true>(a,other.a.xyz,other.b.xyz,other.c.xyz)
-                                   : metric<false>(a,b,other.a.xyz,other.b.xyz);
-            const bool close = (prior[j] & tag) != 0;
-            if (other.b.w != 0.f && d2 < best.limit && (!close || d2 < FCD_LOCAL_CREASE_R2))
-                record(best,prior[j],d2);
+    uint seedMat[SIGNED_K];
+    uint seedCount = 0u;
+    for (uint s = 0u; s < priorCount; ++s) {
+        const uint raw = prior[s];
+        if (raw == FCD_INVALID_ID) continue;
+        uint j = 0u;
+        bool close = false;
+        if (priorIsRawOrig) {
+            if (raw >= nItems) continue;
+            if (!Faces && raw <= who.w) continue;
+            j = origToMat[raw];
+            if (j >= nItems) continue;
+            // Deduplicate seeds before evaluating so duplicate seeds are never counted twice.
+            bool dup = false;
+            for (uint u = 0u; u < seedCount; ++u) {
+                if (seedMat[u] == j) { dup = true; break; }
+            }
+            if (dup) continue;
+#if DIRECT_RING
+            const uint3 target = items[j].xyz;
+            if (any(target == who.x) || any(target == who.y)) continue;
+#if SIGNED_BODY == 1
+            if (bodies[who.x] != bodies[target.x]) continue;
+#elif SIGNED_BODY == 2
+            if (bodies[who.x] == bodies[target.x]) continue;
+#endif
+            close = nearRing(who.x, target, rows, blocks) || (!Faces && nearRing(who.y, target, rows, blocks));
+#else
+#if SIGNED_BODY == 1
+            if (bodies[who.x] != bodies[items[j].x]) continue;
+#elif SIGNED_BODY == 2
+            if (bodies[who.x] == bodies[items[j].x]) continue;
+#endif
+            const uint cls = classifyRowBlock(j, row.x, row.y, blocks);
+            if (cls == 2u) continue;
+            close = (cls == 1u);
+#endif
+        } else {
+            j = raw & ~tag;
+            close = (raw & tag) != 0u;
+            bool dup = false;
+            for (uint u = 0u; u < seedCount; ++u) {
+                if (seedMat[u] == j) { dup = true; break; }
+            }
+            if (dup) continue;
         }
+        seedMat[seedCount++] = j;
+        const Geometry other = loadTarget<Faces>(geometry, j);
+        if (other.b.w == 0.f) continue;
+        const float d2 = Faces ? metric<true>(a,other.a.xyz,other.b.xyz,other.c.xyz)
+                               : metric<false>(a,b,other.a.xyz,other.b.xyz);
+        if ((!close || d2 < FCD_LOCAL_CREASE_R2))
+            best.record(j | (close ? tag : 0u), items[j].w, d2);
     }
-    const uint4 packets = indices >> 5u;
-    const uint4 flags = uint4(1u) << (indices & 31u);
+
     const uint layers = Faces ? p.outerT : p.outerE;
     for (uint h = 0; h < layers; ++h) {
         uint parents = support<Faces>(outer[h],q,who.w,best.limit);
@@ -399,9 +508,12 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
             if (!members && cells) {
                 k = g*32 + take(cells);
                 members = support<Faces>(fine[k],q,who.w,best.limit);
-                if (p.reuse == 2u) {
-                    const uint4 taken = select(uint4(0),flags,packets == k);
-                    members &= ~(taken.x | taken.y | taken.z | taken.w);
+                if (seedCount > 0u) {
+                    uint taken = 0u;
+                    for (uint u = 0u; u < seedCount; ++u) {
+                        if ((seedMat[u] >> 5u) == k) taken |= (1u << (seedMat[u] & 31u));
+                    }
+                    members &= ~taken;
                 }
 #if !DIRECT_RING
                 // Both the support masks and the static row advance in
@@ -422,7 +534,8 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
                 const uint lane = take(members);
                 const uint j = k*32 + lane;
                 const Geometry other = loadTarget<Faces>(geometry,j);
-                if (!Faces && as_type<uint>(other.a.w) <= who.w) continue;
+                const uint targetOrig = as_type<uint>(other.a.w);
+                if (!Faces && targetOrig <= who.w) continue;
 #if DIRECT_RING
                 const uint3 target = items[j].xyz;
                 if (any(target == who.x) || any(target == who.y)) continue;
@@ -434,33 +547,42 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
 #endif
                 const float d2 = Faces ? metric<true>(a,other.a.xyz,other.b.xyz,other.c.xyz)
                                        : metric<false>(a,b,other.a.xyz,other.b.xyz);
-                if (!(d2 < best.limit)) continue;
+                if (!best.qualifies(d2, targetOrig)) continue;
 #if DIRECT_RING
                 const bool local = nearRing(who.x,target,rows,blocks) || (!Faces && nearRing(who.y,target,rows,blocks));
 #else
                 const bool local = (creases & (1u << lane)) != 0;
 #endif
-                if (!local || d2 < FCD_LOCAL_CREASE_R2) record(best,j | (local ? tag : 0u),d2);
+                if (!local || d2 < FCD_LOCAL_CREASE_R2) best.record(j | (local ? tag : 0u), targetOrig, d2);
             }
         }
     }
-    next = best.indices;
-#if SIGNED_DISCOVERY
-    // Return the material labels to the STNC seed writer, without emitting pairs.
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) nextOut[s] = best.indices[s];
+#if SIGNED_MODE == 1
+    // Fast discovery returns material labels to signedSeeds without emitting pairs.
     return;
 #else
-    const uint n = uint(dot(float4(best.indices != uint4(FCD_INVALID_ID)),float4(1.f)));
-    if (n == 0) return;
-    const uint first = atomic_fetch_add_explicit(counts,n,memory_order_relaxed);
+    uint n = 0u;
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) n += uint(best.indices[s] != FCD_INVALID_ID);
+    if (n == 0u) return;
+    const uint first = atomic_fetch_add_explicit(counts, n, memory_order_relaxed);
     const uint capacity = Faces ? p.capacityT : p.capacityE;
-    for (uint j = 0; j < n && first+j < capacity; ++j) {
-        firstID[first+j] = who.w;
-        secondID[first+j] = items[best.indices[j] & ~tag].w;
+    uint written = 0u;
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) {
+        if (best.indices[s] == FCD_INVALID_ID) continue;
+        if (first + written < capacity) {
+            firstID[first + written] = who.w;
+            secondID[first + written] = best.origIds[s];
+        }
+        ++written;
     }
 #endif
 }
 
-#if SIGNED_DISCOVERY
+#if SIGNED_MODE == 1
 // Four indirect grids: leaf bounds, two reductions, then seed queries.
 // The preceding STNC motion check publishes one flag for the whole scene.
 kernel void signedSchedule(device const uint* flags [[buffer(0)]],
@@ -480,8 +602,8 @@ kernel void signedSeeds(constant Params& p [[buffer(0)]],
                         device const uint* order [[buffer(7)]],
                         device const uint2* rows [[buffer(8)]],
                         device const packed_uint3* blocks [[buffer(9)]],
-                        device uint4* vtHints [[buffer(10)]],
-                        device uint4* eeHints [[buffer(11)]],
+                        device uint* vtHints [[buffer(10)]],
+                        device uint* eeHints [[buffer(11)]],
                         device float4* reference [[buffer(12)]],
                         device const uint* inverse [[buffer(13)]],
                         device const Field* outer [[buffer(14)]],
@@ -490,30 +612,97 @@ kernel void signedSeeds(constant Params& p [[buffer(0)]],
     if (tid >= p.nv + p.ne) return;
     const bool face = tid < p.nv;
     const uint i = face ? tid : tid - p.nv;
-    uint4 labels(FCD_INVALID_ID);
+    uint labels[SIGNED_K];
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) labels[s] = FCD_INVALID_ID;
     if (face)
         resolve<true>(p,xyz,items,geometry,fine,nullptr,bands,order,rows,blocks,nullptr,nullptr,
-                      outer,bodies,i,uint4(FCD_INVALID_ID),labels);
+                      outer,bodies,i,nullptr,0u,false,nullptr,labels);
     else
         resolve<false>(p,xyz,items,geometry,fine,nullptr,bands,order,rows,blocks,nullptr,nullptr,
-                       outer,bodies,i,uint4(FCD_INVALID_ID),labels);
+                       outer,bodies,i,nullptr,0u,false,nullptr,labels);
 
-    // Signed order -> original IDs -> STNC order. The high bit tags a local
-    // crease in Signed Transport and is never part of the target index.
+    // Signed order -> original IDs -> STNC order. Writes all K fresh hits per owner.
     const uint owner = face ? order[i] : items[p.nt + i].w;
     const uint edgeBase = p.nv + p.nt;
-    const uint dst = inverse[(face ? 0 : edgeBase) + owner];
-    uint4 hints(FCD_INVALID_ID);
-    for (uint j = 0; j < 4; ++j) {
-        if (labels[j] == FCD_INVALID_ID) continue;
-        const uint target = items[(face ? 0 : p.nt) + (labels[j] & 0x7fffffffu)].w;
-        hints[j] = inverse[(face ? p.nv : edgeBase) + target];
+    const uint dst = inverse[(face ? 0u : edgeBase) + owner];
+    device uint* outHints = (face ? vtHints : eeHints) + dst * SIGNED_K;
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) {
+        if (labels[s] == FCD_INVALID_ID) {
+            outHints[s] = FCD_INVALID_ID;
+        } else {
+            const uint target = items[(face ? 0u : p.nt) + (labels[s] & 0x7fffffffu)].w;
+            outHints[s] = inverse[(face ? p.nv : edgeBase) + target];
+        }
     }
     if (face) {
-        vtHints[dst] = hints;
         reference[dst] = float4(float3(xyz[owner]), 0.f);
-    } else {
-        eeHints[dst] = hints;
+    }
+}
+#elif SIGNED_MODE == 2
+kernel void signedExact(constant Params& p [[buffer(0)]],
+                        device const packed_float3* xyz [[buffer(1)]],
+                        device const uint4* items [[buffer(2)]],
+                        device const Geometry* geometry [[buffer(3)]],
+                        device const Field* fine [[buffer(4)]],
+                        device atomic_uint* count [[buffer(5)]],
+                        device const Field* bands [[buffer(6)]],
+                        device const uint* order [[buffer(7)]],
+                        device const uint2* rows [[buffer(8)]],
+                        device const packed_uint3* blocks [[buffer(9)]],
+                        device uint* vtV [[buffer(10)]], device uint* vtF [[buffer(11)]],
+                        device uint* ee0 [[buffer(12)]], device uint* ee1 [[buffer(13)]],
+                        device const Field* outer [[buffer(14)]], device const uint* bodies [[buffer(15)]],
+                        device uint* stVtCand [[buffer(17)]],
+                        device uint* stEeCand [[buffer(18)]],
+                        device const uint* inverse [[buffer(19)]],
+                        device const uint* origToMat [[buffer(20)]],
+                        device const uint* stFacePerm [[buffer(21)]],
+                        device const uint* stEdgePerm [[buffer(22)]],
+                        uint tid [[thread_position_in_grid]]) {
+    if (tid >= p.nv + p.ne) return;
+    const bool face = tid < p.nv;
+    const uint i = face ? tid : tid - p.nv;
+    const uint ownerOrig = face ? order[i] : items[p.nt + i].w;
+    const uint edgeBase = p.nv + p.nt;
+    const uint stOwner = inverse[(face ? 0u : edgeBase) + ownerOrig];
+    device uint* stRow = (face ? stVtCand : stEeCand) + stOwner * SIGNED_K;
+    const uint nTargets = face ? p.nt : p.ne;
+
+    // Gather STNC proposals and map to original target IDs.
+    uint seeds[SIGNED_K];
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) {
+        const uint stTarget = stRow[s];
+        if (stTarget >= nTargets) {
+            seeds[s] = FCD_INVALID_ID;
+        } else if (p.stRemap != 0u) {
+            seeds[s] = face ? stFacePerm[stTarget] : stEdgePerm[stTarget];
+        } else {
+            seeds[s] = stTarget;
+        }
+    }
+
+    uint next[SIGNED_K];
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) next[s] = FCD_INVALID_ID;
+    if (face)
+        resolve<true>(p,xyz,items,geometry,fine,count,bands,order,rows,blocks,vtV,vtF,
+                      outer,bodies,i,seeds,SIGNED_K,true,origToMat,next);
+    else
+        resolve<false>(p,xyz,items,geometry,fine,count+1,bands,order,rows,blocks,ee0,ee1,
+                       outer,bodies,i,seeds,SIGNED_K,true,origToMat + p.nt,next);
+
+    // Feed exact traversal winners directly back into STNC (mapped to STNC order).
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) {
+        if (next[s] == FCD_INVALID_ID) {
+            stRow[s] = FCD_INVALID_ID;
+        } else {
+            const uint targetOrig = items[(face ? 0u : p.nt) + (next[s] & 0x7fffffffu)].w;
+            stRow[s] = inverse[(face ? p.nv : edgeBase) + targetOrig];
+        }
     }
 }
 #else
@@ -530,14 +719,26 @@ kernel void signedQuery(constant Params& p [[buffer(0)]],
                         device uint* vtV [[buffer(10)]], device uint* vtF [[buffer(11)]],
                         device uint* ee0 [[buffer(12)]], device uint* ee1 [[buffer(13)]],
                         device const Field* outer [[buffer(14)]], device const uint* bodies [[buffer(15)]],
-                        device uint4* retained [[buffer(17)]],
+                        device uint* retained [[buffer(17)]],
                         uint tid [[thread_position_in_grid]]) {
-    const uint4 prior = p.reuse == 2u ? retained[tid] : uint4(FCD_INVALID_ID);
-    uint4 next = uint4(FCD_INVALID_ID);
+    if (tid >= p.nv + p.ne) return;
+    uint prior[SIGNED_K];
+    uint next[SIGNED_K];
+    #pragma unroll
+    for (uint s = 0; s < SIGNED_K; ++s) {
+        prior[s] = (p.reuse == 2u) ? retained[tid * SIGNED_K + s] : FCD_INVALID_ID;
+        next[s] = FCD_INVALID_ID;
+    }
+    const uint priorCount = (p.reuse == 2u) ? SIGNED_K : 0u;
     if (tid < p.nv)
-        resolve<true>(p,xyz,items,geometry,fine,count,bands,order,rows,blocks,vtV,vtF,outer,bodies,tid,prior,next);
+        resolve<true>(p,xyz,items,geometry,fine,count,bands,order,rows,blocks,vtV,vtF,
+                      outer,bodies,tid,prior,priorCount,false,nullptr,next);
     else
-        resolve<false>(p,xyz,items,geometry,fine,count+1,bands,order,rows,blocks,ee0,ee1,outer,bodies,tid-p.nv,prior,next);
-    if (p.reuse != 0u) retained[tid] = next;
+        resolve<false>(p,xyz,items,geometry,fine,count+1,bands,order,rows,blocks,ee0,ee1,
+                       outer,bodies,tid-p.nv,prior,priorCount,false,nullptr,next);
+    if (p.reuse != 0u) {
+        #pragma unroll
+        for (uint s = 0; s < SIGNED_K; ++s) retained[tid * SIGNED_K + s] = next[s];
+    }
 }
 #endif

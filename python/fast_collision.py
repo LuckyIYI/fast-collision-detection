@@ -133,6 +133,9 @@ def _get_lib(cpu: bool = False) -> ctypes.CDLL:
             lib.fcd_set_st_signed_discovery.argtypes = [ctypes.c_void_p, ctypes.c_int32]
             lib.fcd_set_st_signed_discovery.restype = ctypes.c_int32
 
+        if hasattr(lib, "fcd_set_top_k"):
+            lib.fcd_set_top_k.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.fcd_set_top_k.restype = ctypes.c_int32
         if hasattr(lib, "fcd_set_signed_transport_reuse"):
             lib.fcd_set_signed_transport_reuse.argtypes = [ctypes.c_void_p, ctypes.c_int32]
             lib.fcd_set_signed_transport_reuse.restype = ctypes.c_int32
@@ -202,13 +205,16 @@ class CollisionDetector:
         meshlet_high_recall: bool = False,
         bvh_high_recall: bool = False,
         signed_transport_reuse: bool = False,
-        st_discovery: Literal["hash", "signed-transport"] = "hash",
+        st_discovery: Literal["hash", "signed-transport", "signed-transport-exact"] = "hash",
+        top_k: int = 4,
     ):
         b_id = BACKEND_MAP[backend.lower()]
-        if st_discovery not in ("hash", "signed-transport"):
-            raise ValueError("st_discovery must be hash or signed-transport")
-        if st_discovery == "signed-transport" and b_id != BACKEND_MAP["st-knn"]:
+        if st_discovery not in ("hash", "signed-transport", "signed-transport-exact"):
+            raise ValueError("st_discovery must be 'hash', 'signed-transport', or 'signed-transport-exact'")
+        if st_discovery != "hash" and b_id != BACKEND_MAP["st-knn"]:
             raise ValueError("Signed Transport discovery requires backend='st-knn'")
+        if top_k not in (4, 8):
+            raise ValueError("top_k must be 4 or 8")
         if signed_transport_reuse and b_id != BACKEND_MAP["signed-transport"]:
             raise ValueError("signed_transport_reuse requires a Signed Transport backend")
         self._cpu = _cpu_backend(backend)
@@ -243,7 +249,14 @@ class CollisionDetector:
                 "or a NaN / infinite rest position)."
             )
         self._handle = handle
-        if st_discovery == "signed-transport":
+        if top_k != 4:
+            try:
+                if not hasattr(self._lib, "fcd_set_top_k") or self._lib.fcd_set_top_k(self._handle, int(top_k)) != 0:
+                    raise RuntimeError(f"Loaded FastCollision library does not support top_k={top_k} for this backend")
+            except Exception:
+                self.close()
+                raise
+        if st_discovery != "hash":
             try:
                 self.set_st_discovery(st_discovery)
             except Exception:
@@ -287,14 +300,15 @@ class CollisionDetector:
         if backend_id == BACKEND_MAP["signed-transport"] and not hasattr(self._lib, "fcd_set_signed_transport_reuse"):
             raise RuntimeError("The loaded FastCollision library does not provide Signed Transport")
 
-    def set_st_discovery(self, mode: Literal["hash", "signed-transport"]) -> None:
-        """Switch spatial proposals on a Metal st-knn detector, preserving its cache."""
-        if mode not in ("hash", "signed-transport"):
-            raise ValueError("st_discovery must be hash or signed-transport")
+    def set_st_discovery(self, mode: Literal["hash", "signed-transport", "signed-transport-exact"]) -> None:
+        """Switch spatial proposals on an st-knn detector ('hash', 'signed-transport', or 'signed-transport-exact')."""
+        mode_map = {"hash": 0, "signed-transport": 1, "signed-transport-exact": 2}
+        if mode not in mode_map:
+            raise ValueError("st_discovery must be 'hash', 'signed-transport', or 'signed-transport-exact'")
         if not hasattr(self._lib, "fcd_set_st_signed_discovery"):
-            raise RuntimeError("Changing STNC discovery requires a Metal library with fcd_set_st_signed_discovery")
-        if self._lib.fcd_set_st_signed_discovery(self._handle, int(mode == "signed-transport")) != 0:
-            raise RuntimeError("Cannot change STNC discovery on this detector")
+            raise RuntimeError("Changing STNC discovery requires a library with fcd_set_st_signed_discovery")
+        if self._lib.fcd_set_st_signed_discovery(self._handle, mode_map[mode]) != 0:
+            raise RuntimeError(f"Cannot set STNC discovery '{mode}' on this detector")
 
     def set_signed_transport_reuse(self, enabled: bool) -> None:
         """Reproject previous labels on every new pose. Disabling discards all history."""

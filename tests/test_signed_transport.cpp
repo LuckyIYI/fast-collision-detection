@@ -2,6 +2,8 @@
 // have no device dependencies. Run with --suite for every pose.
 #include "fast_collision.h"
 #include "signed_distance.hpp"
+#include "signed_transport.hpp"
+#include "signed_transport_fixtures.hpp"
 #include "../bench/scenes.hpp"
 #include "../cuda/bench/oracle.hpp"
 #include <algorithm>
@@ -371,6 +373,119 @@ void fan() {
         check(found == (z < .0024f), "full one-ring crease");
     }
 }
+void fixturesAndSeeds() {
+    using namespace fcd_signed_fixtures;
+    auto fixtures = buildCoreFixtures();
+    for (const Fixture& fx : fixtures) {
+        const Index nv = static_cast<Index>(fx.restPos.size() / 3);
+        const Index nt = static_cast<Index>(fx.faces.size() / 3);
+        fcd::CollisionMesh mesh =
+            nt > 0 ? fcd::CollisionMesh(fx.restPos.data(), nv, fx.faces.data(), nt)
+                   : fcd::CollisionMesh{};
+        if (nt == 0) {
+            mesh.restPositions = fx.restPos;
+            mesh.vertexCount = nv;
+            mesh.faceCount = 0;
+            mesh.edges = fx.edges;
+            mesh.edgeCount = static_cast<Index>(fx.edges.size() / 2);
+            mesh.compIds.assign(nv, 0);
+        }
+        const Index ne = mesh.edgeCount;
+        std::vector<int> filters = fx.bodyIds.empty() ? std::vector<int>{0} : std::vector<int>{0, 1, 2};
+        for (int bf : filters) {
+            for (Index k : {4U, 8U}) {
+                fcd::SignedTransport cold(mesh, k, fx.bodyIds.empty() ? nullptr : fx.bodyIds.data(), bf);
+                fcd::SignedTransport warm(mesh, k, fx.bodyIds.empty() ? nullptr : fx.bodyIds.data(), bf);
+                check(warm.setReuse(true), "enable reuse");
+                std::vector<Index> vtV(nv * k), vtF(nv * k), ee0(ne * k), ee1(ne * k);
+                for (std::size_t p = 0; p < fx.poses.size(); ++p) {
+                    const auto& pose = fx.poses[p];
+                    const float r = p < fx.poseRadii.size() ? fx.poseRadii[p] : fx.radius;
+                    const OracleResult oracle = evaluateExhaustive(pose, mesh.faces, mesh.edges, r, k,
+                                                                   fx.bodyIds, bf);
+                    // 1. Cold standalone
+                    fcd::SignedPairs vtP{vtV.data(), vtF.data(), static_cast<Index>(vtV.size()), 0};
+                    fcd::SignedPairs eeP{ee0.data(), ee1.data(), static_cast<Index>(ee0.size()), 0};
+                    check(cold.detect(pose.data(), r, vtP, eeP), "cold detect");
+                    verifyChannel(vtV, vtF, vtP.count, oracle.vt, oracle.vtAll, nt, false, true, 1e-12, 1e-5,
+                                  fx.name + " cold VT K=" + std::to_string(k));
+                    verifyChannel(ee0, ee1, eeP.count, oracle.ee, oracle.eeAll, ne, true, true, 1e-12, 1e-5,
+                                  fx.name + " cold EE K=" + std::to_string(k));
+                    // 2. Reuse standalone
+                    vtP.count = 0;
+                    eeP.count = 0;
+                    check(warm.detect(pose.data(), r, vtP, eeP), "warm detect");
+                    verifyChannel(vtV, vtF, vtP.count, oracle.vt, oracle.vtAll, nt, false, true, 1e-12, 1e-5,
+                                  fx.name + " warm VT K=" + std::to_string(k));
+                    verifyChannel(ee0, ee1, eeP.count, oracle.ee, oracle.eeAll, ne, true, true, 1e-12, 1e-5,
+                                  fx.name + " warm EE K=" + std::to_string(k));
+                    // 3. Adversarial seeds: duplicates, invalid IDs, incident/self, farthest targets
+                    std::vector<Index> badVtSeeds(nv * k, FCD_INVALID_ID);
+                    std::vector<Index> badEeSeeds(ne * k, FCD_INVALID_ID);
+                    for (Index v = 0; v < nv; ++v) {
+                        for (Index s = 0; s < k; ++s) {
+                            if (s == 0 && nt > 0)
+                                badVtSeeds[v * k + s] = nt - 1; // farthest / misleading
+                            else if (s == 1 && nt > 0)
+                                badVtSeeds[v * k + s] = nt - 1; // duplicate!
+                            else if (s == 2)
+                                badVtSeeds[v * k + s] = nt + 99; // out of range!
+                            else if (s == 3 && nt > 0)
+                                badVtSeeds[v * k + s] = 0; // possibly incident!
+                        }
+                    }
+                    for (Index e = 0; e < ne; ++e) {
+                        for (Index s = 0; s < k; ++s) {
+                            if (s == 0 && ne > 0)
+                                badEeSeeds[e * k + s] = ne - 1;
+                            else if (s == 1 && ne > 0)
+                                badEeSeeds[e * k + s] = ne - 1; // duplicate!
+                            else if (s == 2)
+                                badEeSeeds[e * k + s] = 0; // e1 <= e0 violation!
+                            else if (s == 3)
+                                badEeSeeds[e * k + s] = ne + 77; // out of range!
+                        }
+                    }
+                    vtP.count = 0;
+                    eeP.count = 0;
+                    check(cold.detectWithSeeds(pose.data(), r, vtP, eeP, badVtSeeds.data(), k,
+                                               badEeSeeds.data(), k),
+                          "seeded detect");
+                    verifyChannel(vtV, vtF, vtP.count, oracle.vt, oracle.vtAll, nt, false, true, 1e-12, 1e-5,
+                                  fx.name + " adversarial-seeds VT K=" + std::to_string(k));
+                    verifyChannel(ee0, ee1, eeP.count, oracle.ee, oracle.eeAll, ne, true, true, 1e-12, 1e-5,
+                                  fx.name + " adversarial-seeds EE K=" + std::to_string(k));
+                }
+            }
+        }
+    }
+
+    // C API K=8 capacity & unsupported K rejection check.
+    const Fixture fx8 = makeStackedSheets("c_api_k8", {0.001f, 0.002f, 0.003f, 0.004f, 0.005f, 0.006f, 0.007f, 0.008f}, 0.01f);
+    const Index nv = static_cast<Index>(fx8.restPos.size() / 3);
+    const Index nt = static_cast<Index>(fx8.faces.size() / 3);
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_SIGNED_TRANSPORT, 0.01f, &cfg);
+    Handle det(fcd_create(fx8.restPos.data(), nv, fx8.faces.data(), nt, &cfg), fcd_destroy);
+    check(det != nullptr, "c_api_k8 create");
+    check(fcd_set_top_k(det.get(), 6) != 0, "reject unsupported K=6");
+    check(fcd_set_st_signed_discovery(det.get(), 1) != 0, "CPU library rejects ST discovery");
+    check(fcd_set_top_k(det.get(), 8) == 0, "set K=8");
+    Index capVt = 0, capEe = 0;
+    fcd_get_pair_capacity(det.get(), &capVt, &capEe);
+    check(capVt == nv * 8 && capEe == fcd_edge_count(det.get()) * 8, "K=8 auto capacity");
+    std::vector<Index> v(capVt), f(capVt), e0(capEe), e1(capEe);
+    FcdDetectStats stats{};
+    check(fcd_detect(det.get(), fx8.restPos.data(), 0.01f, v.data(), f.data(), e0.data(), e1.data(), &stats) == 0,
+          "c_api_k8 detect");
+    // Vertex 0 must have all 8 sheets.
+    Index v0Hits = 0;
+    for (Index i = 0; i < stats.vt_count; ++i)
+        if (v[i] == 0)
+            ++v0Hits;
+    check(v0Hits == 8, "vertex 0 has 8 hits at K=8");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -379,6 +494,7 @@ int main(int argc, char** argv) {
         basics();
         irregular();
         fan();
+        fixturesAndSeeds();
         invalidFramePrimitiveIsolation();
         if (argc == 2 && std::strcmp(argv[1], "--suite") == 0) {
             for (const Scenario& scene : makeScenarios())

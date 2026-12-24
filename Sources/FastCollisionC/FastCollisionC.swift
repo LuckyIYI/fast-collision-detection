@@ -24,7 +24,7 @@ enum FcdBoxKind {
 }
 
 final class FcdBox {
-    let kind: FcdBoxKind
+    var kind: FcdBoxKind
     init(_ engine: FastCollisionEngine) { self.kind = .general(engine) }
     init(_ directed: DirectedVtCollisionEngine) { self.kind = .directed(directed) }
 
@@ -224,22 +224,6 @@ public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int3
     }
 }
 
-@_cdecl("fcd_set_st_signed_discovery")
-public func fcd_set_st_signed_discovery(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
-    guard let ptr, enabled == 0 || enabled == 1 else { return -1 }
-    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
-    guard case .general(let engine) = box.kind, engine.config.backend == .stKnn else { return -1 }
-    let previous = engine.config.stDiscovery
-    engine.config.stDiscovery = enabled == 0 ? .hash : .signedTransport
-    do {
-        if enabled != 0 { try engine.prepareSignedTransport() }
-        return 0
-    } catch {
-        engine.config.stDiscovery = previous
-        return -1
-    }
-}
-
 @_cdecl("fcd_set_signed_transport_reuse")
 public func fcd_set_signed_transport_reuse(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
     guard let ptr else { return -1 }
@@ -254,6 +238,45 @@ public func fcd_set_signed_transport_reuse(_ ptr: UnsafeMutableRawPointer?, _ en
         engine.config.signedTransportReuse = previous
         return -1
     }
+}
+
+@_cdecl("fcd_set_st_signed_discovery")
+public func fcd_set_st_signed_discovery(_ ptr: UnsafeMutableRawPointer?, _ mode: Int32) -> Int32 {
+    guard let ptr, let discovery = StDiscovery(rawValue: mode) else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    guard case .general(let engine) = box.kind, engine.config.backend == .stKnn else { return -1 }
+    let previous = engine.config.stDiscovery
+    engine.config.stDiscovery = discovery
+    do {
+        if discovery != .hash { try engine.prepareSignedTransport() }
+        return 0
+    } catch {
+        engine.config.stDiscovery = previous
+        return -1
+    }
+}
+
+@_cdecl("fcd_set_top_k")
+public func fcd_set_top_k(_ ptr: UnsafeMutableRawPointer?, _ topK: Int32) -> Int32 {
+    guard let ptr, topK == 4 || topK == 8 else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    guard case .general(let engine) = box.kind else { return -1 }
+    let k = Int(topK)
+    if k == 8 && (engine.config.backend == .bvh8 || engine.config.backend == .gridHash) {
+        return -1
+    }
+    if engine.config.resolvedStTopK == k && engine.config.resolvedSignedTopK == k {
+        return 0
+    }
+    var cfg = engine.config
+    cfg.stTopK = k
+    cfg.signedTransportTopK = k
+    guard let rebuilt = try? FastCollisionEngine(device: engine.device, queue: engine.queue,
+                                                 mesh: engine.mesh, config: cfg) else {
+        return -1
+    }
+    box.kind = .general(rebuilt)
+    return 0
 }
 
 @_cdecl("fcd_set_bvh_high_recall")

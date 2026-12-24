@@ -133,6 +133,42 @@ class SignedTransportTests(unittest.TestCase):
         det.detect(self.pos, query_radius=0.0001)
         self.assertEqual(det.found_counts(), (0, 0))
 
+    def test_contract_validation(self):
+        with self.assertRaises(ValueError):
+            CollisionDetector(self.pos, self.faces, backend="signed-transport", st_discovery="signed-transport")
+        with self.assertRaises(ValueError):
+            CollisionDetector(self.pos, self.faces, st_discovery="invalid")
+        with self.assertRaises(ValueError):
+            CollisionDetector(self.pos, self.faces, backend="signed-transport", top_k=6)
+
+    def test_cpu_top_k_8(self):
+        face = np.array([[0., 0., 0.], [.01, 0., 0.], [0., .01, 0.]], dtype=np.float32)
+        layers = np.tile(face, (10, 1))
+        layers[:, 2] = np.repeat(np.arange(10, dtype=np.float32) * .001, 3)
+        faces = np.arange(30, dtype=np.uint32).reshape(-1, 3)
+        det = CollisionDetector(layers, faces, backend="signed-transport", query_radius=0.015, top_k=8)
+        self.addCleanup(det.close)
+        vt, ee, _ = det.detect(layers)
+        self.assertEqual(sorted(vt[vt[:, 0] == 0, 1].tolist()), list(range(1, 9)))
+        self.assertEqual(len(np.unique(ee[ee[:, 0] == 0, 1])), 8)
+
+    @unittest.skipUnless(os.getenv("FCD_SIGNED_TEST_METAL") == "1", "requires the Metal library and a device")
+    def test_metal_st_discovery_and_k8(self):
+        face = np.array([[0., 0., 0.], [.01, 0., 0.], [0., .01, 0.]], dtype=np.float32)
+        layers = np.tile(face, (10, 1))
+        layers[:, 2] = np.repeat(np.arange(10, dtype=np.float32) * .001, 3)
+        faces = np.arange(30, dtype=np.uint32).reshape(-1, 3)
+        for mode in ("signed-transport", "signed-transport-exact"):
+            det = CollisionDetector(layers, faces, backend="st-knn", query_radius=0.015,
+                                    hash_stride=6, st_discovery=mode, top_k=8)
+            self.addCleanup(det.close)
+            vt, ee, _ = det.detect(layers)
+            self.assertEqual(sorted(vt[vt[:, 0] == 0, 1].tolist()), list(range(1, 9)), mode)
+            self.assertEqual(len(np.unique(ee[ee[:, 0] == 0, 1])), 8, mode)
+            det.reset()
+            vt2, _, _ = det.detect(layers)
+            self.assertEqual(sorted(vt2[vt2[:, 0] == 0, 1].tolist()), list(range(1, 9)), mode)
+
 
 if __name__ == "__main__":
     unittest.main()

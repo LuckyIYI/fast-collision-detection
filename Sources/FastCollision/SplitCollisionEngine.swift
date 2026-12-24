@@ -3,7 +3,7 @@ import Metal
 
 /// Per-class configuration for `SplitCollisionEngine` (self or external contact search).
 public struct SplitSearchConfig {
-    /// Backend for this search (`.stKnn` or `.meshletKnn`).
+    /// Backend for this search (`.stKnn`, `.meshletKnn`, or `.signedTransport`).
     public var backend: CollisionBackend
     /// Nearest candidates kept per query (4 or 8).
     public var topK: Int
@@ -16,6 +16,8 @@ public struct SplitSearchConfig {
     public var meshletHighRecall: Bool
     /// ST-kNN reduced Tier-3 fast propagation budget.
     public var fastBudget: Bool
+    /// Standalone Signed Transport previous-ID reuse.
+    public var signedTransportReuse: Bool
 
     public init(
         backend: CollisionBackend = .meshletKnn,
@@ -24,7 +26,8 @@ public struct SplitSearchConfig {
         hashStride: Int = 2,
         meshletHighRecall: Bool = false,
         fastBudget: Bool = false,
-        stDiscovery: StDiscovery = .hash
+        stDiscovery: StDiscovery = .hash,
+        signedTransportReuse: Bool = false
     ) {
         self.backend = backend
         self.topK = topK == 8 ? 8 : 4
@@ -33,6 +36,7 @@ public struct SplitSearchConfig {
         self.hashStride = hashStride
         self.meshletHighRecall = meshletHighRecall
         self.fastBudget = fastBudget
+        self.signedTransportReuse = signedTransportReuse
     }
 }
 
@@ -64,9 +68,9 @@ public final class SplitCollisionEngine {
 
         func makeEngine(_ spec: SplitSearchConfig?, filter: CollisionBodyFilter) throws -> FastCollisionEngine? {
             guard let spec else { return nil }
-            guard spec.backend == .stKnn || spec.backend == .meshletKnn else {
+            guard spec.backend == .stKnn || spec.backend == .meshletKnn || spec.backend == .signedTransport else {
                 throw NSError(domain: "FastCollision", code: 7,
-                              userInfo: [NSLocalizedDescriptionKey: "SplitCollisionEngine supports .stKnn and .meshletKnn backends"])
+                              userInfo: [NSLocalizedDescriptionKey: "SplitCollisionEngine supports .stKnn, .meshletKnn, and .signedTransport backends"])
             }
             let cfg = CollisionConfig(
                 backend: spec.backend,
@@ -78,7 +82,9 @@ public final class SplitCollisionEngine {
                 fastBudget: spec.fastBudget,
                 stTopK: spec.topK,
                 bodyFilter: filter,
-                stDiscovery: spec.stDiscovery
+                signedTransportReuse: spec.signedTransportReuse,
+                stDiscovery: spec.stDiscovery,
+                signedTransportTopK: spec.topK
             )
             return try FastCollisionEngine(device: device, queue: sharedQueue, mesh: mesh, config: cfg, bodyIds: bodyIds)
         }
