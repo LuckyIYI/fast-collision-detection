@@ -106,7 +106,13 @@ def test_warp_cuda_graph_replay(top_k):
 
     with wp.ScopedCapture() as cap:
         det.detect_device(pos_dev)
-    for _ in range(3):
+    for step in range(3):
+        # Update positions in-place between graph replays to verify live-pose replay.
+        shifted = pos.copy()
+        if step == 1:
+            # Move faces 1..top_k out of radius so faces (top_k+1)..(2*top_k) become nearest.
+            shifted[3 : 3 * (top_k + 1), 2] += 1.0
+        wp.copy(pos_dev, wp.array(shifted, dtype=wp.vec3, device="cpu"))
         wp.capture_launch(cap.graph)
         wp.synchronize()
         counts = det._counts.numpy()
@@ -114,4 +120,21 @@ def test_warp_cuda_graph_replay(top_k):
         vt_v = det._vt_v.numpy()[:n_vt]
         vt_f = det._vt_f.numpy()[:n_vt]
         v0 = sorted(vt_f[vt_v == 0].tolist())
-        assert v0 == list(range(1, top_k + 1))
+        if step == 1:
+            expected = list(range(top_k + 1, min(11, 2 * top_k + 1)))
+            assert v0 == expected
+        else:
+            assert v0 == list(range(1, top_k + 1))
+
+
+def test_input_validation():
+    pos, faces, _ = _make_stacked([0.001, 0.002])
+    with pytest.raises(ValueError, match="body_ids"):
+        SignedTransportWarpDetector(pos, faces, query_radius=0.015, external_only=True)
+    with pytest.raises(ValueError, match="edges"):
+        SignedTransportWarpDetector(pos, faces, query_radius=0.015, edges=np.array([[0, 1]], dtype=np.int32))
+    det = SignedTransportWarpDetector(pos, faces, query_radius=0.015)
+    with pytest.raises(ValueError, match="Expected positions"):
+        det.detect(pos[:-1])
+    with pytest.raises(ValueError, match="Expected positions"):
+        det.detect(np.vstack([pos, pos[:1]]))

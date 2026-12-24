@@ -948,6 +948,8 @@ class SignedTransportWarpDetector:
     ):
         if top_k not in (4, 8):
             raise ValueError("top_k must be 4 or 8")
+        if external_only and body_ids is None:
+            raise ValueError("external_only=True requires body_ids")
         self.query_radius = validate_radius(query_radius)
         self.top_k = int(top_k)
         self.reuse = bool(reuse)
@@ -959,6 +961,8 @@ class SignedTransportWarpDetector:
         self.face_count = int(tris.shape[0])
 
         if self.face_count > 0:
+            if edges is not None:
+                raise ValueError("edges cannot be supplied when faces is non-empty")
             edge_arr, neighbors, offsets, overflow = build_topology(self.vertex_count, tris, full=True)
         else:
             if edges is None:
@@ -985,7 +989,10 @@ class SignedTransportWarpDetector:
         rings.offsets = wp.array(offsets, dtype=int, device=self.device)
         rings.overflow = wp.array(overflow, dtype=int, device=self.device)
         if body_ids is not None:
-            rings.labels = wp.array(np.asarray(body_ids, dtype=np.int32), dtype=int, device=self.device)
+            labels_np = np.asarray(body_ids, dtype=np.int32).reshape(-1)
+            if labels_np.shape[0] != self.vertex_count:
+                raise ValueError(f"Expected {self.vertex_count} body_ids, got {labels_np.shape[0]}")
+            rings.labels = wp.array(labels_np, dtype=int, device=self.device)
         else:
             rings.labels = wp.empty(0, dtype=int, device=self.device)
         rings.external = 1 if external_only else 0
@@ -1051,6 +1058,8 @@ class SignedTransportWarpDetector:
 
     def detect_device(self, positions_dev: wp.array, query_radius: float = 0.0) -> None:
         """Launch all Signed Transport kernels on device (CUDA Graph capture safe)."""
+        if int(positions_dev.shape[0]) != self.vertex_count:
+            raise ValueError(f"Expected {self.vertex_count} vertices in positions_dev, got {positions_dev.shape[0]}")
         r = validate_radius(query_radius) if query_radius > 0.0 else self.query_radius
         reuse_flag = 1 if self.reuse else 0
 
@@ -1156,7 +1165,14 @@ class SignedTransportWarpDetector:
             )
 
     def detect(self, positions: np.ndarray, query_radius: float = 0.0):
-        pos = np.ascontiguousarray(positions, dtype=np.float32).reshape(-1, 3)
+        pos = np.ascontiguousarray(positions, dtype=np.float32)
+        if pos.ndim == 2:
+            if pos.shape != (self.vertex_count, 3):
+                raise ValueError(f"Expected positions of shape ({self.vertex_count}, 3), got {pos.shape}")
+        elif pos.ndim == 1 and pos.size == self.vertex_count * 3:
+            pos = pos.reshape(self.vertex_count, 3)
+        else:
+            raise ValueError(f"Expected positions of shape ({self.vertex_count}, 3), got {pos.shape}")
         wp.copy(self._pos_dev, wp.array(pos, dtype=wp.vec3, device="cpu"))
         self.detect_device(self._pos_dev, query_radius=query_radius)
         counts = self._counts.numpy()
