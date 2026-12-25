@@ -210,11 +210,27 @@ with `None` for a disabled search. No native shared library is needed.
   four wings three times. It costs additional lane exchanges. The benchmark
   name is `warp-frontier`.
 - Meshlet `high_recall=True` (or `meshlet_high_recall=True` on a split
-  SearchConfig) refreshes spatial VT contacts every call. On EE discovery
-  steps it also traverses the current triangle boxes for each query edge,
-  so it can recover an edge pair even when neither endpoint supplies a VT
-  seed. EE reuse retains the configured stride and motion triggers. This
-  more expensive Warp policy differs from the native CUDA high preset.
+  SearchConfig) uses temporal VT reuse between full EE discoveries while
+  tracking a separate reversal-aware relative VT motion budget
+  (`min(2 * max ||u_i||, ||max u_i - min u_i||)` accumulated across steps).
+  Full EE discovery (initial step, stride reached, EE CFL `0.45 r` motion, or
+  `query_radius` / `radius_sq` change) refreshes both VT and EE and resets EE
+  discovery age, anchor positions, and the VT budget. Whenever accumulated
+  relative travel exceeds `0.45 r` on an intermediate step, it triggers a
+  VT-only spatial refresh and clears the VT budget without resetting EE
+  discovery age or anchor positions. VT reuse steps expand propagation to 8
+  direct neighbors and 4 virtual-endpoint slots, and probe opposite-edge
+  1-ring wing faces under the crease threshold for same-body vertices so
+  sub-threshold hinge folds recover newly active crease contacts. On EE
+  discovery steps it traverses the current triangle boxes in rest-midpoint
+  edge order with canonical `max_edge <= edge_id` subtree pruning so it can
+  recover an edge pair even when neither endpoint supplies a VT seed. EE reuse
+  retains the configured stride and `0.45 r` motion triggers. This remains an
+  approximate Tier 2 search (for example, sub-threshold boundary crossings or
+  unseeded mid-edge crossings between EE discoveries are not exhaustively
+  guaranteed); use `spatial_discovery=True, stride=1` or
+  `WarpBVH8CollisionDetector` when exhaustive every-step current-pose
+  discovery is required (subject to Top-K capacity and FP32 precision).
   Compare `meshlet-warp-high` and `meshlet-high` in the runner.
 
 ### Direct spatial Meshlet discovery (opt in)

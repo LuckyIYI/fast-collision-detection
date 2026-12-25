@@ -466,3 +466,317 @@ def test_spatial_k8_vt_mask_boundaries(n):
     for _ in range(2):
         vt, _ = d.detect(points)
         np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == query, 1]), np.sort(selected))
+
+
+def _two_layer_gap(gap, r=0.0075):
+    points, faces = layers(2)
+    points[:3, 2] = -0.5 * gap * r
+    points[3:, 2] = 0.5 * gap * r
+    return points, faces
+
+
+def _sorted_pairs(pairs):
+    if len(pairs) == 0:
+        return np.empty((0, 2), dtype=np.int32)
+    order = np.lexsort((pairs[:, 1], pairs[:, 0]))
+    return pairs[order]
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_opposing_first_contact(k):
+    # Two disconnected parallel triangles 1.1r apart move 0.35r toward each other
+    # on step 2 (0.7r closing -> 0.4r gap), below the 0.45r single-vertex gate.
+    r = 0.0075
+    p0, faces = _two_layer_gap(1.1, r)
+    p1, _ = _two_layer_gap(0.4, r)
+
+    d = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    ref = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=1)
+
+    d.detect(p0)
+    ref.detect(p0)
+    vt, ee = d.detect(p1)
+    ref_vt, ref_ee = ref.detect(p1)
+
+    assert len(ref_vt) > 0 and len(ref_ee) > 0
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 1
+    np.testing.assert_allclose(d.prev_disc_pos.numpy(), p0)
+    np.testing.assert_array_equal(_sorted_pairs(vt), _sorted_pairs(ref_vt))
+    np.testing.assert_array_equal(_sorted_pairs(ee), _sorted_pairs(ref_ee))
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_separation_reversal(k):
+    # Symmetric 0.21r/step separation and reversal: net displacement from discovery
+    # returns to zero on step 2 after all cross-sheet witnesses were dropped at 1.32r.
+    r = 0.0075
+    gaps = [0.90, 1.32, 0.90, 0.48]
+    poses = [_two_layer_gap(g, r)[0] for g in gaps]
+    _, faces = _two_layer_gap(gaps[0], r)
+
+    d = WarpMeshletCollisionDetector(poses[0], faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    ref = WarpMeshletCollisionDetector(poses[0], faces, query_radius=r, top_k=k, high_recall=True, stride=1)
+
+    counts = []
+    ee_ages = []
+    for step, p in enumerate(poses):
+        vt, ee = d.detect(p)
+        ref_vt, ref_ee = ref.detect(p)
+        counts.append(len(vt))
+        ee_ages.append(int(d.state.numpy()[1]))
+        np.testing.assert_array_equal(_sorted_pairs(vt), _sorted_pairs(ref_vt))
+        if step == len(poses) - 1:
+            np.testing.assert_array_equal(_sorted_pairs(ee), _sorted_pairs(ref_ee))
+
+    assert counts == [6, 0, 6, 6]
+    # VT-only refresh must preserve EE discovery age and anchor positions.
+    assert ee_ages == [0, 1, 2, 3]
+    np.testing.assert_allclose(d.prev_disc_pos.numpy(), poses[0])
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_reversal_graph_reset(k):
+    # Replaying the separation+reversal trajectory through a captured CUDA Graph
+    # across resets must match eager execution (pairs and device state).
+    r = 0.0075
+    gaps = (0.90, 1.32, 0.90, 0.48)
+    poses = [_two_layer_gap(g, r)[0] for g in gaps]
+    _, faces = _two_layer_gap(gaps[0], r)
+
+    d = WarpMeshletCollisionDetector(poses[0], faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    eager = WarpMeshletCollisionDetector(poses[0], faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    frame = wp.array(poses[0], dtype=wp.vec3, device=d.device)
+    d.encode(frame)
+    wp.synchronize()
+    d.reset()
+    with wp.ScopedCapture() as capture:
+        d.encode(frame)
+
+    for _ in range(2):
+        d.reset()
+        eager.reset()
+        counts = []
+        for p in poses:
+            e_vt, e_ee = eager.detect(p)
+            frame.assign(p)
+            wp.capture_launch(capture.graph)
+            g_vt, g_ee = d.pairs()
+            counts.append(len(g_vt))
+            np.testing.assert_array_equal(_sorted_pairs(g_vt), _sorted_pairs(e_vt))
+            np.testing.assert_array_equal(_sorted_pairs(g_ee), _sorted_pairs(e_ee))
+            np.testing.assert_array_equal(d.state.numpy(), eager.state.numpy())
+        assert counts == [6, 0, 6, 6]
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_crease_fold_reuse(k):
+    # A 1-ring hinge fold crossing below CREASE_SQUARED (0.0024) on a reuse step
+    # with sub-threshold motion (0.347r < 0.45r) must still recover VT and EE pairs.
+    r = 0.0075
+    faces = np.array([[0, 1, 2], [2, 1, 3]], dtype=np.int32)
+    p0 = np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.0027]], dtype=np.float32)
+    p1 = p0.copy()
+    p1[3, 2] = 0.0001
+
+    d = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    ref = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=1)
+
+    vt0, ee0 = d.detect(p0)
+    ref_vt0, ref_ee0 = ref.detect(p0)
+    assert len(vt0) == 0 and len(ee0) == 0
+    assert len(ref_vt0) == 0 and len(ref_ee0) == 0
+
+    for _ in range(5):
+        vt, ee = d.detect(p1)
+        ref_vt, ref_ee = ref.detect(p1)
+        assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+        assert len(ref_vt) == 2 and len(ref_ee) == 2
+        np.testing.assert_array_equal(_sorted_pairs(vt), _sorted_pairs(ref_vt))
+        np.testing.assert_array_equal(_sorted_pairs(ee), _sorted_pairs(ref_ee))
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_spatial_stationary_keeps_vt_discovery(k):
+    # #254 integration regression: spatial_discovery=True skips reuse_vt, so a
+    # stationary second step must still run VT discovery while reusing EE discovery state.
+    r = 0.0075
+    points, faces = layers(4)
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=k, stride=6, spatial_discovery=True)
+    ref = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=k, stride=1, spatial_discovery=True)
+
+    vt0, _ = d.detect(points)
+    ref_vt0, _ = ref.detect(points)
+    assert len(vt0) > 0
+    assert d.state.numpy()[2] == 1 and d.state.numpy()[3] == 1
+    np.testing.assert_array_equal(_sorted_pairs(vt0), _sorted_pairs(ref_vt0))
+
+    vt1, _ = d.detect(points)
+    ref_vt1, _ = ref.detect(points)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 1
+    np.testing.assert_array_equal(_sorted_pairs(vt1), _sorted_pairs(ref_vt1))
+
+
+@pytest.mark.parametrize("k", [4, 8])
+@pytest.mark.parametrize("n_verts", [127, 128, 129])
+def test_meshlet_high_recall_motion_reduction_block_boundaries(k, n_verts):
+    # Test exact 128-lane reduction boundaries (127, 128, 129 real vertices):
+    # moving only the final vertex opposite to all other vertices must trigger
+    # a VT-only refresh, while uniform translation must stay at zero budget.
+    r = 0.0075
+    idx = np.arange(n_verts, dtype=np.float32)
+    points = np.column_stack((idx * 0.05, (idx % 2) * 0.01, np.zeros(n_verts, dtype=np.float32)))
+    faces = np.column_stack((
+        np.arange(0, n_verts - 2, dtype=np.int32),
+        np.arange(1, n_verts - 1, dtype=np.int32),
+        np.arange(2, n_verts, dtype=np.int32),
+    ))
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    d.detect(points)
+
+    translated = points.copy()
+    translated[:, 0] += 0.15 * r
+    d.detect(translated)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+    assert float(d.vt_budget.numpy()[0]) == pytest.approx(0.0, abs=1e-6)
+
+    # Opposite tail vertex: per-vertex travel is 0.25r (< 0.45r EE CFL),
+    # relative diameter is 0.50r (> 0.45r VT budget).
+    d.reset()
+    d.detect(points)
+    opp = points.copy()
+    opp[:-1, 0] += 0.25 * r
+    opp[-1, 0] -= 0.25 * r
+    d.detect(opp)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 1
+    assert float(d.vt_budget.numpy()[0]) == 0.0
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_padding_pure_translation(k):
+    # Real vertex count spanning a partial 128-lane block: pure rigid translation
+    # (positive and negative) below the EE CFL limit must not trigger a spurious
+    # relative-motion VT refresh due to padding or virtual lanes.
+    r = 0.0075
+    points, faces = layers(43)  # 129 vertices -> 1 full 128-block + 1 tail vertex
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    d.detect(points)
+    shifted = points.copy()
+    shifted[:, 0] += 0.15 * r
+    d.detect(shifted)
+    shifted2 = shifted.copy()
+    shifted2[:, 0] -= 0.15 * r
+    d.detect(shifted2)
+    # Relative travel is 0 under pure translation (0.15r < 0.45r EE step/cum limit).
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+    assert float(d.vt_budget.numpy()[0]) == pytest.approx(0.0, abs=1e-6)
+
+    # Same check when long edges (> 2r) introduce virtual interior query samples.
+    long_pts, long_faces = layers(43)
+    long_pts[:, 0] *= 10.0  # edge length 0.03 > 2r = 0.015 -> virtual queries exist
+    dv = WarpMeshletCollisionDetector(long_pts, long_faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    assert dv.virt_count > 0
+    dv.detect(long_pts)
+    long_s1 = long_pts.copy()
+    long_s1[:, 1] -= 0.15 * r
+    dv.detect(long_s1)
+    long_s2 = long_s1.copy()
+    long_s2[:, 1] -= 0.15 * r
+    dv.detect(long_s2)
+    assert dv.state.numpy()[2] == 0 and dv.state.numpy()[3] == 0
+    assert float(dv.vt_budget.numpy()[0]) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_radius_override_resets_vt_budget(k):
+    r = 0.0075
+    p0, faces = _two_layer_gap(0.90, r)
+    p1, _ = _two_layer_gap(1.10, r)  # 0.10r per vertex / 0.20r relative: accumulates below all thresholds
+    d = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    d.detect(p0)
+    d.detect(p1)  # accumulates VT budget
+    assert float(d.vt_budget.numpy()[0]) > 0.0
+    d.detect(p1, query_radius=r * 1.1)  # radius change forces full discovery & clears budget
+    assert d.state.numpy()[2] == 1
+    assert float(d.vt_budget.numpy()[0]) == 0.0
+    d.detect(p1, query_radius=r)  # returning to default radius also forces full discovery
+    assert d.state.numpy()[2] == 1
+    assert float(d.vt_budget.numpy()[0]) == 0.0
+
+
+@pytest.mark.parametrize("k", [4, 8])
+@pytest.mark.parametrize("opts", [{}, {"high_recall": True}, {"spatial_discovery": True}])
+def test_meshlet_radius_sq_ulp_refresh(k, opts):
+    # Two float64 radii with identical float32 value but 1-ULP distinct float32 radius_sq
+    # must still trigger a full discovery refresh across all Meshlet presets.
+    r1, r2 = 0.0074999997, 0.0075
+    assert np.float32(r1) == np.float32(r2)
+    assert np.float32(r1 * r1) != np.float32(r2 * r2)
+    p0, faces = _two_layer_gap(0.90, r2)
+    d = WarpMeshletCollisionDetector(p0, faces, query_radius=r1, top_k=k, stride=6, **opts)
+    d.detect(p0)
+    assert d.state.numpy()[2] == 1
+    d.detect(p0)
+    assert d.state.numpy()[2] == 0
+    d.detect(p0, query_radius=r2)
+    assert d.state.numpy()[2] == 1
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_deterministic_reverse_hints(k):
+    # Edges 5 (block 0) and 33 (block 1) both hash to ee_rev[0, 6] on step 1
+    # (5 % 4 == 33 % 4 == 1). Inverted-ID atomic_max must deterministically
+    # preserve edge 5 over edge 33 and recover (0, 5) on step 2.
+    r = 0.0075
+    rest, faces = layers(12)  # 36 edges -> spans two 32-edge blocks
+    tri = np.array([[0.0, 0.0, 0.0], [0.003, 0.0, 0.0], [0.0, 0.003, 0.0]], dtype=np.float32)
+    for i in range(12):
+        rest[3 * i:3 * i + 3] = tri
+        if 2 <= i <= 10:
+            rest[3 * i:3 * i + 3, 0] += 0.2 * (i - 1)
+    # Place triangle 1 above face 0 (only vertex 4 in range at step 0, so edge 5=(3,5) is outside r)
+    # and triangle 11 below face 0 (1.30r from triangle 1, so both see only face 0 at fj=0).
+    p0 = rest.copy()
+    p0[3] = [-0.003, 0.0, 1.02 * r]
+    p0[4] = [0.0, 0.0, 0.99 * r]
+    p0[5] = [0.0, -0.003, 1.02 * r]
+    p0[33:36, 2] = -0.70 * r
+    # Move vertices 3 and 5 down by 0.42r (< 0.45r) into range of face 0 on a pure reuse step.
+    p1 = p0.copy()
+    p1[[3, 5], 2] = 0.60 * r
+
+    d = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    assert tuple(d.edges[0]) == (0, 1) and tuple(d.edges[5]) == (3, 5) and tuple(d.edges[33]) == (33, 34)
+    first_rev = None
+    first_ee = None
+    for _ in range(5):
+        d.reset()
+        _, ee0 = d.detect(p0)
+        assert not np.any((ee0[:, 0] == 0) & (ee0[:, 1] == 5))
+        d.detect(p1)
+        assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+        rev_now = d.ee_rev.numpy()[:3].copy()
+        # Col 6 = new_phase(1)*4 + ((edge_id + qi(0) + fj(0) + step(1) + c_idx(0)) & 3)
+        assert rev_now[0, 6] == 2147483647 - 5
+        _, ee2 = d.detect(p1)
+        assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+        assert np.any((ee2[:, 0] == 0) & (ee2[:, 1] == 5))
+        ee_now = _sorted_pairs(ee2)
+        if first_rev is None:
+            first_rev = rev_now
+            first_ee = ee_now
+        else:
+            np.testing.assert_array_equal(rev_now, first_rev)
+            np.testing.assert_array_equal(ee_now, first_ee)
+
+    # Isolate reverse-hint decoding: clear all VT/EE history after step 1 so
+    # ee_rev[0, 6] is the sole remaining path to recover (0, 5) on step 2.
+    d.reset()
+    d.detect(p0)
+    d.detect(p1)
+    assert d.ee_rev.numpy()[0, 6] == 2147483647 - 5
+    d.vt_prev.fill_(-1)
+    d.ee_prev.fill_(-1)
+    _, ee_iso = d.detect(p1)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+    assert np.any((ee_iso[:, 0] == 0) & (ee_iso[:, 1] == 5))
+    assert d.ee_rev.numpy()[0, 6] == 0
