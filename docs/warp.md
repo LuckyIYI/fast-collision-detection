@@ -210,12 +210,38 @@ with `None` for a disabled search. No native shared library is needed.
   four wings three times. It costs additional lane exchanges. The benchmark
   name is `warp-frontier`.
 - Meshlet `high_recall=True` (or `meshlet_high_recall=True` on a split
-  SearchConfig) refreshes spatial VT contacts every call. On EE discovery
-  steps it also traverses the current triangle boxes for each query edge,
-  so it can recover an edge pair even when neither endpoint supplies a VT
-  seed. EE reuse retains the configured stride and motion triggers. This
-  more expensive Warp policy differs from the native CUDA high preset.
-  Compare `meshlet-warp-high` and `meshlet-high` in the runner.
+  SearchConfig) uses temporal VT reuse between full EE discoveries while
+  tracking a separate reversal-aware relative VT motion budget
+  (`min(2 * max ||u_i||, ||max u_i - min u_i||)` computed from per-step
+  componentwise extrema, accumulating the resulting scalar bound across
+  steps). For symmetric opposing motion the `0.45 r`
+  relative threshold corresponds to `0.225 r` travel per vertex, and pure
+  uniform translation contributes zero relative travel in exact arithmetic;
+  the existing absolute EE CFL (`0.45 r`) and stride checks remain active.
+  Full EE discovery (initial step, stride reached, EE CFL `0.45 r` motion, or
+  `query_radius` / `radius_sq` change) refreshes both VT and EE and resets EE
+  discovery age, anchor positions, and the VT budget. Whenever accumulated
+  relative travel exceeds `0.45 r` on an intermediate step, it triggers a
+  VT-only spatial refresh and clears the VT budget without resetting EE
+  discovery age or anchor positions. VT reuse steps expand propagation to 8
+  direct neighbors and 4 slots per virtual endpoint, and probe up to 8
+  non-incident 1-ring crease faces per same-body real vertex (opposite-edge
+  wings first, then 1-ring-vertex-sharing faces) under the `0.0024`
+  coordinate-unit crease threshold to improve recovery on sub-threshold folds.
+  On EE discovery steps it traverses the current triangle boxes in
+  rest-midpoint edge order with canonical `max_edge <= edge_id` subtree
+  pruning so it can recover an edge pair even when neither endpoint supplies a
+  VT seed. Both widths keep deterministic reverse-hint scatter active on
+  discovery and reuse (VT slots `0–1` for K=4; slots `0–1` and `4–5` for K=8),
+  while all K VT slots seed forward EE evaluation. This remains an approximate
+  Tier 2 search: sub-threshold boundary crossings, previously Top-K-truncated
+  candidates entering the critical band within the motion budget, one-sided
+  canonical reverse-hint latency (1 frame), and unseeded mid-edge crossings
+  between EE discoveries are not exhaustively guaranteed. Use
+  `spatial_discovery=True, stride=1` or `WarpBVH8CollisionDetector` when
+  exhaustive every-step current-pose discovery is required (subject to Top-K
+  capacity and FP32 precision). Compare `meshlet-warp-high` and `meshlet-high`
+  in the runner.
 
 ### Direct spatial Meshlet discovery (opt in)
 
