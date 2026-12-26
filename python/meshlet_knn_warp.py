@@ -968,6 +968,33 @@ def _build_meshlet_warp_topology(rest_positions, faces, edges, query_radius, *, 
                             lv.append(sj)
                             if len(lv) == 8:
                                 break
+        # Fill remaining spare slots with non-incident faces sharing a 1-ring vertex
+        # (covers multi-face folds like 3-face fans excluded by the 1-ring crease rule).
+        vert_faces = [[] for _ in range(v_count)]
+        for s, (a, b, c) in enumerate(sf):
+            vert_faces[a].append(s)
+            if b != a:
+                vert_faces[b].append(s)
+            if c != a and c != b:
+                vert_faces[c].append(s)
+        vert_nbrs = [[] for _ in range(v_count)]
+        for p, q in ends:
+            vert_nbrs[p].append(q)
+            vert_nbrs[q].append(p)
+        for vi, lv in enumerate(crease_lists):
+            if len(lv) >= 8 or not vert_nbrs[vi]:
+                continue
+            inc_set = set(vert_faces[vi])
+            seen = set(lv)
+            for nb in vert_nbrs[vi]:
+                for s in vert_faces[nb]:
+                    if s not in inc_set and s not in seen:
+                        lv.append(s)
+                        seen.add(s)
+                        if len(lv) == 8:
+                            break
+                if len(lv) == 8:
+                    break
         for vi, lv in enumerate(crease_lists):
             if lv:
                 vert_crease8[vi, :len(lv)] = lv
@@ -1681,7 +1708,6 @@ def _make_spatial_ee_kernel(k, grouped):
 
 _SPATIAL_EE = {(k, grouped): _make_spatial_ee_kernel(k, grouped)
                for k in (4, 8) for grouped in (False, True)}
-
 
 
 @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS)
@@ -2398,6 +2424,7 @@ def _make_regular_high_ee_kernel(k, has_virtual):
 @cache
 def _get_regular_high_ee_kernel(k, has_virtual):
     return _make_regular_high_ee_kernel(k, has_virtual)
+
 
 class WarpMeshletCollisionDetector(CollisionMesh):
     """Pure-Warp meshlet-kNN proximity detector with 2-level broadphase and CFL reuse."""

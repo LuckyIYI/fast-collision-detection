@@ -215,7 +215,8 @@ def test_meshlet_direct_spatial_relative_refresh():
 
 
 @pytest.mark.parametrize("blockers", [4, 7])
-def test_meshlet_upper_vt_seeds_ee(blockers):
+@pytest.mark.parametrize("high_recall", [False, True])
+def test_meshlet_upper_vt_seeds_ee(blockers, high_recall):
     # As in #211, the closer faces all have edge IDs below the query.
     # The only eligible crossing edge is on the fifth or eighth face.
     points = [(x, y, .002 + .0005 * i) for i in range(blockers)
@@ -224,25 +225,27 @@ def test_meshlet_upper_vt_seeds_ee(blockers):
                (-.0085, 0, .0065), (.0085, 0, .0065), (0, .008, .0135)]
     points = np.array(points, np.float32)
     faces = np.arange(len(points), dtype=np.int32).reshape(-1, 3)
-    d = WarpMeshletCollisionDetector(points, faces, query_radius=.01, top_k=8)
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=.01, top_k=8, high_recall=high_recall)
     q = 3 * blockers
+    rev_sentinel = 0 if high_recall else -1
     for discovery in (1, 0):
         # Isolate VT seeding from all previous EE and reverse hints.
         d.ee_prev.fill_(-1)
-        d.ee_rev.fill_(-1)
+        d.ee_rev.fill_(rev_sentinel)
         vt, ee = d.detect(points)
         assert d.state.numpy()[2] == discovery
         assert vt[vt[:, 0] == q, 1].tolist()[-1] == blockers + 1
         assert np.count_nonzero((ee[:, 0] == q) & (ee[:, 1] == q + 3)) == 1
 
 
-def test_meshlet_upper_vt_survivor_expansion():
+@pytest.mark.parametrize("high_recall", [False, True])
+def test_meshlet_upper_vt_survivor_expansion(high_recall):
     # Expanding the first seed inserts face 9 and evicts the eighth seed.
     # Its neighbor (face 10) must still be visited using the original snapshot.
     points, faces = layers(9)
     points = np.vstack((points, np.array([[0, 0, .0001], [0, 0, .00015]], np.float32)))
     faces = np.vstack((faces, np.array([[3, 4, 27], [24, 25, 28]], np.int32)))
-    d = WarpMeshletCollisionDetector(points, faces, top_k=8)
+    d = WarpMeshletCollisionDetector(points, faces, top_k=8, high_recall=high_recall)
     d.detect(points)
     old = np.full_like(d.vt_prev.numpy(), -1)
     to_slot = np.argsort(d.slot_faces.numpy()[:, 3])
@@ -722,10 +725,44 @@ def test_meshlet_radius_sq_ulp_refresh(k, opts):
 
 
 @pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_high_recall_three_face_crease_fold_reuse(k):
+    # Three-face manifold fan where faces 0 and 2 share only 1-ring vertex 2
+    # (no shared edge). Folding below CREASE_SQUARED on a reuse step must still
+    # recover all VT and EE contacts via 1-ring-vertex-sharing spare crease slots.
+    r = 0.0075
+    faces = np.array([[0, 1, 2], [2, 1, 3], [2, 3, 4]], dtype=np.int32)
+    p0 = 0.001 * np.array([
+        [0.0, 0.0, 0.0],
+        [7.0, 0.0, 0.0],
+        [7.0, 7.0, 0.0],
+        [7.0, 7.0, 7.0],
+        [0.0, 0.0, 2.7],
+    ], dtype=np.float32)
+    p1 = p0.copy()
+    p1[4, 2] = 0.0001
+
+    d = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
+    ref = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=1)
+
+    vt0, ee0 = d.detect(p0)
+    ref_vt0, ref_ee0 = ref.detect(p0)
+    assert len(vt0) == 0 and len(ee0) == 0
+    assert len(ref_vt0) == 0 and len(ref_ee0) == 0
+
+    for _ in range(5):
+        vt, ee = d.detect(p1)
+        ref_vt, ref_ee = ref.detect(p1)
+        assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+        assert len(ref_vt) == 2 and len(ref_ee) == 3
+        np.testing.assert_array_equal(_sorted_pairs(vt), _sorted_pairs(ref_vt))
+        np.testing.assert_array_equal(_sorted_pairs(ee), _sorted_pairs(ref_ee))
+
+
+@pytest.mark.parametrize("k", [4, 8])
 def test_meshlet_high_recall_deterministic_reverse_hints(k):
-    # Edges 5 (block 0) and 33 (block 1) both hash to ee_rev[0, 6] on step 1
-    # (5 % 4 == 33 % 4 == 1). Inverted-ID atomic_max must deterministically
-    # preserve edge 5 over edge 33 and recover (0, 5) on step 2.
+    # Edges 5 and 33 land in distinct 32-thread blocks under Morton edge_order
+    # and both hash to ee_rev[0, 6] on step 1 (5 % 4 == 33 % 4 == 1).
+    # Inverted-ID atomic_max must deterministically preserve edge 5 over edge 33.
     r = 0.0075
     rest, faces = layers(12)  # 36 edges -> spans two 32-edge blocks
     tri = np.array([[0.0, 0.0, 0.0], [0.003, 0.0, 0.0], [0.0, 0.003, 0.0]], dtype=np.float32)
@@ -746,6 +783,8 @@ def test_meshlet_high_recall_deterministic_reverse_hints(k):
 
     d = WarpMeshletCollisionDetector(p0, faces, query_radius=r, top_k=k, high_recall=True, stride=6)
     assert tuple(d.edges[0]) == (0, 1) and tuple(d.edges[5]) == (3, 5) and tuple(d.edges[33]) == (33, 34)
+    inv_order = np.argsort(d.edge_order.numpy())
+    assert int(inv_order[5]) // 32 != int(inv_order[33]) // 32
     first_rev = None
     first_ee = None
     for _ in range(5):
@@ -768,15 +807,62 @@ def test_meshlet_high_recall_deterministic_reverse_hints(k):
             np.testing.assert_array_equal(rev_now, first_rev)
             np.testing.assert_array_equal(ee_now, first_ee)
 
-    # Isolate reverse-hint decoding: clear all VT/EE history after step 1 so
-    # ee_rev[0, 6] is the sole remaining path to recover (0, 5) on step 2.
+    # Strictly isolate reverse-hint decoding: clear all VT/EE history and every
+    # other reverse-hint slot so ee_rev[0, 6] is the sole source of (0, 5).
     d.reset()
     d.detect(p0)
     d.detect(p1)
     assert d.ee_rev.numpy()[0, 6] == 2147483647 - 5
+    rev_only = np.zeros_like(d.ee_rev.numpy())
+    rev_only[0, 6] = 2147483647 - 5
+    d.ee_rev.assign(rev_only)
     d.vt_prev.fill_(-1)
     d.ee_prev.fill_(-1)
     _, ee_iso = d.detect(p1)
     assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
     assert np.any((ee_iso[:, 0] == 0) & (ee_iso[:, 1] == 5))
+    assert d.ee_rev.numpy()[0, 6] == 0
+
+    # Negative control: with all history and reverse hints cleared, (0, 5) is absent.
+    d.reset()
+    d.detect(p0)
+    d.detect(p1)
+    d.ee_rev.fill_(0)
+    d.vt_prev.fill_(-1)
+    d.ee_prev.fill_(-1)
+    _, ee_none = d.detect(p1)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+    assert not np.any((ee_none[:, 0] == 0) & (ee_none[:, 1] == 5))
+
+
+def test_meshlet_high_recall_k8_upper_vt_reverse_scatter():
+    # In K=8 high_recall=True, upper-half VT slot fj=4 (rank 0 <= 1) must still
+    # scatter deterministic reverse hints on reuse steps to a lower-ID owner.
+    r = 0.01
+    tri = np.array([[0.0, 0.0, 0.0], [0.003, 0.0, 0.0], [0.0, 0.003, 0.0]], dtype=np.float32)
+    # Face 0 at z=0 (owner edge 0); blockers 1..4 above face 5 (> r from face 0);
+    # face 5 at z=0.0065 sees blockers 1..4 in slots 0..3 and face 0 in slot 4.
+    zs = [0.0, 0.0105, 0.0110, 0.0115, 0.0120, 0.0065]
+    points = np.vstack([tri + np.array([0.0, 0.0, z], dtype=np.float32) for z in zs])
+    faces = np.arange(len(points), dtype=np.int32).reshape(-1, 3)
+
+    d = WarpMeshletCollisionDetector(points, faces, query_radius=r, top_k=8, high_recall=True, stride=6)
+    assert tuple(d.edges[0]) == (0, 1) and tuple(d.edges[15]) == (15, 16)
+    d.detect(points)
+    d.ee_rev.fill_(0)
+    vt1, _ = d.detect(points)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+    assert vt1[vt1[:, 0] == 15, 1].tolist()[4] == 0
+    # Step 1 (new_phase=1), edge 15, qi=0, fj=4 (rank=0, (fj>>2)*2=2), c_idx=0 -> col 6.
+    assert d.ee_rev.numpy()[0, 6] == 2147483647 - 15
+
+    # Isolate that single upper-half reverse hint and verify step 2 decodes (0, 15).
+    rev_only = np.zeros_like(d.ee_rev.numpy())
+    rev_only[0, 6] = 2147483647 - 15
+    d.ee_rev.assign(rev_only)
+    d.vt_prev.fill_(-1)
+    d.ee_prev.fill_(-1)
+    _, ee2 = d.detect(points)
+    assert d.state.numpy()[2] == 0 and d.state.numpy()[3] == 0
+    assert np.any((ee2[:, 0] == 0) & (ee2[:, 1] == 15))
     assert d.ee_rev.numpy()[0, 6] == 0
