@@ -108,6 +108,15 @@ run fails validation.
   Linux container (Ubuntu 22.04, driver 580.126.16, CUDA 13.1.115) at a 650 W
   limit. The GPU was idle before the build and the runs were consecutive.
   No porting fixes were needed.
+- The H200 group is an independent three-run replication from a clean checkout
+  of `85b612a9297ec6c8bf7c4688f48cd4074d34f036`, built with
+  `scripts/build_cuda.sh` (architecture from `nvidia-smi`, `sm_90`) and run
+  with `fcd-bench-cuda --device-only --json` in a Linux virtual machine without
+  a container, at the default 700 W limit. The runs were consecutive and no
+  other process used the GPU, but unrelated jobs kept the 16 virtual CPUs busy
+  (load average about 40). In 14 of the 104 scene rows, one run took more than
+  1.2 times the median, by up to 2.5 times. Treat the ranges as an upper bound
+  on an idle machine. No porting fixes were needed.
 - The BVH8 mode called `exact` performs a full traversal at every step.
   The displayed 100.0% hides small disagreements with the CPU reference.
   On 32K Two-Layer Shear, for example, the first M5 run has 99.9856% critical
@@ -128,3 +137,4 @@ run fails validation.
 | [V100](results/v100) | NVIDIA Tesla V100-DGXS-32GB (32 GB, 300 W), Linux (Ubuntu 22.04.5 LTS), CUDA 12.0.140, driver 580.196.07 | CUDA device-only, sm_70 |
 | [M3](results/m3) | Apple M3 (8 CPU / 10 GPU cores, 24 GB), macOS 27.2, Swift 6.2.3 | Release Metal |
 | [H100](results/h100) | NVIDIA H100 (80 GB HBM3, 650 W), Linux (Ubuntu 22.04 container), CUDA 13.1.115, driver 580.126.16 | CUDA device-only, sm_90 |
+| [H200](results/h200) | NVIDIA H200 (141 GB HBM3e, 700 W), Linux (Ubuntu 24.04.4 LTS), CUDA 13.0.88, driver 580.159.04 | CUDA device-only, sm_90 |
