@@ -219,24 +219,30 @@ static void testConfigAndScheduling() {
     fcd_core_build_bvh8_layout(1500, 500, 3000, 0.0075f, &eu, &eNodes);
     EXPECT_TRUE(fu.numLevels == 4u && fNodes == 125u + 16u + 2u + 1u);
     EXPECT_TRUE(fcd_core_bvh8_edge_child_max_count(&eu) == (24u + 3u + 1u) * 8u);
-    EXPECT_TRUE(fcd_core_will_skip_bvh8_step(0, 2) == 0);
-    EXPECT_TRUE(fcd_core_will_skip_bvh8_step(1, 2) == 1);
+    EXPECT_TRUE(fcd_core_will_skip_bvh8_step(0, 2, 0.01f, 0.01f) == 0);
+    EXPECT_TRUE(fcd_core_will_skip_bvh8_step(1, 2, 0.01f, 0.01f) == 1);
+    // A narrower query can reuse the previous pairs. A wider one has to search.
+    EXPECT_TRUE(fcd_core_will_skip_bvh8_step(1, 2, 0.01f, 0.005f) == 1);
+    EXPECT_TRUE(fcd_core_will_skip_bvh8_step(1, 2, 0.01f, 0.012f) == 0);
 
     uint32_t bvhPing = 99;
     int32_t runCfl = -1;
     // Step 0: first detection -> ping 0, predictScale == 0.0, no CFL pass yet
-    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.01f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 1);
+    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.0f, 0.01f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 1);
     EXPECT_TRUE(bvhStep == 1u && bvhDetect == 1u && bvhPing == 0u && runCfl == 0 && fu.maxPairs == 2048u && eu.maxPairs == 3072u);
     EXPECT_NEAR(fu.queryRadiusSq, 0.0001f, 1e-8f);
     EXPECT_NEAR(fu.predictScale, 0.0f, 1e-8f);
     // Step 1: amortized skip
-    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.01f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 0);
+    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.01f, 0.01f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 0);
     EXPECT_TRUE(bvhStep == 2u && bvhDetect == 1u);
     // Step 2: second detection -> ping 1, predictScale == 0.25, runCfl == 1
-    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.01f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 1);
+    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.01f, 0.01f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 1);
     EXPECT_TRUE(bvhStep == 3u && bvhDetect == 2u && bvhPing == 1u && runCfl == 1);
     EXPECT_NEAR(fu.predictScale, 0.25f, 1e-7f);
     EXPECT_NEAR(eu.predictScale, 0.25f, 1e-7f);
+    // Step 3: off schedule, but the radius grew -> runs with the new radius
+    EXPECT_TRUE(fcd_core_prepare_bvh8_step(&bvhStep, &bvhDetect, 2, 0.01f, 0.012f, 2048, 3072, &fu, &eu, &bvhPing, &runCfl) == 1);
+    EXPECT_TRUE(bvhStep == 4u && bvhDetect == 3u && fu.queryRadius == 0.012f && eu.queryRadius == 0.012f);
 
     FcdBvh8UpperParams up{};
     uint32_t upperTgs = 0;
@@ -253,7 +259,7 @@ static void testConfigAndScheduling() {
     EXPECT_TRUE(fcd_core_bvh8_upper_step(&badFu, &eu, 9, &up, &upperTgs) == 0);
 
     // Null io_step_counter safety
-    EXPECT_TRUE(fcd_core_prepare_bvh8_step(nullptr, &bvhDetect, 1, 0.01f, 64, 64, &fu, &eu, &bvhPing, &runCfl) == 0);
+    EXPECT_TRUE(fcd_core_prepare_bvh8_step(nullptr, &bvhDetect, 1, 0.01f, 0.01f, 64, 64, &fu, &eu, &bvhPing, &runCfl) == 0);
     fcd_core_prepare_st_step(nullptr, 2, 10, 10, 10, 16384, 0.01f, 0.01f, 64, 64, &st, &ping, &cflCheck);
 }
 

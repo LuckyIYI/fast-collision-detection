@@ -48,7 +48,8 @@ class SweptOutputTest(unittest.TestCase):
                 # independently reconstructed poses use the same initial cache.
                 vt0, ee0, _ = d.detect(rest, query_radius=1e-6)
                 self.assertEqual((len(vt0), len(ee0)), (0, 0))
-                d.detect(moved)
+                # Keep the radius: a wider one would search on this step instead of reusing the pairs.
+                d.detect(moved, query_radius=1e-6)
                 actual, counts = read(d, moved)
                 if caps:
                     self.assertEqual(counts, (31, 53))

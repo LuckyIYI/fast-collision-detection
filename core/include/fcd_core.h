@@ -296,10 +296,14 @@ static inline int32_t fcd_core_bvh8_upper_step(
     return 1;
 }
 
-/* Returns 1 if an amortized BVH8 step at `step_counter` will be skipped (no GPU work). */
-static inline int32_t fcd_core_will_skip_bvh8_step(uint32_t step_counter, uint32_t bvh_stride) {
+/* Returns 1 if an amortized BVH8 step at `step_counter` will be skipped (no GPU work).
+ * A skipped step returns the previous pairs, which were searched with `last_radius`. A wider
+ * query can admit pairs that search never considered, even on a still mesh, so it must run. */
+static inline int32_t fcd_core_will_skip_bvh8_step(
+    uint32_t step_counter, uint32_t bvh_stride, float last_radius, float query_radius
+) {
     const uint32_t stride = (bvh_stride > 0u) ? bvh_stride : 1u;
-    return (step_counter % stride) != 0u ? 1 : 0;
+    return ((step_counter % stride) != 0u && query_radius <= last_radius) ? 1 : 0;
 }
 
 /* Advances `*io_step_counter`, updates `*io_bvh_detect_count`, `io_face_u`, and `io_edge_u`
@@ -310,6 +314,7 @@ static inline int32_t fcd_core_prepare_bvh8_step(
     uint32_t* io_step_counter,
     uint32_t* io_bvh_detect_count,
     uint32_t bvh_stride,
+    float last_radius,
     float query_radius,
     uint32_t max_vt_pairs,
     uint32_t max_ee_pairs,
@@ -322,7 +327,7 @@ static inline int32_t fcd_core_prepare_bvh8_step(
     const uint32_t stride = (bvh_stride > 0u) ? bvh_stride : 1u;
     const uint32_t step = *io_step_counter;
     *io_step_counter = step + 1u;
-    if ((step % stride) != 0u) return 0;
+    if (fcd_core_will_skip_bvh8_step(step, stride, last_radius, query_radius)) return 0;
 
     uint32_t cur_bvh = 0u;
     if (io_bvh_detect_count) {

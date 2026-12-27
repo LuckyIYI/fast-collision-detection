@@ -1039,6 +1039,9 @@ public:
         const uint32_t maxVt = (overrideMaxVt > 0u) ? overrideMaxVt : maxVtPairs;
         const uint32_t maxEe = (overrideMaxEe > 0u) ? overrideMaxEe : maxEePairs;
 
+        // A skipped BVH8 step returns the previous pairs, whichever backend found them.
+        if (config.backend != FCD_BACKEND_BVH8) lastBvhRadius = qR;
+
         if (config.backend == FCD_BACKEND_SIGNED_TRANSPORT) {
             if (!ensureSignedTransport()) return -1;
             ++stepCounter;
@@ -1078,11 +1081,12 @@ public:
                     &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass, &isOddCflStep
                 );
             } else {
-                if ((step % stride) == 0u && bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
+                if (!fcd_core_will_skip_bvh8_step(step, stride, lastBvhRadius, qR) &&
+                    bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
                     bvhDetectCount = 0u;
                 }
                 if (!fcd_core_prepare_bvh8_step(
-                        &stepCounter, &bvhDetectCount, config.bvh_stride, qR, maxVt, maxEe,
+                        &stepCounter, &bvhDetectCount, stride, lastBvhRadius, qR, maxVt, maxEe,
                         &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass)) {
                     return 0;
                 }
@@ -1325,9 +1329,10 @@ public:
         }
         auto& io = *standalone;
         const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);
+        const float qR = (queryRadius > 0.0f) ? queryRadius : config.query_radius;
         const bool willSkip = (config.backend == FCD_BACKEND_BVH8)
                            && !(bvhHighRecall && config.bvh_stride > 1u)
-                           && (fcd_core_will_skip_bvh8_step(stepCounter, config.bvh_stride) != 0);
+                           && (fcd_core_will_skip_bvh8_step(stepCounter, config.bvh_stride, lastBvhRadius, qR) != 0);
 
         double gpuMs = 0.0;
         if (!willSkip) {

@@ -2395,6 +2395,73 @@ void testBvhHighRecallAndCudaGraph() {
     fcd_destroy(refTop8Close);
 }
 
+void testAmortizedBvhRadiusGrowth() {
+    std::printf("[test] amortized bvh8 searches when the query radius grows between searches\n");
+    // Two still triangles 6 mm apart. All six vertex-face and nine edge-edge pairs enter range
+    // together when the radius goes from 5 to 7 mm.
+    const std::vector<float> pos = {
+        0.0f, 0.0f, -0.003f,  0.002f, 0.0f, -0.003f,  0.0f, 0.002f, -0.003f,
+        0.0f, 0.0f,  0.003f,  0.002f, 0.0f,  0.003f,  0.0f, 0.002f,  0.003f,
+    };
+    const std::vector<uint32_t> faces = { 0u, 1u, 2u, 3u, 4u, 5u };
+    const float narrow = 0.005f, wide = 0.007f;
+    // Single-step pulses, a held radius and a shrink followed by regrowth.
+    const float radii[] = { narrow, wide, narrow, wide, wide, narrow, narrow, wide, narrow, wide, wide, wide };
+
+    for (uint32_t stride : { 1u, 2u, 4u, 6u }) {
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_BVH8, narrow, &cfg);
+        cfg.bvh_stride = stride;
+        FcdDetector* det = fcd_create(pos.data(), 6u, faces.data(), 2u, &cfg);
+        CHECKF(det != nullptr, "bvh8 stride %u create failed", stride);
+        if (!det) continue;
+
+        auto detect = [&](float radius) {
+            FcdDetectStats st{};
+            CHECK(fcd_detect(det, pos.data(), radius, nullptr, nullptr, nullptr, nullptr, &st) == 0, "bvh8 detect");
+            if (radius == wide) {
+                CHECKF(st.vt_count == 6u && st.ee_count == 9u,
+                       "bvh8 stride %u at 7 mm: got (%u, %u), expected (6, 9)", stride, st.vt_count, st.ee_count);
+            }
+            return st;
+        };
+        for (float radius : radii) (void)detect(radius);
+
+        // A radius that does not grow keeps the schedule and reuses the wide pairs.
+        fcd_reset(det);
+        CHECK(detect(wide).gpu_ms > 0.0, "bvh8 step 0 did not search");
+        for (uint32_t s = 1u; s < stride; ++s) {
+            CHECKF(detect(s % 2u ? narrow : wide).gpu_ms == 0.0, "bvh8 stride %u searched at step %u", stride, s);
+        }
+
+        // The pairs of a detour through another backend can also be too narrow to reuse.
+        fcd_reset(det);
+        (void)detect(wide);
+        fcd_set_backend(det, FCD_BACKEND_ST_KNN);
+        (void)detect(narrow);
+        fcd_set_backend(det, FCD_BACKEND_BVH8);
+        (void)detect(wide);
+
+        // The stream entry point follows the same rule and reports whether it enqueued work.
+        uint32_t maxVt = 0u, maxEe = 0u, counts[2]{};
+        fcd_get_pair_capacity(det, &maxVt, &maxEe);
+        DeviceDetectBuffers buf;
+        CHECK(buf.alloc(pos, maxVt, maxEe), "bvh8 radius buffers");
+        fcd_reset(det);
+        const float streamRadii[] = { narrow, narrow, wide, wide };
+        for (uint32_t s = 0u; s < 4u; ++s) {
+            const int32_t runs = (s % stride == 0u || s == 2u) ? 1 : 0;
+            CHECKF(fcd_cuda_encode_detect(det, buf.d_pos, streamRadii[s], buf.d_vtV, buf.d_vtF, buf.d_ee0, buf.d_ee1,
+                                          buf.d_counters, 0, 0, nullptr) == runs,
+                   "bvh8 stride %u stream step %u: expected return %d", stride, s, runs);
+        }
+        CHECK(cudaMemcpy(counts, buf.d_counters, sizeof(counts), cudaMemcpyDeviceToHost) == cudaSuccess, "bvh8 counts");
+        CHECKF(counts[0] == 6u && counts[1] == 9u, "bvh8 stride %u stream counts (%u, %u), expected (6, 9)",
+               stride, counts[0], counts[1]);
+        fcd_destroy(det);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2432,6 +2499,7 @@ int main(int argc, char** argv) {
     testDirectedVtGroupExclusion();
     testGridHashAllocationRetry();
     testBvhHighRecallAndCudaGraph();
+    testAmortizedBvhRadiusGrowth();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");

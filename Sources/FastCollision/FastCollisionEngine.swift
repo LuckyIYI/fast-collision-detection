@@ -47,7 +47,7 @@ public struct CollisionConfig {
     public var stDiscovery: StDiscovery
     /// ST-kNN: spatial discovery every N steps (2 = alternating, 1 = every step, 0 = no discovery).
     public var hashStride: Int
-    /// BVH8: refit + query every N steps (1 = exact every step, 2 = 2-step amortized).
+    /// BVH8: refit + query every N steps and when the query radius grows (1 = exact every step, 2 = 2-step amortized).
     public var bvhStride: Int
     /// BVH8: nearest candidates kept per query (0 = auto: 4 * bvhStride, capped at 16).
     /// Amortized steps reuse the last pair list, so it has to hold the contacts that
@@ -1152,6 +1152,8 @@ public final class FastCollisionEngine {
         // pose without increasing writes into a caller's original allocation.
         let vtCapacity = swept ? min(resultVtCapacity, min(vtPairV.length, vtPairF.length) / 4) : maxVtPairs
         let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
+        // A skipped BVH8 step returns the previous pairs, whichever backend found them.
+        if config.backend != .bvh8 { lastBvhRadius = qR }
         if config.backend == .signedTransport {
             // As for meshletKnn, lazy setup after a switch must succeed on this
             // nonthrowing path. Clients can preflight via prepareSignedTransport().
@@ -1241,11 +1243,12 @@ public final class FastCollisionEngine {
                 // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
                 // After a detour through another backend its saved positions are many steps old,
                 // so this detection starts cold like the first one.
-                if (Int(step) % stride) == 0 && bvhDetectCount > 0 && step &- lastBvhDetectStep != UInt32(stride) {
+                if fcd_core_will_skip_bvh8_step(step, UInt32(stride), lastBvhRadius, qR) == 0
+                    && bvhDetectCount > 0 && step &- lastBvhDetectStep != UInt32(stride) {
                     bvhDetectCount = 0
                 }
                 guard fcd_core_prepare_bvh8_step(
-                    &stepCounter, &bvhDetectCount, UInt32(stride), qR, maxVt, maxEe,
+                    &stepCounter, &bvhDetectCount, UInt32(stride), lastBvhRadius, qR, maxVt, maxEe,
                     &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass
                 ) != 0 else {
                     return false

@@ -24,7 +24,7 @@ typedef struct FcdConfig {
     uint32_t max_vt_pairs;   // 0 = auto (vertex_count * K); query the result with fcd_get_pair_capacity
     uint32_t max_ee_pairs;   // 0 = auto (edge_count * K); K = 4, or min(16, 4 * bvh_stride) when bvh_stride > 1 (grid-hash stops at this cap)
     uint32_t hash_stride;    // ST-kNN spatial discovery stride (default 2, 1 = every step, 0 = disabled)
-    uint32_t bvh_stride;     // BVH8: refit+query every N steps (default 1 = exact every step; 2 = amortized, keeps 4*N nearest per query)
+    uint32_t bvh_stride;     // BVH8: refit+query every N steps and when query_radius grows (default 1 = exact every step; 2 = amortized, keeps 4*N nearest per query)
     uint32_t meshlet_high_recall; // Meshlet-kNN: 0 = fast default, 1 = high recall, 2 = CUDA opt-in direct EE spatial discovery
 } FcdConfig;
 
