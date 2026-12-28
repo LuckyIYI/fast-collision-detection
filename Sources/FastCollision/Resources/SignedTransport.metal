@@ -22,8 +22,14 @@ inline Vec normal(Vec u, Vec v) {
 // keeps a normal float's largest component in [1, 4) after multiplication.
 inline Real directionScale(Vec v) {
     const Vec m = abs(v);
+    const float largest = max(m.x, max(m.y, m.z));
+    const uint biased = as_type<uint>(largest) >> 23;
+    // For normal inputs frexp returns biased - 126, so the scale's
+    // biased exponent is 254 - biased, clamped to [1, 253].
+    if (biased > 0u && biased < 255u)
+        return as_type<float>(max(1u, 254u - biased) << 23);
     int exponent;
-    frexp(max(m.x, max(m.y, m.z)), exponent);
+    frexp(largest, exponent);
     return ldexp(1.f, clamp(1 - exponent, -126, 126));
 }
 #pragma METAL fp math_mode(fast)
@@ -188,21 +194,28 @@ inline uint4 bins(float4 v, float4 origin, float4 scale) {
     return uint4(clamp((v - origin) * scale, 0.f, 31.f));
 }
 
-// One workgroup owns one 32-bit word. Explicit workgroup barriers keep
-// the representation independent of the number of lanes in a SIMD group.
+// One 32-thread workgroup owns one word. Only a full 32-lane SIMD
+// group can exchange every bit directly. Other widths use shared memory.
 inline void expose(device Field& field, float4 low, float4 high, bool live,
-                   threadgroup Shared& s, uint i) {
-    s.lo[i] = low;
-    s.hi[i] = high;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint step = 16; step != 0; step >>= 1) {
-        if (i < step) {
-            s.lo[i] = min(s.lo[i], s.lo[i + step]);
-            s.hi[i] = max(s.hi[i], s.hi[i + step]);
-        }
+                   threadgroup Shared& s, uint i, uint width) {
+    float4 origin, upper;
+    if (width == 32) {
+        origin = simd_min(low);
+        upper = simd_max(high);
+    } else {
+        s.lo[i] = low;
+        s.hi[i] = high;
         threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint step = 16; step != 0; step >>= 1) {
+            if (i < step) {
+                s.lo[i] = min(s.lo[i], s.lo[i + step]);
+                s.hi[i] = max(s.hi[i], s.hi[i + step]);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        origin = s.lo[0];
+        upper = s.hi[0];
     }
-    const float4 origin = s.lo[0], upper = s.hi[0];
     const float4 scale = 31.9999f / max(upper - origin, 1.e-19f);
     if (i == 0) {
         field.origin = origin;
@@ -214,13 +227,19 @@ inline void expose(device Field& field, float4 low, float4 high, bool live,
     const uint liveBits = 0u - uint(live);
     uint4 left = uint4(liveBits) << enter;
     uint4 right = uint4(liveBits) >> (31u - leave);
-    // Exchange one bit of the threshold with one bit of the label at
-    // each step. Alternating banks prevent loads racing the next store.
+    // Each step exchanges one threshold bit with one label bit.
+    // XOR selects the same partner in both paths.
     const uint keep[5] = {0x55555555u,0x33333333u,0x0f0f0f0fu,0x00ff00ffu,0x0000ffffu};
     #pragma unroll
     for (uint j = 0; j < 5; ++j) {
-        const uint k = (j & 1u) * 32;
         const uint bit = 1u << j;
+        if (width == 32) {
+            left = transposeStep(left, simd_shuffle_xor(left, ushort(bit)), i, bit, keep[j]);
+            right = transposeStep(right, simd_shuffle_xor(right, ushort(bit)), i, bit, keep[j]);
+            continue;
+        }
+        // Alternate banks so the next store cannot race this load.
+        const uint k = (j & 1u) * 32;
         s.left[k+i] = left;
         s.right[k+i] = right;
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -248,7 +267,8 @@ kernel void signedDeposit(constant Params& p [[buffer(0)]],
                           device Field* fine [[buffer(4)]],
                           device uint* counts [[buffer(5)]],
                           uint g [[threadgroup_position_in_grid]],
-                          uint lane [[thread_index_in_threadgroup]]) {
+                          uint lane [[thread_index_in_threadgroup]],
+                          uint width [[threads_per_simdgroup]]) {
     if (g == 0 && lane < 2 && p.preserve == 0) counts[lane] = 0;
     if (g >= p.leafT + p.leafE) return;
     const bool face = g < p.leafT;
@@ -269,7 +289,7 @@ kernel void signedDeposit(constant Params& p [[buffer(0)]],
     }
     threadgroup Shared s;
     expose(fine[g],float4(min(a,min(b,c)),float(id.w)),float4(max(a,max(b,c)),float(id.w)),
-           good && i < n,s,lane);
+           good && i < n,s,lane,width);
 }
 
 kernel void signedCombine(constant Params& p [[buffer(0)]],
@@ -278,7 +298,8 @@ kernel void signedCombine(constant Params& p [[buffer(0)]],
                           device Field* outer [[buffer(14)]],
                           constant uint& level [[buffer(16)]],
                           uint g [[threadgroup_position_in_grid]],
-                          uint lane [[thread_index_in_threadgroup]]) {
+                          uint lane [[thread_index_in_threadgroup]],
+                          uint width [[threads_per_simdgroup]]) {
     const uint split = level ? p.outerT : p.bandsT;
     const uint nt = level ? p.bandsT : p.leafT;
     const uint ne = level ? p.bandsE : p.leafE;
@@ -289,7 +310,7 @@ kernel void signedCombine(constant Params& p [[buffer(0)]],
     device Field* output = level ? outer : bands;
     device const Field& child = input[(face ? 0 : nt) + min(i,n-1)];
     threadgroup Shared s;
-    expose(output[g],child.origin,child.upper,i<n,s,lane);
+    expose(output[g],child.origin,child.upper,i<n,s,lane,width);
 }
 
 inline uint take(thread uint& mask) {
