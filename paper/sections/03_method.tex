@@ -4,10 +4,10 @@
 Let $Q$ be the set of query primitives (vertices for VT, or edges for EE) and $T$ be the set of target primitives (triangles for VT, or edges for EE) on a deforming mesh with positions $\mathbf{x}_t$ at substep $t$.
 We model each query $q \in Q$ by a persistent cache $C_t(q) \subseteq T$ of at most $K$ admissible targets ranked by distance $d_t(q,p)$ (compared in squared form).
 Let $D_t(q)$ denote the admissible targets after excluding incident pairs, applying the local crease rule and, for EE, keeping only partners with higher IDs.
-For nonincident primitives linked by a mesh edge (the 1-ring), all standard VT and EE backends and the frozen oracle require $d_t(q,p)<\delta$, where $\delta=2.4$\,mm.
+For nonincident primitives linked by a mesh edge (the 1-ring), all standard VT and EE backends and the frozen CPU oracle that scores recall (Section~\ref{sec:eval}) require $d_t(q,p)<\delta$, where $\delta=2.4$\,mm.
 This length is fixed independently of the mesh pitch $h$ and radius $r$, so refining a uniform grid to $h<\delta$ can admit enough same-sheet neighbors to fill the cache.
 Conversely, a 1-ring crease on an anisotropic sliver with $\delta\le d_t(q,p)<r$ is absent from both $D_t(q)$ and the recall denominator (Section~\ref{sec:closed-loop}).
-The cache can keep an admissible target beyond the emission radius and may reorder entries for propagation.
+The cache itself is not cut at the emission radius $r$: it can keep an admissible target beyond $r$ and may reorder entries for propagation.
 At each substep the query combines four sources into a seed pool $B_t(q)$ and refines it to form $P_t(q)$ (Figure~\ref{fig:teaser}).
 \begin{align}
   B_t(q) &= C_{t-1}(q) \cup R_{t-1}(q) \cup \Omega_t(q) \nonumber \\
@@ -20,10 +20,10 @@ At each substep the query combines four sources into a seed pool $B_t(q)$ and re
 The five operators play complementary roles:
 \begin{enumerate}[leftmargin=*,nosep]
   \item \textbf{Temporal reuse} $C_{t-1}(q)$ rechecks up to $K$ old targets at their current positions.
-  \item \textbf{Reverse feedback} $R_{t-1}(q)$ passes hints to other queries, including the canonical owner of an EE pair (for EE, query $q$ owns its pair with $p$ only if $p>q$). Concurrent writes can overwrite a hint.
+  \item \textbf{Reverse feedback} $R_{t-1}(q)$ passes hints to other queries, including the canonical owner of an EE pair (for EE, query $q$ owns its pair with $p$ only if $p>q$). Concurrent writes can overwrite a hint, so two runs can return different pair lists; Section~\ref{sec:baselines} compares cached-mode recall across GPUs.
   \item \textbf{Query-mesh propagation} $N_Q(q)$ shares discoveries across adjacent queries (Graph-JFA) using up to $m$ sampled entries of each selected neighbor, denoted by $C^{(m)}$.
   \item \textbf{Amortized spatial discovery} $\Omega_t(q)$ seeds newly arriving sheets on scheduled substeps (stride $s$) or immediately on GPU CFL triggers.
   \item \textbf{Target-mesh refinement} $F_t$ collects the neighbors visited during a bounded best-first search. Each expansion can introduce a seed for the next one.
 \end{enumerate}
 
-The benchmark compares three critical-recall targets for both VT and EE: \textbf{Tier~1 Exact} ($100.0\%$), \textbf{Tier~2 High-Recall} ($\ge 99.5\%$), and \textbf{Tier~3 Fast} ($\ge 95.0\%$). Stride, probe count and frontier depth control search effort, and the achieved recall depends on the trajectory. In the configuration rows of Tables~\ref{tab:pareto} and~\ref{tab:newton}, the tier label and the PASS label name the tier a configuration is entered for; a configuration may also exceed a higher tier's thresholds, as the meshlet \code{s=6} rows do at the reported precision.
+The benchmark compares three critical-recall targets for both VT and EE: \textbf{Tier~1 Exact} ($100.0\%$), \textbf{Tier~2 High-Recall} ($\ge 99.5\%$), and \textbf{Tier~3 Fast} ($\ge 95.0\%$). Stride, probe count and frontier depth control search effort, and the achieved recall depends on the trajectory. In the configuration rows of Tables~\ref{tab:pareto} and~\ref{tab:newton}, the tier label (beside PASS in Table~\ref{tab:newton}) names the tier a configuration is entered for; a configuration may also exceed a higher tier's thresholds, as the meshlet \code{s=6} rows do at the reported precision.

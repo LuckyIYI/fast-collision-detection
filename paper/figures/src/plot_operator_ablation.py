@@ -147,7 +147,7 @@ def main():
     # Panel (a): Cross-architecture single-operator Δ time & Crit drop
     # ------------------------------------------------------------------
     ops = [
-        ("w/o Self-reuse $T_{t-1}$", "no_self_temporal", "temporal"),
+        ("w/o Self-reuse $C_{t-1}$", "no_self_temporal", "temporal"),
         ("w/o CFL motion gate", "no_cfl_gate", "cfl"),
         ("w/o Graph-JFA $N_Q$", "no_graph_jfa", "jfa"),
         ("w/o Reverse $R_{t-1}$", "no_reverse", "reverse"),

@@ -24,14 +24,14 @@ distance. Otherwise a tied replacement can change its identity.
 \paragraph{Counting misses.}
 With consistent ranking, misses form a possibly empty prefix of each continuous run of membership in $T^*$. In a finite trace, split each
 query--target pair into such runs, counting runs already active at the
-first sample. Let $B$ be their number and $M=\sum_{t,q}|T_t^*(q)|>0$.
+first sample. Let $L$ be their number and $M=\sum_{t,q}|T_t^*(q)|>0$.
 For run $i$, let $\tau_i$ count missed substeps before the first hit,
 including the whole run if never found. Counting missed memberships
 gives a finite-window form of Little's law~\cite{little1961proof}:
 \begin{equation}
-  \frac{\sum_{i=1}^B \tau_i}{M}
-   = \underbrace{\frac{B}{M}}_{\beta}
-     \underbrace{\frac{1}{B}\sum_{i=1}^B\tau_i}_{\bar{\tau}} .
+  \frac{\sum_{i=1}^L \tau_i}{M}
+   = \underbrace{\frac{L}{M}}_{\beta}
+     \underbrace{\frac{1}{L}\sum_{i=1}^L\tau_i}_{\bar{\tau}} .
   \label{eq:littles}
 \end{equation}
 The turnover rate $\beta$ depends on the scene and the target definition.
@@ -98,14 +98,15 @@ The selected edges are precisely those meeting $D_\lambda$.
 Join points on any two of them inside $D_\lambda$ by a segment.
 In each triangle it traverses, the entry and exit edges are wings
 or coincide. At a vertex, all incident edges meet $D_\lambda$ there
-and consecutive edges in the fan are wings. This also connects the
+and consecutive edges in the fan, which is open at a boundary vertex, are wings. This also connects the
 chain when the segment follows an edge or reduces to a single vertex.
 \end{proof}
 
 \begin{corollary}[Seeded best-first frontier]
 \label{cor:frontier}
 On this sheet, start with a nearest edge and consider every wing.
-Expanding the closest unexpanded edge $K-1$ times suffices to recover
+Expanding the closest unexpanded edge $K-1$ times, with the nearest
+edge itself expanded first, suffices to recover
 a Top-$K$ by distance, with any choice among ties, for $K\le |E(S)|$.
 \end{corollary}
 \begin{proof}
@@ -126,7 +127,8 @@ short of the corollary's budget. Each expansion takes the closest
 unexpanded entry of the current list, so a wing proposed by one
 expansion can seed the next. It evaluates larger canonical IDs
 directly and routes smaller ones through reverse hints for a later
-step. Incident and local exclusions can also cut a path.
+step. This deferral can cut a wing path, as can the incident and local
+exclusions.
 On folded or nonconvex sheets, separate components of a distance
 sublevel set may each need a seed.
 
@@ -161,6 +163,7 @@ query's own sheet fill those slots, or when an edge--edge approach is
 closest away from the vertex projections, so that no inspected
 triangle contains the target edge. Consistent with this, default
 \STNCMeshlet{} recovers $57.2\%$ of the nonstructural EE Top-4 slots
+(targets over four mesh hops away or at least $r$ apart at rest)
 on \emph{12K Irregular Sleeve}, against $64.8\%$ for \STNCHash{}
 \code{fast, s=6} and $77.6\%$ at \code{s=2}
 (Section~\ref{sec:ablation}, Figure~\ref{fig:contact-audit}).

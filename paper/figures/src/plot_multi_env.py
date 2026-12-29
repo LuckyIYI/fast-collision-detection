@@ -114,7 +114,7 @@ def main():
         batch_default = 7.8 if verts == 2048 else 15.2
         batch_top = top(batch_default, 0, verts)
         ax_batch.set_ylim(0, batch_top)
-        ax_batch.set_xlabel("Independent worlds ($E$, linear)")
+        ax_batch.set_xlabel("Independent worlds ($W$, linear)")
         ax_batch.grid(True, which="major", color=figstyle.GRID, linewidth=0.45)
 
         best_mode = "hash" if verts == 2048 else "meshlet"
@@ -145,7 +145,7 @@ def main():
         tput_default = 140 if verts == 2048 else 112
         tput_top = top(tput_default, 1, verts)
         ax_tput.set_ylim(0, tput_top)
-        ax_tput.set_xlabel("Independent worlds ($E$, log$_2$ scale, up to 8 streams)")
+        ax_tput.set_xlabel("Independent worlds ($W$, log$_2$ scale, up to 8 streams)")
         ax_tput.grid(True, which="major", color=figstyle.GRID, linewidth=0.45)
 
         tput_offsets = {

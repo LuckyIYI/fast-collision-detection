@@ -3,6 +3,6 @@ A cloth solver may take hundreds of substeps per second. Many nearby triangles a
 We introduce \emph{Spatio-Temporal Neighbor Caching} (\STNC{}). In our main configuration each query retains up to four of the closest targets it has found, ranked by exact distance, rechecks them as the mesh moves, and periodically searches for new contacts using a face hash or a meshlet hierarchy.
 We separate target turnover from discovery delay and prove when three local expansions from a nearest edge recover the four closest edges on a convex planar triangulated sheet.
 Across 13 dynamic scenes, \STNCHash{} at stride two achieves \textbf{99.9\% critical recall} for both vertex--triangle and edge--edge queries with no invalid pairs in a three-substep window. This measures coverage of the four nearest eligible targets, with critical slots restricted to distances below half the search radius.
-Compared with exact BVH8, summed GPU time falls from 5.547 to 4.154\,ms on Apple~M5 and from 5.712 to 4.579\,ms on NVIDIA~Tesla~T4.
+Compared with an exact eight-way bounding volume hierarchy (BVH8), summed GPU time falls from 5.547 to 4.154\,ms on Apple~M5 and from 5.712 to 4.579\,ms on NVIDIA~Tesla~T4.
 Closed-loop cloth experiments show where the four-slot limit matters even with exact search.
 \end{abstract}

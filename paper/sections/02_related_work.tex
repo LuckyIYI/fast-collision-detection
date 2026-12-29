@@ -28,7 +28,7 @@ NN-Descent~\cite{dong2011nndescent} constructs $k$-NN graphs via local neighbor-
 \paragraph{Incremental Search, Reverse Neighbors \& Spatial Ordering.}
 As in distance browsing~\cite{hjaltason1999distance}, target-mesh refinement expands the closest available hit first.
 Corollary~\ref{cor:frontier} specifies when $K-1$ such expansions suffice.
-Reverse feedback $R_{t-1}(q)$ applies the reverse nearest-neighbor relation~\cite{korn2000influence} across substeps: a target that found $q$ in its own Top-$K$ is offered back to $q$, independent of the graph-ANN setting above.
+Reverse feedback applies the reverse nearest-neighbor relation~\cite{korn2000influence} across substeps: a target that found $q$ in its own Top-$K$ is offered back to $q$, independent of the graph-ANN setting above.
 Adaptive rest-pose Morton (Z-order) reordering~\cite{morton1966geodetic}, long used to sequence hashed spatial cells on parallel hardware~\cite{warren1993hashed}, makes cell lookups warp-coherent and, like cache-oblivious mesh layouts~\cite{yoon2005cacheoblivious}, keeps 1-ring index deltas small enough for 16-bit adjacency.
 
 \paragraph{Spatial Hashing, Jump Flooding \& Reservoir Reuse.}
@@ -41,4 +41,5 @@ A deforming mesh offers no such lattice for long jumps.
 Graph-JFA reads the caches of a few fixed rest-mesh neighbors, mostly from the 1-ring, once per substep, and relies on persistence across substeps for the reach that jump flooding obtains from its long steps.
 ReSTIR keeps a fixed-size reservoir per pixel and refreshes it by temporal and spatial reuse with weighted resampling on the GPU~\cite{bitterli2020restir}.
 \STNC{} shares this pattern of fixed per-element state refreshed from the previous step and from neighbors, but ranks each cache deterministically by exact distance, so a reused target that remains in the true Top-$K$ stays cached (Lemma~\ref{lem:persistence}).
-Pseudo-random choices, such as the reservoir in an overflowing bucket, decide what a probe proposes, not how candidates are ranked.
+The reservoir of an overflowing bucket picks its slot by a fixed hash of face ID, search count and arrival order, with no random seed.
+Such pseudo-random choices decide what a probe proposes, not how candidates are ranked.

@@ -12,7 +12,7 @@ Table~\ref{tab:newton} gives the full A100-PCIE-40GB breakdown comparing all sev
 
 \begin{table*}[tbp]
   \centering
-  \caption{\textbf{Newton/Warp and our CUDA configurations on Suite~v3 (13 scenes), NVIDIA~A100-PCIE-40GB, contributor-measured.} Sum of per-scene GPU ms, median of 3 repeats; recall averaged over the 13 scenes in \%. Newton slots: VT per vertex / directed EE per edge; 16/32 is Newton's default. Overflow: dropped VT / directed EE entries summed over all steps, with the number of scenes that overflow in parentheses. Bloat in parentheses excludes \emph{8K Fast Flick}. \code{Invalid == 0} on every row.}
+  \caption{\textbf{Newton/Warp and our CUDA configurations on Suite~v3 (13 scenes), NVIDIA~A100-PCIE-40GB, contributor-measured.} Sum of per-scene GPU ms, median of 3 repeats; recall averaged over the 13 scenes in \%. Newton slots: VT per vertex / directed EE per edge; 16/32 is Newton's default. Overflow: dropped VT / directed EE entries summed over all steps, with the number of scenes that overflow in parentheses. Bloat in parentheses excludes \emph{8K Fast Flick}. Bold marks the fastest configuration. \code{Invalid == 0} on every row.}
   \label{tab:newton}
   \small
   \setlength{\tabcolsep}{3.5pt}
@@ -105,7 +105,7 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-a
     \textbf{Configuration (\code{st-knn}, \code{hash s=2} unless noted)} & \textbf{M3 ms} & \textbf{M3 $\Delta$} & \textbf{M5 ms} & \textbf{M5 $\Delta$} & \textbf{VT Crit} & \textbf{EE Crit} & \textbf{VT Top-4} & \textbf{EE Top-4} & \textbf{Worst Scene ($\min$ Crit)} \\
     \midrule
     \textbf{Full \STNCHash{} (\code{hash s=2}, default)} & \textbf{5.397} & \textbf{---} & \textbf{4.580} & \textbf{---} & \textbf{99.93\%} & \textbf{99.89\%} & \textbf{99.75\%} & \textbf{99.56\%} & \emph{12K Irregular Sleeve} (99.4\%) \\
-    w/o Self-temporal reuse ($T_{t-1}$) & 5.498 & $+1.9\%$ & 4.614 & $+0.7\%$ & 97.98\% & 99.50\% & 98.15\% & 99.07\% & \emph{32K Single-Layer Fold} (84.4\%) \\
+    w/o Self-temporal reuse ($C_{t-1}$) & 5.498 & $+1.9\%$ & 4.614 & $+0.7\%$ & 97.98\% & 99.50\% & 98.15\% & 99.07\% & \emph{32K Single-Layer Fold} (84.4\%) \\
     w/o All temporal state (memoryless \code{s=2}) & 3.386 & $-37.3\%$ & 2.790 & $-39.1\%$ & 89.26\% & 86.25\% & 86.11\% & 83.11\% & \emph{8K Two-Layer Shear} (63.1\%) \\
     w/o Graph-JFA ($N_Q$) & 4.685 & $-13.2\%$ & 3.975 & $-13.2\%$ & 99.88\% & 99.73\% & 99.58\% & 98.88\% & \emph{8K Tight Twist} (98.8\%) \\
     w/o Reverse hints ($R_{t-1}$) & 4.515 & $-16.3\%$ & 3.940 & $-14.0\%$ & 99.84\% & 98.79\% & 99.50\% & 98.64\% & \emph{10K Unstructured Fold} (94.0\%) \\
@@ -206,7 +206,7 @@ Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete p
 \begin{table*}[tbp]
   \centering
   \caption{NeDO two-layers closed loop (H100, 4{,}040 steps): independent runs with any cloth--cloth crossing,
-  the worst run's maximum crossing count, and median detector time per step. $^\dagger$One further run aborted after the cloth blew up.}
+  the worst run's maximum crossing count, and median detector time per step. \STNCHash{} runs use \code{hash s=2}. $^\dagger$One further run aborted after the cloth blew up.}
   \label{tab:nedo-closedloop}
   \small
   \begin{tabular}{@{}lrrr@{}}
@@ -215,8 +215,8 @@ Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete p
     \midrule
     NeDO grid (all pairs) & 0 / 60 & 0 & --- \\
     BVH8 exact (16) & 0 / 60 & 0 & 0.52 \\
-    \STNC{} (8) & 5 / 60 & 13 & 0.42 \\
-    \STNC{} (4) & 19 / 20 & 1716 & 0.22 \\
+    \STNCHash{} (8) & 5 / 60 & 13 & 0.42 \\
+    \STNCHash{} (4) & 19 / 20 & 1716 & 0.22 \\
     BVH8 exact (4) & 18 / 19$^\dagger$ & 1190 & --- \\
     \bottomrule
   \end{tabular}
@@ -224,7 +224,7 @@ Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete p
 
 \begin{table*}[tbp]
   \centering
-  \caption{\textbf{Triangle shape in the Newton VBD closed loop (NVIDIA~A10, about 32{,}000 vertices).} Crumple (120 frames): runs with any penetration out of all runs, with the worst run's peak count in parentheses. Twist (800 frames): the peak count of the worse of two runs (one for Newton). $r/h$ is the search radius over each sheet's own mean edge length at rest. In the native Newton sliver crumple the sum of excess row entries sampled at frame ends was 7{,}877. The A10 log omits row capacity. The eight-slot \STNCMeshlet{} row was rerun at commit \code{5d8340f}, after the duplicate-pair fix.}
+  \caption{\textbf{Triangle shape in the Newton VBD closed loop (NVIDIA~A10, about 32{,}000 vertices).} Crumple (120 frames): runs with any penetration out of all runs, with the worst run's peak count in parentheses. Twist (800 frames): the peak count of the worse of two runs (one for Newton). $r/h$ is the search radius over each sheet's own mean edge length at rest. In the native Newton sliver crumple the sum of excess row entries sampled at frame ends was 7{,}877. The A10 log omits row capacity. The eight-slot high-recall \STNCMeshlet{} row was rerun at commit \code{5d8340f}, after the duplicate-pair fix.}
   \label{tab:vbd-shapes}
   \small
   \begin{tabular}{@{}lrrrrrrrr@{}}

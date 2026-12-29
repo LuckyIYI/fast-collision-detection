@@ -8,7 +8,7 @@ When motion per substep is small relative to the search radius, many of the near
 Can we exploit this persistence to reduce the work of discovering new targets while keeping a bounded list useful to the solver?
 
 Inspired by the fixed-budget per-pixel Top-$K$ site lists of a differentiable image representation, refreshed by jump flooding and temporal reuse~\cite{iinbor2025sad}, and GPU graph-based approximate nearest-neighbor search~\cite{dong2011nndescent,ootomo2024cagra}, we introduce \emph{Spatio-Temporal Neighbor Caching} (\STNC{}).
-Each query carries a bounded set of targets across substeps. We combine temporal reuse with reverse-neighbor feedback, query-mesh propagation by graph jump flooding (Graph-JFA), CFL-gated spatial discovery and best-first target-mesh refinement.
+Each query carries a bounded set of targets across substeps. We combine temporal reuse with reverse-neighbor feedback, query-mesh propagation by graph jump flooding (Graph-JFA), spatial discovery on a schedule or when motion exceeds a displacement bound (a CFL gate), and best-first target-mesh refinement.
 We target discrete proximity between triangle surfaces with fixed topology; continuous collision detection, remeshing and volumetric interiors are outside our scope.
 
 \paragraph{Contributions.}
