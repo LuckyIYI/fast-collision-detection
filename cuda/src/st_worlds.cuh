@@ -29,7 +29,7 @@ __global__ void resetRows(Schedule s, const State* table) {
     const auto& z = table[w];
     if (!threadIdx.x)
         s.ticks[w] = 0;
-    if (threadIdx.x < 6)
+    if (threadIdx.x < fcd::ST_HASH_STATE_WORDS)
         z.hash[threadIdx.x] = 0;
     if (threadIdx.x < 4)
         z.longState[threadIdx.x] = 0;

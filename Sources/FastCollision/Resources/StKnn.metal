@@ -268,7 +268,10 @@ kernel void st_cfl_check(
 constant int WIDE_FACE_SPAN = 2;
 constant uint WIDE_FACE_MAX_COLUMNS = 65536u;
 
-inline void fileFaceInBucket(uint f, uint h, uint detectCount,
+// Cap the fallback at eight buckets' worth of faces per vertex.
+constant uint VT_OVERFLOW_FACE_LIMIT = 8u * HASH_SLOTS_VT;
+
+inline bool fileFaceInBucket(uint f, uint h, uint detectCount,
                              device atomic_uint* faceHashCount, device uint* faceHashSlots, bool extra = false) {
     uint slot = atomic_fetch_add_explicit(&faceHashCount[h], 1u, memory_order_relaxed);
     if (slot < HASH_SLOTS_VT) {
@@ -279,6 +282,7 @@ inline void fileFaceInBucket(uint f, uint h, uint detectCount,
             faceHashSlots[h * 8u + r] = f;
         }
     }
+    return slot >= HASH_SLOTS_VT;
 }
 
 // ---------- Kernel 1: Double-Buffered Hash Clear + Geometry Pack + Wide-Face Filing + Long-Edge Queue ----------
@@ -328,6 +332,10 @@ kernel void st_pack_insert_hash(
         atomic_store_explicit(&indirectArgs[nextSlot * 4u], 0u, memory_order_relaxed);
         atomic_store_explicit(&hashState[nextSlot], 0u, memory_order_relaxed);
         atomic_store_explicit(&hashState[5], curBuf, memory_order_relaxed);
+        // [6..7] follow the hash banks. On refresh only the previous bank
+        // can be cleared here. The other bank receives concurrent insertions.
+        if (refresh || forgetBuild != 0u)
+            atomic_store_explicit(&hashState[6u + prevBuf], 0u, memory_order_relaxed);
         if (forgetBuild != 0u) {
             // A set flag here means the motion check triggered a signed refresh in this step.
             const bool signedRefresh = forgetBuild == 2u ||
@@ -418,7 +426,10 @@ kernel void st_pack_insert_hash(
                 uint columns = uint(span[(ax + 1u) % 3u]) * uint(span[(ax + 2u) % 3u]);
                 wide = nrm[ax] > 0.0f && columns <= WIDE_FACE_MAX_COLUMNS;
             }
-            fileFaceInBucket(f, hashCell3(cell, u.hashMask), u.detectCount, activeHashCount, faceHashSlots, false);
+            const bool overflow = fileFaceInBucket(f, hashCell3(cell, u.hashMask), u.detectCount,
+                                                   activeHashCount, faceHashSlots, false);
+            if (u.faceCount <= VT_OVERFLOW_FACE_LIMIT && overflow)
+                atomic_store_explicit(&hashState[6u + curBuf], 1u, memory_order_relaxed);
         }
     }
 
@@ -623,7 +634,10 @@ kernel void st_prop_vt(
         }
         bool hasSeed = (own.x != INVALID_ID) || hasRev;
 #endif
-        if (!kAlwaysHash && effDoHash == 0u && !hasSeed) {
+        // A dropped face may become relevant between builds even on a row
+        // without any temporal or reverse seeds.
+        const bool rescan = u.faceCount <= VT_OVERFLOW_FACE_LIMIT && doHashFlag[6u + doHashFlag[5]] != 0u;
+        if (!kAlwaysHash && effDoHash == 0u && !hasSeed && !rescan) {
             for (uint k = 0u; k < 6u; k++) {
                 uint nv = loadAdj8Elem(vertGraph8, v, k);
                 if (nv != INVALID_ID && vtCandIn[nv * CAND_STRIDE] != INVALID_ID) {
@@ -632,7 +646,7 @@ kernel void st_prop_vt(
                 }
             }
         }
-        if (!kAlwaysHash && effDoHash == 0u && !hasSeed) {
+        if (!kAlwaysHash && effDoHash == 0u && !hasSeed && !rescan) {
 #if FCD_ST_TOP_K == 8
             ((device uint4*)vtCandOut)[v * 2u] = uint4(INVALID_ID);
             ((device uint4*)vtCandOut)[v * 2u + 1u] = uint4(INVALID_ID);
@@ -775,6 +789,12 @@ kernel void st_prop_vt(
                 evalFaceCand(v, p, ring, adjacent.y, faceGeo, bodyIds, top);
                 evalFaceCand(v, p, ring, adjacent.z, faceGeo, bodyIds, top);
                 evalFaceCand(v, p, ring, adjacent.w, faceGeo, bodyIds, top);
+            }
+            // Re-rank even a full row against this step's packed geometry.
+            // evalFaceCand applies the same body, adjacency and distance filters.
+            if (rescan) {
+                for (uint i = u.faceCount; i > 0u && topWorst(top) > 0.0f; --i)
+                    evalFaceCand(v, p, ring, i - 1u, faceGeo, bodyIds, top);
             }
             top.promoteNonLocal();
 

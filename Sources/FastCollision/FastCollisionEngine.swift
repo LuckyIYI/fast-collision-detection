@@ -561,7 +561,8 @@ public final class FastCollisionEngine {
             eeRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
             prevPos4      = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
-            doHashFlag    = FastCollisionEngine.makeZeroBuf(device, 24)
+            // [6..7] VT overflow flags, one per hash bank and private to this workspace.
+            doHashFlag    = FastCollisionEngine.makeZeroBuf(device, 32)
             // [0..1] ping-pong st_prop_ee_long indirect args.
             indirectArgs = FastCollisionEngine.makeBuf(device, [
                 UInt32(0), 1, 1, 0,
@@ -792,7 +793,7 @@ public final class FastCollisionEngine {
             memset(eeRevA.contents(), 0xFF, e * stK * 4)
             memset(eeRevB.contents(), 0xFF, e * stK * 4)
             memset(faceHashCount.contents(), 0, Int(hashBuckets) * 2 * 4)
-            memset(doHashFlag.contents(), 0, 24)
+            memset(doHashFlag.contents(), 0, 32)
             let indPtr = indirectArgs.contents().assumingMemoryBound(to: UInt32.self)
             for slot in 0..<2 {
                 indPtr[slot * 4 + 0] = 0

@@ -1234,6 +1234,114 @@ void testConcurrentMortonClones() {
     for (auto stream : streams) cudaStreamDestroy(stream);
 }
 
+// Nine disconnected layers share one centroid bucket (cell width >= 0.75r).
+// Every layer is needed by a neighbor's nearest four. A cold eight-face
+// reservoir must omit at least one needed face, regardless of insertion order.
+void testStKnnOverflowNearestFour() {
+    std::printf("[test] st-knn ranks full VT rows after a small hash overflow\n");
+    CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
+    constexpr uint32_t n = 9, cap = 4 * 3 * n;
+    constexpr float r = 1.0f / 64;
+    uint32_t faces[3*n], vertices[cap], triangles[cap];
+    float x[9*n];
+    auto height = [](int i) { return 32 + 64*i + i*i; };
+    for (uint32_t i = 0; i < n; ++i) {
+        for (uint32_t j = 0; j < 3; ++j) {
+            const uint32_t v = 3*i + j;
+            faces[v] = v;
+            x[3*v]   = j == 1 ? 3*r/8 : r/8;
+            x[3*v+1] = j == 2 ? 3*r/8 : r/8;
+            x[3*v+2] = height(i) * (r/1024);
+        }
+    }
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, r, &cfg);
+    cfg.hash_stride = 1;
+    cfg.max_vt_pairs = cap;
+    FcdDetector* det = fcd_create(x, 3*n, faces, n, &cfg);
+    CHECK(det != nullptr, "overflow create failed");
+    if (!det) return;
+    FcdDetectStats st{};
+    const int rc = fcd_detect(det, x, r, vertices, triangles, nullptr, nullptr, &st);
+    fcd_destroy(det);
+    CHECK(rc == 0 && st.vt_count <= cap, "overflow detect failed");
+    if (rc || st.vt_count > cap) return;
+
+    // Matching corners differ only in z. Integer height gaps give the exact
+    // distance order, with no ties. Compare sets, not atomic emission order.
+    for (uint32_t i = 0; i < n; ++i) {
+        std::pair<int, uint32_t> order[n-1];
+        uint32_t count = 0, got = 0, expected = 0;
+        for (uint32_t j = 0; j < n; ++j)
+            if (j != i) order[count++] = {std::abs(height(i) - height(j)), j};
+        std::sort(order, order + count);
+        for (uint32_t j = 0; j < 4; ++j) expected |= 1u << order[j].second;
+        count = 0;
+        for (uint32_t k = 0; k < st.vt_count; ++k) {
+            if (vertices[k] != 3*i) continue;
+            ++count;
+            if (triangles[k] < n) got |= 1u << triangles[k];
+        }
+        CHECKF(count == 4 && got == expected,
+               "overflow VT v=%u count=%u mask=0x%x expected=0x%x", 3*i, count, got, expected);
+    }
+}
+
+// At stride two the overflowing bank must survive a sub-CFL movement.
+// Independent clones share topology, not candidates or overflow state.
+void testStKnnOverflowReuse() {
+    constexpr uint32_t k = kMeshletSlots, n = 10, cap = k * 3 * n;
+    constexpr float r = 1.0f / 128;
+    uint32_t faces[3*n];
+    for (uint32_t i = 0; i < 3*n; ++i) faces[i] = i;
+    auto tri = [](float* p, uint32_t i, float x, float y, float z, float w, float h) {
+        const float xyz[] = {x,y,z, x+w,y,z, x,y+h,z};
+        std::copy(xyz, xyz + 9, p + 9*i);
+    };
+    float rest[9*n], x[9*n], y[9*n];
+    for (uint32_t i = 0; i < n; ++i) tri(rest, i, 100.f+i, 0, 0, 6*r, 8*r);
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, r, &cfg);
+    cfg.hash_stride = 2;
+    cfg.max_vt_pairs = cap;
+    FcdDetector* det = fcd_create(rest, 3*n, faces, n, &cfg);
+    FcdDetector* clone = det ? fcd_cuda_clone(det) : nullptr;
+    CHECK(det && clone, "overflow reuse clone failed");
+    if (!clone) { if (det) fcd_destroy(det); return; }
+    auto check = [&](FcdDetector* d, const float* pos, uint32_t expected, const char* step) {
+        FcdDetectStats st{};
+        uint32_t vertices[cap], triangles[cap];
+        const int rc = fcd_detect(d, pos, r, vertices, triangles, nullptr, nullptr, &st);
+        CHECK(rc == 0 && st.vt_count <= cap, "overflow reuse detect failed");
+        if (rc || st.vt_count > cap) return;
+        uint32_t count = 0, mask = 0;
+        for (uint32_t i = 0; i < st.vt_count; ++i) {
+            if (vertices[i] != 27) continue;
+            ++count;
+            if (triangles[i] < n) mask |= 1u << triangles[i];
+        }
+        CHECKF(mask == expected && count == (expected ? k : 0u),
+               "overflow reuse %s count=%u mask=0x%x expected=0x%x", step, count, mask, expected);
+    };
+    // The origin projects strictly inside all nine target triangles.
+    for (uint32_t i = 0; i < 9; ++i) tri(x, i, -r/8, -r/8, (i+6)*r/32, r/2, r/2);
+    tri(x, 9, 0, 0, 0, 6*r, 8*r);
+    constexpr uint32_t first = (1u << k) - 1u;
+    check(det, x, first, "cold");
+    std::copy(x, x + 9*n, y);
+    tri(y, 9, 0, 0, -7*r/8, 6*r, 8*r);
+    check(clone, y, 0, "clone empty");
+    tri(x, 8, -r/8, -r/8, r/32, r/2, r/2);
+    check(det, x, (first >> 1) | (1u << 8), "closer face");
+    fcd_reset(det);
+    tri(y, 9, 0, 0, -r/2, 6*r, 8*r);
+    check(clone, y, first, "clone without seed");
+    check(det, rest, 0, "reset");
+    check(clone, rest, 0, "retired bank");
+    fcd_destroy(clone);
+    fcd_destroy(det);
+}
+
 // ST-kNN renumbers a mesh with shuffled vertex IDs into Morton order (CollisionMesh::wantsStRemap:
 // at least 1024 vertices, edges far apart in ID order). Its pairs must still come back in the
 // caller's IDs: VT pairs must be in radius and EE pairs must respect caller-space ownership.
@@ -2424,6 +2532,8 @@ int main(int argc, char** argv) {
     testFoundCountsExceedASmallPairCapacity();
     testSharedWorlds();
     testConcurrentMortonClones();
+    if (kMeshletSlots == 4u) testStKnnOverflowNearestFour();
+    testStKnnOverflowReuse();
     testStKnnShuffledIds();
     testDirectedVtValidationAndSwitch();
     testDirectedVtMultiWorldOracleAndFarOffset();

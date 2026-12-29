@@ -609,7 +609,7 @@ public:
         ok = cudaOk(cudaMemsetAsync(d_vtRevB, 0xFF, vtBytes, stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_eeRevA, 0xFF, eeBytes, stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_eeRevB, 0xFF, eeBytes, stream)) && ok;
-        ok = cudaOk(cudaMemsetAsync(d_stDoHashFlag, 0, 6 * sizeof(uint32_t), stream)) && ok;
+        ok = cudaOk(cudaMemsetAsync(d_stDoHashFlag, 0, ST_HASH_STATE_WORDS * sizeof(uint32_t), stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_stLongState, 0, 4 * sizeof(uint32_t), stream)) && ok;
         ok = cudaOk(cudaMemsetAsync(d_faceHashCount, 0, static_cast<size_t>(hashBuckets) * 2u * sizeof(uint32_t), stream)) && ok;
         return ok;
@@ -677,7 +677,7 @@ public:
         d_eeRevB        = allocDevice<uint32_t>(eeSlots);
         d_stPrevPos4    = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
         // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
-        d_stDoHashFlag    = allocZeroDevice<uint32_t>(6);
+        d_stDoHashFlag    = allocZeroDevice<uint32_t>(ST_HASH_STATE_WORDS);
         // [0..1] slot 0 (long-edge queue count, warp cursor), [2..3] slot 1 (count, cursor).
         d_stLongState     = allocZeroDevice<uint32_t>(4);
         d_stLongEdgeQueue = allocDevice<uint32_t>(std::max<uint32_t>(1u, e));

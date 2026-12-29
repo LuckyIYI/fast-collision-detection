@@ -167,7 +167,7 @@ FCD_ST_ENTRY() st_cfl_check_kernel(
 constexpr int32_t WIDE_FACE_SPAN = 2;
 constexpr uint32_t WIDE_FACE_MAX_COLUMNS = 65536u;
 
-__device__ __forceinline__ void fileFaceInBucket(
+__device__ __forceinline__ bool fileFaceInBucket(
     uint32_t f, uint32_t h, uint32_t detectCount,
     uint32_t* __restrict__ faceHashCount, uint32_t* __restrict__ faceHashSlots, bool extra
 ) {
@@ -180,6 +180,7 @@ __device__ __forceinline__ void fileFaceInBucket(
             faceHashSlots[h * 8u + r] = f;
         }
     }
+    return slot >= HASH_SLOTS_VT;
 }
 
 // ---------- Kernel 1: Double-Buffered Hash Clear + Geometry Pack + Wide-Face Filing + Long-Edge Queue ----------
@@ -198,7 +199,7 @@ FCD_ST_ENTRY() st_pack_insert_hash_kernel(
     const uint32_t* __restrict__ edges,
     StFaceGeo* __restrict__ faceGeo,
     StEdgeGeo* __restrict__ edgeGeo,
-    uint32_t* __restrict__ hashState,   // [0..1] CFL flags, [2] last build or signed refresh step, [3] invCell (0 = no hash), [4] prevBuf, [5] curBuf
+    uint32_t* __restrict__ hashState,   // [0..1] CFL flags, [2] last build or signed refresh step, [3] invCell (0 = no hash), [4] prevBuf, [5] curBuf, [6..7] VT overflow
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ longState,   // [0..1] slot 0 (count, cursor), [2..3] slot 1 (count, cursor)
     uint32_t* __restrict__ longEdgeQueue,
@@ -234,6 +235,9 @@ FCD_ST_ENTRY() st_pack_insert_hash_kernel(
         longState[nextSlot * 2u + 1u] = 0u;
         hashState[nextSlot] = 0u;
         hashState[5] = curBuf;
+        // A refresh writes only the other bank. Clear the retired flag,
+        // never the one being marked by other blocks in this launch.
+        if (refresh || forgetBuild != 0u) hashState[6u + prevBuf] = 0u;
         if (forgetBuild != 0u) {
             // A set flag here means the motion check triggered a signed refresh in this step.
             const bool signedRefresh = forgetBuild == 2u || hashState[cflSlot] != 0u;
@@ -335,8 +339,10 @@ FCD_ST_ENTRY() st_pack_insert_hash_kernel(
                 const uint32_t columns = static_cast<uint32_t>(sp[(ax + 1u) % 3u]) * static_cast<uint32_t>(sp[(ax + 2u) % 3u]);
                 wide = kStWideFace && an[ax] > 0.0f && columns <= WIDE_FACE_MAX_COLUMNS;
             }
-            fileFaceInBucket(f, hashCell3(ix, iy, iz, u.hashMask), u.detectCount,
-                             activeHashCount, faceHashSlots, false);
+            const bool overflow = fileFaceInBucket(f, hashCell3(ix, iy, iz, u.hashMask), u.detectCount,
+                                                   activeHashCount, faceHashSlots, false);
+            if (overflow && u.faceCount <= 8u * HASH_SLOTS_VT)
+                atomicExch(hashState + 6u + curBuf, 1u);
         }
     }
 
@@ -997,7 +1003,10 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
         }
     }
 
-    const bool active = inBounds && (effDoHash != 0u || hasSeed);
+    // Carry the overflow decision across reuse steps, even without a seed.
+    const bool rescan = u.faceCount <= 8u * HASH_SLOTS_VT && doHashFlag &&
+                        doHashFlag[6u + doHashFlag[5]] != 0u;
+    const bool active = inBounds && (effDoHash != 0u || hasSeed || rescan);
     if (inBounds && !active) {
         #pragma unroll
         for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
@@ -1297,6 +1306,13 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
             mergeQuadVtTop(top, trackR2);
         }
 #endif
+    }
+
+    // A full row can still omit a closer face. All four lanes have the
+    // merged row here. Reuse the regular filters on current geometry.
+    if (active && rescan) {
+        for (uint32_t f = u.faceCount; f > 0u && top.worstDist() > 0.0f; --f)
+            evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, f - 1u, faceGeo, top);
     }
 
     // 5) Diversity-preserving promotion, output write, parallel reverse scatter, and coalesced emit

@@ -17,6 +17,8 @@ static_assert(FCD_ST_KNN_SLOTS == 4 || FCD_ST_KNN_SLOTS == 8,
               "CUDA ST-KNN supports four or eight slots");
 static constexpr uint32_t CAND_STRIDE = FCD_ST_KNN_SLOTS;
 static constexpr uint32_t HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
+// Six scheduling words plus one overflow flag per hash bank.
+static constexpr uint32_t ST_HASH_STATE_WORDS = 8u;
 static constexpr float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
 
 #ifdef FCD_EE_BOTH_SIDES
