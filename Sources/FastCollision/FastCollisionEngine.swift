@@ -919,7 +919,8 @@ public final class FastCollisionEngine {
 
         pipelines = try CollisionPipelines.load(
             device: device, topK: normalizedConfig.resolvedBvhTopK, stTopK: stK,
-            swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter
+            swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter,
+            smallMesh: f >= 8 && f <= 512 && v <= 512 && e <= 512
         )
 
         // ST-kNN hash table size; its buffers are built with the ST-kNN workspace.
@@ -1704,6 +1705,57 @@ public final class FastCollisionEngine {
         let vtRevOut = ping ? st.vtRevB : st.vtRevA
         let eeRevIn  = ping ? st.eeRevA : st.eeRevB
         let eeRevOut = ping ? st.eeRevB : st.eeRevA
+
+        // The small search consumes current geometry only. Keep the original
+        // step counter, ping-pong selection and caller-supplied output limits.
+        if let small = pipelines.smallST, !st.remap, config.backend == .stKnn,
+           config.stDiscovery == .hash, config.hashStride > 0 {
+            let pairPSO = st.compactTopo ? small.compact : small.regular
+            // Two 16-lane queries share each 32-lane SIMD group.
+            if pairPSO.threadExecutionWidth == 32, pairPSO.maxTotalThreadsPerThreadgroup >= 128,
+               small.pack.maxTotalThreadsPerThreadgroup >= 128 {
+                let geo = stGeoBuffers
+                let group = MTLSize(width: 128, height: 1, depth: 1)
+                let packCount = (max(v, max(f, e)) + 127) / 128
+                enc.setComputePipelineState(small.pack)
+                enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
+                enc.setBuffer(bufPos, offset: 0, index: 1)
+                enc.setBuffer(st.faces, offset: 0, index: 2)
+                enc.setBuffer(st.edges, offset: 0, index: 3)
+                enc.setBuffer(geo.face, offset: 0, index: 4)
+                enc.setBuffer(geo.edge, offset: 0, index: 5)
+                enc.setBuffer(st.prevPos4, offset: 0, index: 6)
+                enc.setBuffer(counters, offset: 0, index: 7)
+                enc.setBuffer(st.doHashFlag, offset: 0, index: 8)
+                enc.setBuffer(st.indirectArgs, offset: 0, index: 9)
+                enc.dispatchThreadgroups(MTLSize(width: packCount, height: 1, depth: 1),
+                                         threadsPerThreadgroup: group)
+                enc.memoryBarrier(scope: .buffers)
+
+                let pairCount = (v + 7) / 8 + (e + 7) / 8
+                enc.setComputePipelineState(pairPSO)
+                enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
+                enc.setBuffer(bufPos, offset: 0, index: 1)
+                enc.setBuffer(st.vertAdj8, offset: 0, index: 2)
+                enc.setBuffer(geo.face, offset: 0, index: 3)
+                enc.setBuffer(geo.edge, offset: 0, index: 4)
+                enc.setBuffer(vtOut, offset: 0, index: 5)
+                enc.setBuffer(eeOut, offset: 0, index: 6)
+                enc.setBuffer(vtRevIn, offset: 0, index: 7)
+                enc.setBuffer(vtRevOut, offset: 0, index: 8)
+                enc.setBuffer(eeRevIn, offset: 0, index: 9)
+                enc.setBuffer(eeRevOut, offset: 0, index: 10)
+                enc.setBuffer(counters, offset: 0, index: 11)
+                enc.setBuffer(vtPairV, offset: 0, index: 12)
+                enc.setBuffer(vtPairF, offset: 0, index: 13)
+                enc.setBuffer(eePair0, offset: 0, index: 14)
+                enc.setBuffer(eePair1, offset: 0, index: 15)
+                enc.dispatchThreadgroups(MTLSize(width: pairCount, height: 1, depth: 1),
+                                         threadsPerThreadgroup: group)
+                stHashStateMayBeSet = false
+                return true
+            }
+        }
 
         let cflSlot = Int(stU.detectCount & 1)
         let activePos = st.pos ?? bufPos

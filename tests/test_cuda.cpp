@@ -1234,6 +1234,93 @@ void testConcurrentMortonClones() {
     for (auto stream : streams) cudaStreamDestroy(stream);
 }
 
+void testStKnnSmallLayers() {
+    std::printf("[test] st-knn dense layers and reuse\n");
+    constexpr float r = 1.f / 64;
+    for (uint32_t n : {8u, 129u}) {
+        // Matching projected corners make distances exact height gaps.
+        std::vector<float> x;
+        std::vector<uint32_t> faces(3*n);
+        for (uint32_t i = 0; i < 3*n; ++i) faces[i] = i;
+        auto frame = [&](bool swap) {
+            x.clear();
+            for (uint32_t i = 0; i < n; ++i) {
+                uint32_t t = (37*i) % n;
+                if (swap && (t == 4 || t == 5)) t = 9 - t;
+                const float h = (32 + 129*t + t*t) * (r / 65536);
+                x.insert(x.end(), {h,r/8,r/8, h,3*r/8,r/8, h,r/8,3*r/8});
+            }
+        };
+        frame(false);
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_ST_KNN, r, &cfg);
+        cfg.hash_stride = 2;
+        const uint32_t cap = 12*n;
+        cfg.max_vt_pairs = cfg.max_ee_pairs = cap;
+        FcdDetector* det = fcd_create(x.data(), 3*n, faces.data(), n, &cfg);
+        CHECK(det, "dense layers create failed");
+        if (!det) continue;
+        std::vector<uint32_t> v(cap), f(cap), a(cap), b(cap);
+        for (bool swap : {false, true}) {
+            if (swap) frame(true);
+            FcdDetectStats st{};
+            const int rc = fcd_detect(det, x.data(), r, v.data(), f.data(), a.data(), b.data(), &st);
+            CHECK(rc == 0 && st.vt_count <= cap, "dense layers detect failed");
+            if (rc || st.vt_count > cap) continue;
+            // The fourth and fifth neighbors of vertex zero trade places.
+            std::vector<uint32_t> got, expected;
+            for (uint32_t i = 0; i < st.vt_count; ++i)
+                if (v[i] == 0) got.push_back(f[i]);
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t t = (37*i) % n;
+                if ((t >= 1 && t <= 3) || t == (swap ? 5u : 4u)) expected.push_back(i);
+            }
+            std::sort(got.begin(), got.end());
+            CHECKF(got == expected, "wrong nearest four: n=%u swap=%d", n, int(swap));
+            // Last two layers own three and zero partners per edge; all others own four.
+            CHECKF(st.ee_count == cap - 15, "EE n=%u swap=%d got=%u", n, int(swap), st.ee_count);
+        }
+        fcd_destroy(det);
+    }
+}
+
+void testStKnnLastEdgeAtCapacity() {
+    std::printf("[test] st-knn 512-edge tail\n");
+    // Two faces share an edge. Only the last two triangles are in range.
+    constexpr float r = 1.f / 64;
+    std::vector<float> x = {-6,-6,0, -4,-6,0, -6,-4,0, -4,-4,0};
+    std::vector<uint32_t> faces = {0,1,2, 2,1,3};
+    for (uint32_t i = 0; i < 169; ++i) {
+        const uint32_t cell = std::min(i, 167u);
+        const float u = float(3*(cell%13)), v = float(3*(cell/13)), z = i == 168 ? 0.25f : 0.f;
+        x.insert(x.end(), {u,v,z, u+0.25f,v,z, u,v+0.25f,z});
+        faces.insert(faces.end(), {4+3*i, 5+3*i, 6+3*i});
+    }
+    for (float& coord : x) coord *= r;
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, r, &cfg);
+    cfg.hash_stride = 1;
+    cfg.max_vt_pairs = cfg.max_ee_pairs = 2048;
+    FcdDetector* det = fcd_create(x.data(), 511, faces.data(), 171, &cfg);
+    CHECK(det, "tail create failed");
+    if (!det) return;
+    CHECK(fcd_edge_count(det) == 512, "expected exactly 512 edges");
+    uint32_t a[2048], b[2048], vert[2048], face[2048];
+    FcdDetectStats st{};
+    const int rc = fcd_detect(det, x.data(), r, vert, face, a, b, &st);
+    fcd_destroy(det);
+    CHECK(rc == 0 && st.vt_count == 6 && st.ee_count == 9, "tail count mismatch");
+    if (rc || st.ee_count != 9) return;
+    const std::vector<uint32_t> expected = {509,510,511};
+    for (uint32_t e = 506; e <= 508; ++e) {
+        std::vector<uint32_t> row;
+        for (uint32_t j = 0; j < st.ee_count; ++j)
+            if (a[j] == e) row.push_back(b[j]);
+        std::sort(row.begin(), row.end());
+        CHECKF(row == expected, "tail EE owner=%u", e);
+    }
+}
+
 // Nine disconnected layers share one centroid bucket (cell width >= 0.75r).
 // Every layer is needed by a neighbor's nearest four. A cold eight-face
 // reservoir must omit at least one needed face, regardless of insertion order.
@@ -2599,6 +2686,10 @@ int main(int argc, char** argv) {
     testFoundCountsExceedASmallPairCapacity();
     testSharedWorlds();
     testConcurrentMortonClones();
+    if (kMeshletSlots == 4u && !kBothSides) {
+        testStKnnSmallLayers();
+        testStKnnLastEdgeAtCapacity();
+    }
     if (kMeshletSlots == 4u) testStKnnOverflowNearestFour();
     testStKnnOverflowReuse();
     testStKnnShuffledIds();
