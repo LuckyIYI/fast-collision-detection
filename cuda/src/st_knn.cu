@@ -2509,6 +2509,10 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_ee_long_kernel(
 #ifdef FCD_ST_WORLD_BENCH
 } // namespace world_body
 #else
+#if FCD_ST_KNN_SLOTS == 4 && FCD_ST_ABLATE == 0 && FCD_ST_WING < 0 && !defined(FCD_SPLIT) && !defined(FCD_EE_BOTH_SIDES)
+#include "st_small.cuh"
+#endif
+
 template <int kAdj, bool kFastMode, bool kRemap>
 static void dispatchStProp(
     const StCudaParams& params, bool canHaveFullFan,
@@ -2685,6 +2689,33 @@ cudaError_t launchStKnn(
     const uint32_t packWork = max(max(max(params.faceCount, params.edgeCount), clearWork),
                                   gather ? params.vertexCount : 0u);
     const uint32_t packBlocks = max(1u, (packWork + 255u) / 256u);
+
+#if FCD_ST_KNN_SLOTS == 4 && FCD_ST_ABLATE == 0 && FCD_ST_WING < 0 && !defined(FCD_SPLIT) && !defined(FCD_EE_BOTH_SIDES)
+    // Only ordinary positive strides request a hash build or an in-engine
+    // motion check. Signed discovery consumes the check before this call.
+    // Test the static dimensions first. Each of 16 words stores 32 IDs.
+    constexpr uint32_t smallCapacity = SmallSlabs::capacity;
+    if (params.faceCount >= HASH_SLOTS_VT && params.faceCount <= smallCapacity &&
+        params.edgeCount <= smallCapacity && params.vertexCount <= smallCapacity &&
+        !remapOn && (doHashActive || cflCheck) && !forgetBuild) {
+        unsigned nv = (params.vertexCount + 7u) / 8u;
+        unsigned blocks = nv + (params.edgeCount + 7u) / 8u;
+        unsigned work = max(params.vertexCount,max(params.edgeCount,params.faceCount));
+        st_small_pack_kernel<<<(work + 127) / 128,128,0,stream>>>(params,d_pos,d_faces,d_edges,
+            d_stFaceGeo,d_stEdgeGeo,d_stPrevPos4,d_pairCounts,d_stDoHashFlag,d_stLongState);
+        auto small = [&](auto adj) {
+            st_small_pairs_kernel<decltype(adj)::value>
+                <<<blocks,128,0,stream>>>(params,nv,stPos,d_vertAdj8,
+                d_stFaceGeo,d_stEdgeGeo,d_vtCandOut,d_eeCandOut,d_vtRevIn,d_vtRevOut,
+                d_eeRevIn,d_eeRevOut,d_pairCounts,
+                d_vtPairV,d_vtPairF,d_eePair0,d_eePair1);
+        };
+        if (compactAdj) small(std::integral_constant<int,kAdjCompact>{});
+        else if (ringMore) small(std::integral_constant<int,kAdjRowMore>{});
+        else small(std::integral_constant<int,kAdjRow>{});
+        return cudaGetLastError();
+    }
+#endif
 
     if (cflRuns) {
         const uint32_t cflBlocks = (params.vertexCount + 255u) / 256u;

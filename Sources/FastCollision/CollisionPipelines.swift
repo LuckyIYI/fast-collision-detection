@@ -12,15 +12,17 @@ final class CollisionPipelines {
     private static let creationLock = NSLock()
 
     static func load(
-        device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool, bodyFilter: CollisionBodyFilter = .all
+        device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool,
+        bodyFilter: CollisionBodyFilter = .all, smallMesh: Bool = false
     ) throws -> CollisionPipelines {
-        let key = "\(ObjectIdentifier(device))-\(topK)-\(stTopK)-\(swept)-\(bodyFilter.rawValue)" as NSString
+        let smallK4 = smallMesh && stTopK == 4 && bodyFilter == .all
+        let key = "\(ObjectIdentifier(device))-\(topK)-\(stTopK)-\(swept)-\(bodyFilter.rawValue)-\(smallK4)" as NSString
         if let existing = cache.object(forKey: key) { return existing }
         // Several detectors can start together before the first compilation finishes.
         creationLock.lock()
         defer { creationLock.unlock() }
         if let existing = cache.object(forKey: key) { return existing }
-        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, bodyFilter: bodyFilter)
+        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, bodyFilter: bodyFilter, smallK4: smallK4)
         cache.setObject(result, forKey: key)
         return result
     }
@@ -59,6 +61,13 @@ final class CollisionPipelines {
     private let device: MTLDevice
     private let stLib: MTLLibrary
     private let fastPsoLock = NSLock()
+    // Small-mesh specialization is available only for unfiltered K4 self searches.
+    struct SmallST {
+        let pack: MTLComputePipelineState
+        let compact: MTLComputePipelineState
+        let regular: MTLComputePipelineState
+    }
+    let smallST: SmallST?
     let psoStCflCheck: MTLComputePipelineState
     let psoStCflCheckRemap: MTLComputePipelineState
     let psoStPackInsert: MTLComputePipelineState
@@ -142,7 +151,8 @@ final class CollisionPipelines {
     let psoGridScatterPrims: MTLComputePipelineState
     let psoGridQueryBoth: MTLComputePipelineState
 
-    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool, bodyFilter: CollisionBodyFilter) throws {
+    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool,
+                 bodyFilter: CollisionBodyFilter, smallK4: Bool) throws {
         self.device = device
         self.topK = topK
         self.stTopK = stTopK
@@ -156,9 +166,18 @@ final class CollisionPipelines {
             throw NSError(domain: "FastCollision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing bundled Metal shaders"])
         }
         let commonSrc = try String(contentsOf: commonUrl, encoding: .utf8)
-        let stSrc = try Self.inlineCommonHeader(
+        var stSrc = try Self.inlineCommonHeader(
             try String(contentsOf: stUrl, encoding: .utf8), shaderName: "StKnn.metal", commonSrc: commonSrc
         )
+        // Large meshes keep the original shader source and pipeline set.
+        if smallK4 {
+            guard let url = Bundle.module.url(forResource: "StKnnSmall", withExtension: "metal") else {
+                throw NSError(domain: "FastCollision", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Missing StKnnSmall.metal"])
+            }
+            let extra = try String(contentsOf: url, encoding: .utf8)
+            stSrc += "\n" + extra
+        }
         let bvhSrc = try Self.inlineCommonHeader(
             try String(contentsOf: bvhUrl, encoding: .utf8), shaderName: "Bvh8.metal", commonSrc: commonSrc
         )
@@ -200,6 +219,19 @@ final class CollisionPipelines {
         psoStCflCheckRemap   = try makeStPso("st_cfl_check", alwaysHash: false, remap: true,  compactTopo: false)
         psoStPackInsert      = try makeStPso("st_pack_insert_hash", alwaysHash: false, remap: false, compactTopo: false)
         psoStPackInsertRemap = try makeStPso("st_pack_insert_hash", alwaysHash: false, remap: true,  compactTopo: false)
+
+        if smallK4 {
+            guard let packFn = stLib.makeFunction(name: "st_small_pack") else {
+                throw NSError(domain: "FastCollision", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Missing st_small_pack in StKnnSmall.metal"])
+            }
+            let pack = try device.makeComputePipelineState(function: packFn)
+            let compact = try makeStPso("st_small_pairs", alwaysHash: false, remap: false, compactTopo: true)
+            let regular = try makeStPso("st_small_pairs", alwaysHash: false, remap: false, compactTopo: false)
+            smallST = SmallST(pack: pack, compact: compact, regular: regular)
+        } else {
+            smallST = nil
+        }
 
         var vtPsos: [MTLComputePipelineState] = []
         var eePsos: [MTLComputePipelineState] = []

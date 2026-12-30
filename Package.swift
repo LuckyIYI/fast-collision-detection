@@ -26,6 +26,7 @@ let package = Package(
             resources: [
                 .copy("Resources/fcd_gpu_common.h"),
                 .copy("Resources/StKnn.metal"),
+                .copy("Resources/StKnnSmall.metal"),
                 .copy("Resources/SignedTransport.metal"),
                 .copy("Resources/Bvh8.metal"),
                 .copy("Resources/GridHash.metal"),
