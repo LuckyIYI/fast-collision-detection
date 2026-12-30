@@ -230,8 +230,8 @@ __global__ void bvh8_refit_both_bottom_kernel(
                          ? reinterpret_cast<Bvh8Node*>(edgeFrame + 1) : nullptr;
 
     const uint32_t idx = localTg * 512u + lid;
-    float3 lo = make_float3(100.0f, 100.0f, 100.0f);
-    float3 hi = make_float3(-100.0f, -100.0f, -100.0f);
+    float3 lo = make_float3(INFINITY, INFINITY, INFINITY);
+    float3 hi = make_float3(-INFINITY, -INFINITY, -INFINITY);
     if (idx < u.primCount) {
         if (isFace) {
             const uint4 fv = __ldg(faceVertsOrdered + idx);
@@ -283,8 +283,8 @@ __global__ void bvh8_refit_both_bottom_kernel(
 
     if (lid < 64u) {
         const uint32_t n0 = localTg * 64u + lid;
-        float3 uLo = make_float3(100.0f, 100.0f, 100.0f);
-        float3 uHi = make_float3(-100.0f, -100.0f, -100.0f);
+        float3 uLo = make_float3(INFINITY, INFINITY, INFINITY);
+        float3 uHi = make_float3(-INFINITY, -INFINITY, -INFINITY);
         if (n0 < u.levelCount[0]) {
             const uint32_t node = u.levelOffset[0] + n0;
             bvh8PackNode(nodes[node], sLo, sHi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -296,8 +296,8 @@ __global__ void bvh8_refit_both_bottom_kernel(
 
     if (u.numLevels > 1u && lid < 8u) {
         const uint32_t n1 = localTg * 8u + lid;
-        float3 uLo = make_float3(100.0f, 100.0f, 100.0f);
-        float3 uHi = make_float3(-100.0f, -100.0f, -100.0f);
+        float3 uLo = make_float3(INFINITY, INFINITY, INFINITY);
+        float3 uHi = make_float3(-INFINITY, -INFINITY, -INFINITY);
         if (n1 < u.levelCount[1]) {
             const uint32_t node = u.levelOffset[1] + n1;
             bvh8PackNode(nodes[node], l0Lo, l0Hi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -357,8 +357,8 @@ __global__ void bvh8_refit_both_upper_kernel(
                          ? reinterpret_cast<Bvh8Node*>(edgeFrame + 1) : nullptr;
 
     const uint32_t idx = localTg * 512u + lid;
-    float3 lo = make_float3(100.0f, 100.0f, 100.0f);
-    float3 hi = make_float3(-100.0f, -100.0f, -100.0f);
+    float3 lo = make_float3(INFINITY, INFINITY, INFINITY);
+    float3 hi = make_float3(-INFINITY, -INFINITY, -INFINITY);
     if (idx < inCount) {
         const BvhBounds b = scratchIn[idx];
         lo = make_float3(b.loX, b.loY, b.loZ);
@@ -371,8 +371,8 @@ __global__ void bvh8_refit_both_upper_kernel(
     const uint32_t lvl0 = up.startLevel;
     if (lvl0 < u.numLevels && lid < 64u) {
         const uint32_t n0 = localTg * 64u + lid;
-        float3 uLo = make_float3(100.0f, 100.0f, 100.0f);
-        float3 uHi = make_float3(-100.0f, -100.0f, -100.0f);
+        float3 uLo = make_float3(INFINITY, INFINITY, INFINITY);
+        float3 uHi = make_float3(-INFINITY, -INFINITY, -INFINITY);
         if (n0 < u.levelCount[lvl0]) {
             const uint32_t node = u.levelOffset[lvl0] + n0;
             bvh8PackNode(nodes[node], sLo, sHi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -385,8 +385,8 @@ __global__ void bvh8_refit_both_upper_kernel(
     const uint32_t lvl1 = lvl0 + 1u;
     if (lvl1 < u.numLevels && lid < 8u) {
         const uint32_t n1 = localTg * 8u + lid;
-        float3 uLo = make_float3(100.0f, 100.0f, 100.0f);
-        float3 uHi = make_float3(-100.0f, -100.0f, -100.0f);
+        float3 uLo = make_float3(INFINITY, INFINITY, INFINITY);
+        float3 uHi = make_float3(-INFINITY, -INFINITY, -INFINITY);
         if (n1 < u.levelCount[lvl1]) {
             const uint32_t node = u.levelOffset[lvl1] + n1;
             bvh8PackNode(nodes[node], l0Lo, l0Hi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
