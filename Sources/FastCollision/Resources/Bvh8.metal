@@ -729,7 +729,8 @@ inline void bvh8QueryBoth(
         Bvh8WideQuery wideQuery = bvh8WideQuery(p, p, faceU.queryRadius);
         uint curLvl = faceU.numLevels - 1u;
         uint curIdx = 0u;
-        bool hasNode = active && finiteQuery;
+        // Without faces no refit runs, and the zero-filled root would accept every slot.
+        bool hasNode = active && finiteQuery && faceU.primCount != 0u;
         bool hasWarm = false;
         uint prevCnt = 0u;
         bool topChanged = false;

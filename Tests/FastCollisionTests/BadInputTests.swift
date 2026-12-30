@@ -80,4 +80,17 @@ final class BadInputTests: XCTestCase {
             XCTAssertEqual(after.ee0.count, expected.ee0.count, "vertex at \(flung)")
         }
     }
+
+    /// Two vertices, one edge and no face. The vertex queries used to read the zero-filled face root
+    /// and take every slot of its first leaf for a face at the origin.
+    func testBvh8FindsNoFaceContactInAMeshWithoutFaces() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        let rest: [Float] = [0, 0, 0, 0, 1.0 / 1024, 0]
+        let mesh = CollisionMesh(restPositions: rest, faces: [], edges: [0, 1])
+        for radius in [1.0 / 512, 1.0 / 128] as [Float] {
+            let config = CollisionConfig(backend: .bvh8, queryRadius: radius)
+            let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+            XCTAssertTrue(engine.detect(positions: rest).vtV.isEmpty, "radius \(radius)")
+        }
+    }
 }
