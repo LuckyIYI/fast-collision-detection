@@ -42,11 +42,11 @@ __device__ __forceinline__ float bvhEdgeDistSqFast(
     return fcd_edge_dist_sq_bvh(p1, d1, a, invA, p2, q2);
 }
 
-// The edge node buffer holds the compact tree, then the edge frame origin (one float4), then a
-// second compact tree with the same bounds relative to that origin (Metal bvh8EdgeFrameSlot).
+// Each node buffer holds the compact tree, then one node-sized slot starting with the frame origin
+// (one float4), then a second compact tree with the same bounds relative to that origin.
 // Far from zero an FP16 ULP approaches the query radius; refit fills the relative tree when the
 // origin is nonzero.
-__device__ __forceinline__ size_t bvh8EdgeFrameSlot(const Bvh8CudaParams& u) {
+__device__ __forceinline__ size_t bvh8FrameSlot(const Bvh8CudaParams& u) {
     // Static indices: a dynamic one would copy the kernel parameters to local memory.
     uint32_t total = 0u;
     #pragma unroll
@@ -217,17 +217,17 @@ __global__ void bvh8_refit_both_bottom_kernel(
     Bvh8Node* nodes = isFace ? faceNodes : edgeNodes;
     BvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
 
-    // Edge frame origin: vertex 0 rounded to integers, once it is far enough from zero.
-    float4* edgeFrame = reinterpret_cast<float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
-    const float3 reference = isFace ? make_float3(0.0f, 0.0f, 0.0f) : readV3(pos, 0u);
+    // Frame origin: vertex 0 rounded to integers, once it is far enough from zero.
+    float4* frameOut = reinterpret_cast<float4*>(nodes) + bvh8FrameSlot(u);
+    const float3 reference = readV3(pos, 0u);
     const bool farReference = fabsf(reference.x) * (1.0f / 1024.0f) >= u.queryRadius
                            || fabsf(reference.y) * (1.0f / 1024.0f) >= u.queryRadius
                            || fabsf(reference.z) * (1.0f / 1024.0f) >= u.queryRadius;
     const float3 origin = farReference ? make_float3(rintf(reference.x), rintf(reference.y), rintf(reference.z))
                                        : make_float3(0.0f, 0.0f, 0.0f);
-    if (!isFace && localTg == 0u && lid == 0u) *edgeFrame = make_float4(origin.x, origin.y, origin.z, 0.0f);
+    if (localTg == 0u && lid == 0u) *frameOut = make_float4(origin.x, origin.y, origin.z, 0.0f);
     Bvh8Node* localNodes = (origin.x != 0.0f || origin.y != 0.0f || origin.z != 0.0f)
-                         ? reinterpret_cast<Bvh8Node*>(edgeFrame + 1) : nullptr;
+                         ? reinterpret_cast<Bvh8Node*>(frameOut + sizeof(Bvh8Node) / sizeof(float4)) : nullptr;
 
     const uint32_t idx = localTg * 512u + lid;
     float3 lo = make_float3(INFINITY, INFINITY, INFINITY);
@@ -350,11 +350,11 @@ __global__ void bvh8_refit_both_upper_kernel(
     __shared__ float3 l1Lo[8];
     __shared__ float3 l1Hi[8];
 
-    float4* edgeFrame = reinterpret_cast<float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
-    const float4 frame = isFace ? make_float4(0.0f, 0.0f, 0.0f, 0.0f) : *edgeFrame;
+    float4* frameOut = reinterpret_cast<float4*>(nodes) + bvh8FrameSlot(u);
+    const float4 frame = *frameOut;
     const float3 origin = make_float3(frame.x, frame.y, frame.z);
     Bvh8Node* localNodes = (origin.x != 0.0f || origin.y != 0.0f || origin.z != 0.0f)
-                         ? reinterpret_cast<Bvh8Node*>(edgeFrame + 1) : nullptr;
+                         ? reinterpret_cast<Bvh8Node*>(frameOut + sizeof(Bvh8Node) / sizeof(float4)) : nullptr;
 
     const uint32_t idx = localTg * 512u + lid;
     float3 lo = make_float3(INFINITY, INFINITY, INFINITY);
@@ -633,11 +633,31 @@ __global__ void bvh8_query_both_kernel(
         const bool finiteQuery = !f3_non_finite(p);
         float r2 = faceU.queryRadiusSq;
 
+        // A vertex queries the relative tree if it is far from zero, fits the frame at the radius
+        // resolution, and its world bounds are representable. Within 512 of the frame the subtraction
+        // rounds by at most 2^-16, which the box padding, FCD_BVH8_R2H_SCALE and FCD_BVH8_R2H_EPS cover.
+        // Each axis is tested on its own, so a frame with a NaN coordinate never fits.
+        const float4* faceFrame = reinterpret_cast<const float4*>(faceNodes) + bvh8FrameSlot(faceU);
+        const float4 frame = __ldg(faceFrame);
+        uint32_t nodeBase = 0u;
+        float3 q = p;
+        if (frame.x != 0.0f || frame.y != 0.0f || frame.z != 0.0f) {
+            const float R = faceU.queryRadius, k = 1.0f / 1024.0f;
+            const float m = fmaxf(fabsf(p.x), fmaxf(fabsf(p.y), fabsf(p.z)));
+            const float reach = fminf(R * 1024.0f, 512.0f);
+            const bool fits = fabsf(p.x - frame.x) < reach && fabsf(p.y - frame.y) < reach
+                           && fabsf(p.z - frame.z) < reach;
+            if (fits && m * k >= R && m + R < 65504.0f) {
+                nodeBase = static_cast<uint32_t>(bvh8FrameSlot(faceU) / (sizeof(Bvh8Node) / sizeof(float4))) + 1u;
+                q = f3_sub(p, make_float3(frame.x, frame.y, frame.z));
+            }
+        }
+
         // boxTest uses the FP16 padded box; the distance test uses FP32 bounds and r2T.
         [[maybe_unused]] __half2 loX, loY, loZ, hiX, hiY, hiZ;
         [[maybe_unused]] float r2T = 0.0f;
         if constexpr (boxTest) {
-            bvh8SetBoxBounds(p, p, faceU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
+            bvh8SetBoxBounds(q, q, faceU.queryRadius, loX, loY, loZ, hiX, hiY, hiZ);
         } else {
             r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
         }
@@ -688,7 +708,7 @@ __global__ void bvh8_query_both_kernel(
                     hasNode = false;
                 } else {
                     if constexpr (boxTest) {
-                        bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                        bvh8SetBoxBounds(q, q, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                     } else {
                         r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                     }
@@ -700,9 +720,9 @@ __global__ void bvh8_query_both_kernel(
         while (hasNode) {
             uint32_t mask;
             if constexpr (boxTest) {
-                mask = bvh8TestChildrenBoxStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ);
+                mask = bvh8TestChildrenBoxStream(faceNodes + (nodeBase + faceU.levelOffset[curLvl] + curIdx), loX, loY, loZ, hiX, hiY, hiZ);
             } else {
-                mask = bvh8TestChildrenStreamF32<true>(faceNodes + (faceU.levelOffset[curLvl] + curIdx), p, p, r2T, cd2);
+                mask = bvh8TestChildrenStreamF32<true>(faceNodes + (nodeBase + faceU.levelOffset[curLvl] + curIdx), q, q, r2T, cd2);
             }
 
             if (curLvl == 0u) {
@@ -714,7 +734,7 @@ __global__ void bvh8_query_both_kernel(
                 if constexpr (!boxTest) {
                     #pragma unroll
                     for (int c = 0; c < 8; ++c) {
-                        creaseFar |= (cd2[c] > LOCAL_CREASE_R2 * FCD_BVH8_R2H_SCALE) ? (1u << c) : 0u;
+                        creaseFar |= (cd2[c] > LOCAL_CREASE_R2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS) ? (1u << c) : 0u;
                     }
                 }
                 if (mask != 0u) {
@@ -749,7 +769,7 @@ __global__ void bvh8_query_both_kernel(
                                 if (topCnt == static_cast<uint32_t>(TOP_K)) {
                                     worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
                                     if constexpr (boxTest) {
-                                        bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                                        bvh8SetBoxBounds(q, q, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                                     } else {
                                         r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                                     }
@@ -760,7 +780,7 @@ __global__ void bvh8_query_both_kernel(
                                 topD2[worstIdx] = d2;
                                 worstIdx = bvh8WorstIdx<TOP_K>(topD2, r2);
                                 if constexpr (boxTest) {
-                                    bvh8SetBoxBounds(p, p, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
+                                    bvh8SetBoxBounds(q, q, sqrtf(r2), loX, loY, loZ, hiX, hiY, hiZ);
                                 } else {
                                     r2T = r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS;
                                 }
@@ -843,7 +863,7 @@ __global__ void bvh8_query_both_kernel(
         // Distant or disconnected components may be less precise in the local frame. A warp queries
         // the relative tree only if all its edges fit the refit's edge frame, their world bounds are
         // representable, and one is far from zero. Every lane votes; inactive lanes use vertex 0.
-        const float4* edgeFrame = reinterpret_cast<const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+        const float4* edgeFrame = reinterpret_cast<const float4*>(edgeNodes) + bvh8FrameSlot(edgeU);
         const float4 frame = __ldg(edgeFrame);
         bool localEdges = false;
         if (frame.x != 0.0f || frame.y != 0.0f || frame.z != 0.0f) {
@@ -869,7 +889,7 @@ __global__ void bvh8_query_both_kernel(
             : hiE;
         // boxTest uses the FP16 padded box; the distance test uses FP32 bounds and r2T.
         [[maybe_unused]] __half2 loX, loY, loZ, hiX, hiY, hiZ;
-        const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
+        const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<const Bvh8Node*>(edgeFrame + sizeof(Bvh8Node) / sizeof(float4)) : edgeNodes;
         float r2 = edgeU.queryRadiusSq;
         [[maybe_unused]] float r2T = 0.0f;
         if constexpr (boxTest) {

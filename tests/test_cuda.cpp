@@ -2570,6 +2570,77 @@ void testAmortizedBvhRadiusGrowth() {
     }
 }
 
+void testBvhFaceFrameKeepsNearContacts() {
+    std::printf("[test] bvh8 keeps a vertex-face contact whatever the face frame's origin\n");
+    // Vertex 0 sets the frame, vertex 1 queries, face 0 must be found.
+    using Vec = std::vector<float>;
+    const float u = 1.0f / 4096.0f;
+    auto addTri = [](Vec& pos, float x, float y, float s) {
+        const float t[] = { x, y - s, -s, x, y + s, -s, x, y, 1.5f * s };
+        pos.insert(pos.end(), t, t + 9);
+    };
+    // Stride 2 keeps eight contacts per vertex. A face that jumped can enter one search late there, so
+    // each frame is searched twice.
+    auto findsAt = [](uint32_t stride, const Vec& rest, const std::vector<Vec>& frames,
+                      const std::vector<uint32_t>& faces, float radius) {
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_BVH8, radius, &cfg);
+        cfg.bvh_stride = stride;
+        FcdDetector* det = fcd_create(rest.data(), static_cast<uint32_t>(rest.size() / 3), faces.data(),
+                                      static_cast<uint32_t>(faces.size() / 3), &cfg);
+        CHECK(det != nullptr, "bvh8 face frame create");
+        if (!det) return false;
+        uint32_t maxVt = 0u, maxEe = 0u;
+        fcd_get_pair_capacity(det, &maxVt, &maxEe);
+        std::vector<uint32_t> v(maxVt), f(maxVt), e0(maxEe), e1(maxEe);
+        FcdDetectStats st{};
+        for (const Vec& pos : frames) {
+            for (uint32_t s = 0u; s < 2u * stride; ++s) {
+                CHECK(fcd_detect(det, pos.data(), radius, v.data(), f.data(), e0.data(), e1.data(), &st) == 0, "bvh8 detect");
+            }
+        }
+        fcd_destroy(det);
+        for (uint32_t i = 0u; i < std::min(st.vt_count, maxVt); ++i) if (v[i] == 1u && f[i] == 0u) return true;
+        return false;
+    };
+    auto expect = [&](const char* what, float value, const Vec& rest, const std::vector<Vec>& frames,
+                      const std::vector<uint32_t>& faces, float radius) {
+        for (uint32_t stride : { 1u, 2u }) {
+            CHECKF(findsAt(stride, rest, frames, faces, radius), "bvh8 stride %u lost the contact: %s %g", stride, what, value);
+        }
+    };
+
+    // The query's relative position rounds by up to 2^-9 at x = 49152 from the frame, and by up to 2^-16
+    // at 384. Both true distances are inside the 2.4 mm crease radius.
+    for (const auto& [frameX, queryX] : { std::pair<float, float>{ 49152.0f, 9.0f * u }, { 384.0f, 0.002398f } }) {
+        Vec crease = { frameX, 60000.0f, 0.0f, queryX, 60000.0f, 0.0f };
+        addTri(crease, 0.0f, 60000.0f, 20.0f);
+        crease.insert(crease.end(), { 60.0f, 60050.0f, 50.0f });
+        expect("1-ring face inside the crease radius, frame x", frameX, crease, { crease }, { 2u, 3u, 4u, 1u, 2u, 5u }, 50.0f);
+    }
+
+    // Eight warm faces at 11/4096 tighten the search before face 0 arrives at 9/4096.
+    auto warm = [&](float x) {
+        Vec pos = { 49152.0f, 60000.0f, 0.0f, 9.0f * u, 60000.0f, 0.0f };
+        addTri(pos, x, 60000.0f, 20.0f);
+        for (int i = 0; i < 8; ++i) addTri(pos, 20.0f * u, 60000.0f, 20.0f + static_cast<float>(i));
+        return pos;
+    };
+    std::vector<uint32_t> faces;
+    for (uint32_t i = 0u; i < 27u; ++i) faces.push_back(i + 2u);
+    expect("face closer than the warm set, radius", 50.0f, warm(-100.0f), { warm(-100.0f), warm(0.0f) }, faces, 50.0f);
+
+    // A NaN coordinate of vertex 0 must not hide the faces of the other vertices.
+    for (float radius : { 1.0f / 512.0f, 1.0f / 128.0f }) {
+        Vec rest = { 0.0f, 128.0f, 0.0f, 0.0f, 128.0f, 0.0f };
+        addTri(rest, 1.0f / 1024.0f, 128.0f, 1.0f);
+        Vec bad = rest;
+        bad[0] = NAN;
+        expect("finite vertex 0, radius", radius, rest, { rest }, { 2u, 3u, 4u }, radius);
+        expect("NaN vertex 0, radius", radius, rest, { bad }, { 2u, 3u, 4u }, radius);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2610,6 +2681,7 @@ int main(int argc, char** argv) {
     testGridHashAllocationRetry();
     testBvhHighRecallAndCudaGraph();
     testAmortizedBvhRadiusGrowth();
+    testBvhFaceFrameKeepsNearContacts();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");

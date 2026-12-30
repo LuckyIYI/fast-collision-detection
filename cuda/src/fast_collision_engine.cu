@@ -747,8 +747,8 @@ public:
         d_bvh8EdgeVerts = uploadDevice(edgeVerts);
         d_bvh8EdgeChildMaxIDs = uploadDevice(edgeChildMaxIDs);
         d_bvh8VertOrder = uploadDevice(vertOrder);
-        d_bvh8FaceNodes = allocZeroDevice<Bvh8Node>(std::max<uint32_t>(1u, fTotalNodes));
-        // Edge nodes: compact tree, edge frame origin (16 bytes), relative compact tree (bvh8.cu).
+        // Compact tree, one slot for the frame origin, relative compact tree (bvh8.cu).
+        d_bvh8FaceNodes = allocZeroDevice<Bvh8Node>(2u * std::max<uint32_t>(1u, fTotalNodes) + 1u);
         d_bvh8EdgeNodes = allocZeroDevice<Bvh8Node>(2u * std::max<uint32_t>(1u, eTotalNodes) + 1u);
         d_bvh8Pos4A     = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
         d_bvh8Pos4B     = allocZeroDevice<float4>(std::max<uint32_t>(1u, v));
