@@ -160,8 +160,8 @@ inline void bvh8PackNodeP(device Bvh8Node& dst, device Bvh8WideChildren* wide,
     outHi = max(aHi, bHi);
 }
 
-// The extra edge data starts after the ordinary compact and wide trees.
-inline size_t bvh8EdgeFrameSlot(constant Bvh8Params& u) {
+// Frame origin and origin-relative compact tree follow the ordinary compact and wide trees.
+inline size_t bvh8FrameSlot(constant Bvh8Params& u) {
     size_t total = bvh8NodeCount(u);
     return (total * sizeof(Bvh8Node) + (total - u.levelCount[0]) * sizeof(Bvh8WideChildren)) / sizeof(float4);
 }
@@ -240,13 +240,16 @@ kernel void bvh8_refit_both_bottom(
     device Bvh8WideChildren* wide = reinterpret_cast<device Bvh8WideChildren*>(nodes + bvh8NodeCount(u));
     device FcdBvhBounds* scratchOut = isFace ? faceScratchOut : edgeScratchOut;
 
-    device float4* edgeFrame = reinterpret_cast<device float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
-    float3 reference = isFace ? float3(0.0f) : bvhReadV3(pos, 0u);
-    float3 origin = any(abs(reference) * 0x1p-10f >= u.queryRadius) ? rint(reference) : float3(0.0f);
-    if (!isFace && localTg == 0u && lid == 0u) edgeFrame[0] = float4(origin, 0.0f);
-    device Bvh8Node* localNodes = any(origin != 0.0f) ? reinterpret_cast<device Bvh8Node*>(edgeFrame + 1) : nullptr;
+    device float4* frame = reinterpret_cast<device float4*>(nodes) + bvh8FrameSlot(u);
+    float3 reference = bvhReadV3(pos, 0u);
+    // A non-finite vertex 0 leaves the frame at zero, which selects the world bounds. The bit test
+    // is needed because fast math may assume that comparisons never see a NaN.
+    bool farReference = !bvh8NonFinite3(reference) && any(abs(reference) * 0x1p-10f >= u.queryRadius);
+    float3 origin = farReference ? rint(reference) : float3(0.0f);
+    if (localTg == 0u && lid == 0u) frame[0] = float4(origin, 0.0f);
+    device Bvh8Node* localNodes = any(origin != 0.0f) ? reinterpret_cast<device Bvh8Node*>(frame + 1) : nullptr;
     uint idx = localTg * 512u + lid;
-    float3 lo(100.0f), hi(-100.0f);
+    float3 lo(INFINITY), hi(-INFINITY);
     if (idx < u.primCount) {
         if (isFace) {
             uint4 fv = faceVertsOrdered[idx];
@@ -287,7 +290,7 @@ kernel void bvh8_refit_both_bottom(
 
     if (lid < 64u) {
         uint n0 = localTg * 64u + lid;
-        float3 uLo(100.0f), uHi(-100.0f);
+        float3 uLo(INFINITY), uHi(-INFINITY);
         if (n0 < u.levelCount[0]) {
             uint node = u.levelOffset[0] + n0;
             bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -299,7 +302,7 @@ kernel void bvh8_refit_both_bottom(
 
     if (u.numLevels > 1u && lid < 8u) {
         uint n1 = localTg * 8u + lid;
-        float3 uLo(100.0f), uHi(-100.0f);
+        float3 uLo(INFINITY), uHi(-INFINITY);
         if (n1 < u.levelCount[1]) {
             uint node = u.levelOffset[1] + n1;
             bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l0Lo, l0Hi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -350,11 +353,11 @@ kernel void bvh8_refit_both_upper(
     threadgroup packed_float3 l1Lo[8];
     threadgroup packed_float3 l1Hi[8];
 
-    device float4* edgeFrame = reinterpret_cast<device float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
-    float3 origin = isFace ? float3(0.0f) : edgeFrame[0].xyz;
-    device Bvh8Node* localNodes = any(origin != 0.0f) ? reinterpret_cast<device Bvh8Node*>(edgeFrame + 1) : nullptr;
+    device float4* frame = reinterpret_cast<device float4*>(nodes) + bvh8FrameSlot(u);
+    float3 origin = frame[0].xyz;
+    device Bvh8Node* localNodes = any(origin != 0.0f) ? reinterpret_cast<device Bvh8Node*>(frame + 1) : nullptr;
     uint idx = localTg * 512u + lid;
-    float3 lo(100.0f), hi(-100.0f);
+    float3 lo(INFINITY), hi(-INFINITY);
     if (idx < inCount) {
         FcdBvhBounds b = scratchIn[idx];
         lo = float3(b.loX, b.loY, b.loZ);
@@ -367,7 +370,7 @@ kernel void bvh8_refit_both_upper(
     uint lvl0 = up.startLevel;
     if (lvl0 < u.numLevels && lid < 64u) {
         uint n0 = localTg * 64u + lid;
-        float3 uLo(100.0f), uHi(-100.0f);
+        float3 uLo(INFINITY), uHi(-INFINITY);
         if (n0 < u.levelCount[lvl0]) {
             uint node = u.levelOffset[lvl0] + n0;
             bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), sLo, sHi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -380,7 +383,7 @@ kernel void bvh8_refit_both_upper(
     uint lvl1 = lvl0 + 1u;
     if (lvl1 < u.numLevels && lid < 8u) {
         uint n1 = localTg * 8u + lid;
-        float3 uLo(100.0f), uHi(-100.0f);
+        float3 uLo(INFINITY), uHi(-INFINITY);
         if (n1 < u.levelCount[lvl1]) {
             uint node = u.levelOffset[lvl1] + n1;
             bvh8PackNodeP(nodes[node], wide + (node - u.levelCount[0]), l0Lo, l0Hi, lid * 8u, uLo, uHi, origin, localNodes ? localNodes + node : nullptr);
@@ -487,12 +490,12 @@ inline void bvh8SetBoxBounds(float3 lo, float3 hi, float radius, thread half3& l
     hiH = bvh4RoundUpHalf3(hi + pad);
 }
 
-inline void bvh8UpdateEeBox(
-    bool localEdges, float3 loE, float3 hiE, float3 loL, float3 hiL, float radius,
+inline void bvh8UpdateBox(
+    bool useLocal, float3 loE, float3 hiE, float3 loL, float3 hiL, float radius,
     thread half3& worldLo, thread half3& worldHi, thread half3& loH, thread half3& hiH
 ) {
     bvh8SetBoxBounds(loE, hiE, radius, worldLo, worldHi);
-    if (localEdges) {
+    if (useLocal) {
         bvh8SetBoxBounds(loL, hiL, radius, loH, hiH);
     } else {
         loH = worldLo;
@@ -628,10 +631,10 @@ inline uint bvh8VtLeafMask(device const Bvh8Node* node, half3 loH, half3 hiH, ha
     if (boxTest) return bvh8BoxHitsStream(node, loH, hiH);
     float cd2[8];
     uint mask = bvh8CompactHitsStreamD2(node, loH, hiH, r2H, cd2);
-    // Box distance lower-bounds triangle distance. Allow 10% for FP16
-    // subnormal rounding near the crease radius.
+    // Box distance lower-bounds triangle distance. The margin covers FP16 subnormal
+    // rounding near the crease radius and the rounding of a relative query point.
     for (uint c = 0u; c < 8u; c++) {
-        creaseFar |= (cd2[c] > BVH_CREASE_R2 * 1.1f) ? (1u << c) : 0u;
+        creaseFar |= (cd2[c] > BVH_CREASE_R2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS) ? (1u << c) : 0u;
     }
     return mask;
 }
@@ -694,13 +697,32 @@ inline void bvh8QueryBoth(
         float3 p = active ? pos4[v].xyz : float3(0.0f);
         bool finiteQuery = !bvh8NonFinite3(p);
         float r2 = faceU.queryRadiusSq;
-        half3 loH, hiH;
+        half3 loH, hiH, leafLo, leafHi;
         half r2H = half(0.0h);
+        // Far from zero the FP32 filter keeps internal nodes tight, but FP16 leaf bounds are coarse.
+        // Test leaves in the frame of the relative tree when the vertex fits its resolution. Within 512
+        // of the frame the subtraction rounds by at most 2^-16, which the search margins cover.
+        device const Bvh8Node* leafNodes = faceNodes;
+        float3 pLeaf = p;
+        bool localFaces = false;
+        if (filterWide) {
+            device const float4* faceFrame = reinterpret_cast<device const float4*>(faceNodes) + bvh8FrameSlot(faceU);
+            float3 faceOrigin = faceFrame[0].xyz;
+            localFaces = any(faceOrigin != 0.0f)
+                      && all(abs(p - faceOrigin) < min(faceU.queryRadius * 1024.0f, 512.0f))
+                      && any(abs(p) * 0x1p-10f >= faceU.queryRadius);
+            if (localFaces) {
+                leafNodes = reinterpret_cast<device const Bvh8Node*>(faceFrame + 1);
+                pLeaf = p - faceOrigin;
+            }
+        }
         if (boxTest) {
-            bvh8SetBoxBounds(p, p, faceU.queryRadius, loH, hiH);
+            bvh8UpdateBox(localFaces, p, p, pLeaf, pLeaf, faceU.queryRadius, loH, hiH, leafLo, leafHi);
         } else {
             loH = bvh4RoundDownHalf3(p);
             hiH = bvh4RoundUpHalf3(p);
+            leafLo = bvh4RoundDownHalf3(pLeaf);
+            leafHi = bvh4RoundUpHalf3(pLeaf);
             r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
         }
 
@@ -746,7 +768,7 @@ inline void bvh8QueryBoth(
                 } else {
                     if (boxTest) {
                         float r = sqrt(r2);
-                        bvh8SetBoxBounds(p, p, r, loH, hiH);
+                        bvh8UpdateBox(localFaces, p, p, pLeaf, pLeaf, r, loH, hiH, leafLo, leafHi);
                         if (filterWide) wideQuery = bvh8WideQuery(p, p, r);
                     } else {
                         r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
@@ -799,10 +821,10 @@ inline void bvh8QueryBoth(
                 // mask may be wider if the first shrinks r2. Each exact test
                 // below still uses the current cutoff and the original tie order.
                 uint sibling = 0u, far0, far1 = 0u;
-                uint mask = bvh8VtLeafMask<boxTest>(faceNodes + curIdx, loH, hiH, r2H, far0);
+                uint mask = bvh8VtLeafMask<boxTest>(leafNodes + curIdx, leafLo, leafHi, r2H, far0);
                 if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, curIdx << 3u, topSlot);
                 if (bvh8TakeSibling(trail, curIdx, sibling)) {
-                    uint extra = bvh8VtLeafMask<boxTest>(faceNodes + sibling, loH, hiH, r2H, far1);
+                    uint extra = bvh8VtLeafMask<boxTest>(leafNodes + sibling, leafLo, leafHi, r2H, far1);
                     if (hasWarm && extra != 0u) bvh8ClearWarmSlots(extra, sibling << 3u, topSlot);
                     mask |= extra << 8u;
                 }
@@ -837,7 +859,7 @@ inline void bvh8QueryBoth(
                                     worstIdx = bvh8WorstIdx(topD2, r2);
                                     if (boxTest) {
                                         float r = sqrt(r2);
-                                        bvh8SetBoxBounds(p, p, r, loH, hiH);
+                                        bvh8UpdateBox(localFaces, p, p, pLeaf, pLeaf, r, loH, hiH, leafLo, leafHi);
                                         if (filterWide) wideQuery = bvh8WideQuery(p, p, r);
                                     } else {
                                         r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
@@ -851,7 +873,7 @@ inline void bvh8QueryBoth(
                                 worstIdx = bvh8WorstIdx(topD2, r2);
                                 if (boxTest) {
                                     float r = sqrt(r2);
-                                    bvh8SetBoxBounds(p, p, r, loH, hiH);
+                                    bvh8UpdateBox(localFaces, p, p, pLeaf, pLeaf, r, loH, hiH, leafLo, leafHi);
                                     if (filterWide) wideQuery = bvh8WideQuery(p, p, r);
                                 } else {
                                     r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
@@ -917,7 +939,7 @@ inline void bvh8QueryBoth(
         float r2 = edgeU.queryRadiusSq;
         half r2H = half(0.0h);
         if (boxTest) {
-            bvh8UpdateEeBox(localEdges, loE, hiE, loL, hiL, edgeU.queryRadius, worldLo, worldHi, loH, hiH);
+            bvh8UpdateBox(localEdges, loE, hiE, loL, hiL, edgeU.queryRadius, worldLo, worldHi, loH, hiH);
         } else {
             worldLo = bvh4RoundDownHalf3(loE);
             worldHi = bvh4RoundUpHalf3(hiE);
@@ -977,7 +999,7 @@ inline void bvh8QueryBoth(
                 } else {
                     if (boxTest) {
                         float r = sqrt(r2);
-                        bvh8UpdateEeBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
+                        bvh8UpdateBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
                         if (filterWide) wideQuery = bvh8WideQuery(loE, hiE, r);
                     } else {
                         r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
@@ -987,7 +1009,7 @@ inline void bvh8QueryBoth(
             }
         }
 
-        device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+        device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8FrameSlot(edgeU);
         device const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
         // Park lanes at leaves while their neighbors finish internal traversal.
         // Every lane participates in the votes, including inactive owners.
@@ -1074,7 +1096,7 @@ inline void bvh8QueryBoth(
                                     worstIdx = bvh8WorstIdx(topD2, r2);
                                     if (boxTest) {
                                         float r = sqrt(r2);
-                                        bvh8UpdateEeBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
+                                        bvh8UpdateBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
                                         if (filterWide) wideQuery = bvh8WideQuery(loE, hiE, r);
                                     } else {
                                         r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
@@ -1088,7 +1110,7 @@ inline void bvh8QueryBoth(
                                 worstIdx = bvh8WorstIdx(topD2, r2);
                                 if (boxTest) {
                                     float r = sqrt(r2);
-                                    bvh8UpdateEeBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
+                                    bvh8UpdateBox(localEdges, loE, hiE, loL, hiL, r, worldLo, worldHi, loH, hiH);
                                     if (filterWide) wideQuery = bvh8WideQuery(loE, hiE, r);
                                 } else {
                                     r2H = half(r2 * FCD_BVH8_R2H_SCALE + FCD_BVH8_R2H_EPS);
@@ -1175,7 +1197,7 @@ kernel void bvh8_query_both(
         uint4 edge = tid < edgeU.primCount ? edgeVertsOrdered[tid] : uint4(0u);
         float3 p0 = pos4[edge.x].xyz, p1 = pos4[edge.y].xyz;
         magnitude = max(abs(p0), abs(p1));
-        device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+        device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8FrameSlot(edgeU);
         float3 origin = edgeFrame[0].xyz;
         // Distant or disconnected components may be less precise in the local frame.
         // Use it only if the whole group fits and its world bounds are representable.
