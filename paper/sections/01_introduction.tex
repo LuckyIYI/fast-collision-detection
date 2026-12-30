@@ -11,6 +11,11 @@ Inspired by the fixed-budget per-pixel Top-$K$ site lists of a differentiable im
 Each query carries a bounded set of targets across substeps. We combine temporal reuse with reverse-neighbor feedback, query-mesh propagation by graph jump flooding (Graph-JFA), spatial discovery on a schedule or when motion exceeds a displacement bound (a CFL gate), and best-first target-mesh refinement.
 We target discrete proximity between triangle surfaces with fixed topology; continuous collision detection, remeshing and volumetric interiors are outside our scope.
 
+By reusing persistent neighbors, \STNCHash{} at stride two keeps a bounded list at high mean three-substep critical recall.
+Summed over our 13 trajectories, it uses less GPU time than exact BVH8 on both Apple~M5 and Tesla~T4.
+In our cloth tests and probes, even exact search could omit a needed contact when closer pairs filled all $K$ slots.
+High three-substep recall did not ensure that a contact was available on the substep when the solver needed it.
+
 \paragraph{Contributions.}
 \begin{itemize}[leftmargin=*,nosep]
   \item \textbf{Method (\S\ref{sec:method}).} We decouple the Top-$K$ cache update from the spatial search that supplies new candidates. We implement both a face hash (\STNCHash{}) and a meshlet hierarchy (\STNCMeshlet{}).

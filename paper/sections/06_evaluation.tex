@@ -127,8 +127,8 @@ Four findings stand out across both architectures:
 \begin{enumerate}[leftmargin=*,nosep]
   \item \emph{Self-temporal reuse ($C_{t-1}$) saves time as well as recall:} removing cached self-seeds makes detection \emph{slower} ($+0.7\%$ M5, $+6.6\%$ RTX~5080) while cutting \emph{32K Single-Layer Fold} VT critical recall by $\sim 15$\,pp, because warm hits tighten the fourth-slot cutoff before Graph-JFA and spatial-hash checks run. Stripping all temporal state collapses critical recall to $86$--$89\%$ ($73$--$75\%$ at $s=6$).
   \item \emph{Cross-primitive seeding carries high-recall EE:} without VT$\to$EE endpoint proposals, EE critical recall falls by $2.6$--$2.7$\,pp ($17.2$\,pp at $s=6$). Without reverse hints ($R_{t-1}$), Metal drops below Tier~2 ($98.79\%$ EE crit, $94.0\%$ on \emph{10K Unstructured Fold}) while CUDA holds $99.75\%$. Removing Graph-JFA ($N_Q$, $-11.7$--$13.2\%$ time) primarily reduces EE Top-4 ($-0.66$--$0.68$\,pp) and drops \code{fast, s=6} to Tier~3.
-  \item \emph{Wing frontier saturates at $K-1=3$:} disabling target frontiers cuts VT critical recall by $3.1$--$3.2$\,pp ($83.6\%$ on \emph{32K Two-Layer Shear}). Sweeping EE Wing expansions $0 \to 1 \to 2 \to 3 \to 4$ raises EE recall monotonically and saturates at $K-1=3$ (Corollary~\ref{cor:frontier}): compared with rotating probes, three expansions cut young EE misses (age 1--3 substeps) by $74\%$ (Table~\ref{tab:wing_ablation}), whereas a fourth adds $+2.2$--$2.7\%$ time for $\le 0.02$\,pp Top-4 gain.
-  \item \emph{Tail-regime guards:} the CFL motion gate recovers \emph{8K Fast Flick} ($75.0\% \to 100.0\%$) and is worth $\sim 10$\,pp at $s=6$; reservoir overflow adds $+2.76$\,pp VT critical recall on \emph{32K Single-Layer Fold}; and Morton mesh remapping avoids $+11.5\%$ (M5) to $+22\%$ (RTX~5080) slowdown on shuffled \emph{12K Irregular Sleeve}.
+  \item \emph{Wing frontier saturates at $K-1=3$:} disabling target frontiers cuts VT critical recall by $3.1$--$3.2$\,pp ($83.6\%$ on \emph{32K Two-Layer Shear}). Sweeping EE Wing expansions $0 \to 1 \to 2 \to 3 \to 4$ raises EE recall monotonically and saturates at $K-1=3$ (Corollary~\ref{cor:frontier}): compared with rotating probes, three expansions cut young EE misses (age 1--3 substeps) by $74\%$ in the 12-scene sweep (Table~\ref{tab:wing_ablation}), whereas a fourth adds $+2.2$--$2.7\%$ time for $\le 0.02$\,pp Top-4 gain.
+  \item \emph{Tail-regime guards:} a larger $\mu/r$ can shorten the in-radius history guaranteed by Eq.~\eqref{eq:slack}, and the CFL gate requests an early search when a vertex moves more than $0.5r$, recovering \emph{8K Fast Flick} ($75.0\% \to 100.0\%$) and adding $\sim 10$\,pp at $s=6$; reservoir overflow adds $+2.76$\,pp VT critical recall on \emph{32K Single-Layer Fold}; and Morton mesh remapping avoids $+11.5\%$ (M5) to $+22\%$ (RTX~5080) slowdown on shuffled \emph{12K Irregular Sleeve}.
 \end{enumerate}
 
 \begin{table*}[t]
@@ -230,6 +230,13 @@ Repeating VBD crumple ($r/h=1.2$) and twist ($r/h=0.6$) on equilateral, 3:1 grad
 One source of misses for the bounded detectors is the 2.4\,mm 1-ring crease filter when $r=12.8$\,mm: without the filter at $r=9.5$\,mm, exact BVH8 with 8 or 16 slots goes from penetrating in all 8 runs to none of 6 ($\le 2\%$ frame-time cost on right triangles), though smaller budgets ($K=4$ and \STNCHash{} with 4 or 8) still penetrate in all 6 runs as neighbors fill their slots.
 Because the scoreboard's frozen oracle applies the same 1-ring exclusion, scoreboard recall alone cannot reveal these misses.
 Native Newton avoids crossings on the sliver crumple only when given $\ge 256$ slots/vertex (zero sampled overflow at 512 slots; 3/3 runs cross from frame~22 at 128 slots).
+
+\paragraph{Slots and discovery delay.}
+On \emph{fine crumple}, wider lists and more frequent searches each reduced the number of runs with penetrations (Figure~\ref{fig:vbd-tradeoff}).
+Under consistent ranking, the Top-$K$ miss fraction before window scoring is the product of turnover $\beta$ and mean discovery delay $\bar{\tau}$ (Section~\ref{sec:theory}, Eq.~\eqref{eq:littles}).
+In the controls (Section~\ref{sec:conclusion}, Appendix~\ref{sec:warp-width}), an earlier search recovered returning or closing contacts that a wider list missed.
+On the static patch, even exact search omitted the fifth-ranked face at $K=4$.
+Suite~v3 credits matches in $[t-2,t]$, so full three-substep recall can hide a contact missing when the solver needs it.
 
 % -----------------------------------------------------------------------------
 \subsection{Scaling: Mesh Size, Cache Width \texorpdfstring{$K$}{K}, and Parallel RL}
