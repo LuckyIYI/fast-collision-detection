@@ -206,7 +206,8 @@ public final class FastCollisionEngine {
     /// BVH8 kernels for a `bvhStride` moved across 1 after init: only the swept refit writes the
     /// extrapolated positions that amortized queries read. Top-K stays the one the buffers hold.
     private lazy var otherSweepPipelines = try! CollisionPipelines.load(
-        device: device, topK: pipelines.topK, stTopK: pipelines.stTopK, swept: !pipelines.swept, bodyFilter: pipelines.bodyFilter)
+        device: device, topK: pipelines.topK, stTopK: pipelines.stTopK, swept: !pipelines.swept, bodyFilter: pipelines.bodyFilter,
+        ringMore: pipelines.ringMore)
 
     private let bodyIds: [UInt32]?
 
@@ -214,7 +215,7 @@ public final class FastCollisionEngine {
     // vertAdj8, and ST-kNN binds those it neither remaps nor packs to 16 bits.
     private lazy var bufFaces = Self.makeBuf(device, mesh.faces)
     private lazy var bufEdges = Self.makeBuf(device, mesh.edges)
-    private lazy var bufVertAdj8 = Self.makeBuf(device, mesh.vertAdj8)
+    private lazy var bufVertAdj8 = Self.makeBuf(device, mesh.vertAdjFull)
 
     private let stFanRecovery: Bool
     // ST-kNN state buffers (built on first use)
@@ -710,7 +711,7 @@ public final class FastCollisionEngine {
                 let mEdges     = remapTable(mesh.edges,      perm: ePerm, valInv: vInv, stride: 2)
                 let mFaceEdges = remapTable(mesh.faceEdges,  perm: fPerm, valInv: eInv, stride: 3)
                 let mVertFace2 = remapTable(mesh.vertFace2,  perm: vPerm, valInv: fInv, stride: 2)
-                workVertAdj8   = remapTable(mesh.vertAdj8,   perm: vPerm, valInv: vInv, stride: 8)
+                workVertAdj8   = mesh.remappedVertAdjFull(perm: vPerm, inverse: vInv)
                 workVertGraph8 = remapTable(mesh.vertGraph8, perm: vPerm, valInv: vInv, stride: 8)
                 workFaceAdj4   = remapTable(mesh.faceAdj4,   perm: fPerm, valInv: fInv, stride: 4)
                 workEdgeAdj8   = remapTable(mesh.edgeAdj8,   perm: ePerm, valInv: eInv, stride: 8)
@@ -731,7 +732,7 @@ public final class FastCollisionEngine {
                     self.bodyIds = nil
                 }
             } else {
-                workVertAdj8   = mesh.vertAdj8
+                workVertAdj8   = mesh.vertAdjFull
                 workVertGraph8 = mesh.vertGraph8
                 workFaceAdj4   = mesh.faceAdj4
                 workEdgeAdj8   = mesh.edgeAdj8
@@ -762,12 +763,15 @@ public final class FastCollisionEngine {
                 }
                 return dst
             }
-            if let va16 = tryPackDelta16(workVertAdj8, count: v, stride: 8),
+            // Overflow offsets do not fit in 16 bits, so vertAdj8 alone stays 32-bit (kRingMore).
+            let ringMore = mesh.hasVertAdjOverflow
+            if let va16 = ringMore ? [] : tryPackDelta16(workVertAdj8, count: v, stride: 8),
                let vg16 = tryPackDelta16(workVertGraph8, count: v, stride: 8),
                let fa16 = tryPackDelta16(workFaceAdj4, count: f, stride: 4),
                let ea16 = tryPackDelta16(workEdgeAdj8, count: e, stride: 8) {
                 compactTopo = true
-                vertAdj8   = FastCollisionEngine.makeBuf(device, va16)
+                vertAdj8   = !ringMore ? FastCollisionEngine.makeBuf(device, va16)
+                    : incoherent ? FastCollisionEngine.makeBuf(device, workVertAdj8) : origVertAdj8()
                 vertGraph8 = FastCollisionEngine.makeBuf(device, vg16)
                 faceAdj4   = FastCollisionEngine.makeBuf(device, fa16)
                 edgeAdj8   = FastCollisionEngine.makeBuf(device, ea16)
@@ -919,7 +923,7 @@ public final class FastCollisionEngine {
 
         pipelines = try CollisionPipelines.load(
             device: device, topK: normalizedConfig.resolvedBvhTopK, stTopK: stK,
-            swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter
+            swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter, ringMore: mesh.hasVertAdjOverflow
         )
 
         // ST-kNN hash table size; its buffers are built with the ST-kNN workspace.

@@ -19,15 +19,17 @@ private final class MeshletPipelines {
     private static let lock = NSLock()
 
     static func load(
-        device: MTLDevice, topK: Int = 4, bodyFilter: CollisionBodyFilter = .all, hasVirtual: Bool, compact: Bool, spatial: Bool
+        device: MTLDevice, topK: Int = 4, bodyFilter: CollisionBodyFilter = .all, hasVirtual: Bool, compact: Bool, spatial: Bool,
+        ringMore: Bool
     ) throws -> MeshletPipelines {
-        let key = "\(ObjectIdentifier(device))-\(topK)-\(bodyFilter.rawValue)-\(hasVirtual)-\(compact)-\(spatial)" as NSString
+        let key = "\(ObjectIdentifier(device))-\(topK)-\(bodyFilter.rawValue)-\(hasVirtual)-\(compact)-\(spatial)-\(ringMore)" as NSString
         if let existing = cache.object(forKey: key) { return existing }
         lock.lock()
         defer { lock.unlock() }
         if let existing = cache.object(forKey: key) { return existing }
         let created = try MeshletPipelines(
-            device: device, topK: topK, bodyFilter: bodyFilter, hasVirtual: hasVirtual, compact: compact, spatial: spatial)
+            device: device, topK: topK, bodyFilter: bodyFilter, hasVirtual: hasVirtual, compact: compact, spatial: spatial,
+            ringMore: ringMore)
         cache.setObject(created, forKey: key)
         return created
     }
@@ -36,7 +38,8 @@ private final class MeshletPipelines {
     let fitEdges, directEdges: MTLComputePipelineState?
     let queryEeFast, reuseEeFast, queryEeHigh, reuseEeHigh: MTLComputePipelineState
 
-    private init(device: MTLDevice, topK: Int, bodyFilter: CollisionBodyFilter, hasVirtual: Bool, compact: Bool, spatial: Bool) throws {
+    private init(device: MTLDevice, topK: Int, bodyFilter: CollisionBodyFilter, hasVirtual: Bool, compact: Bool, spatial: Bool,
+                 ringMore: Bool) throws {
         guard let commonUrl = Bundle.module.url(forResource: "fcd_gpu_common", withExtension: "h"),
               let url = Bundle.module.url(forResource: "MeshletKnn", withExtension: "metal") else {
             throw NSError(domain: "FastCollision", code: 1,
@@ -59,6 +62,7 @@ private final class MeshletPipelines {
                 #define MS_BODY_FILTER \(bodyFilter.rawValue)
                 #define MS_COMPACT \(compact ? 1 : 0)
                 #define MS_HAS_VIRTUAL \(hasVirtual ? 1 : 0)
+                #define MS_RING_MORE \(ringMore ? 1 : 0)
 
                 """
             return try device.makeLibrary(source: defines + src, options: opts)
@@ -199,7 +203,8 @@ final class MeshletKnn {
         // 16-bit vertex/face indices keep 65535 free for FCD_INVALID_ID.
         let compact = v <= Int(UInt16.max) && f <= Int(UInt16.max)
         self.pipelines = try MeshletPipelines.load(
-            device: device, topK: topK, bodyFilter: bodyFilter, hasVirtual: hasVirtual, compact: compact, spatial: direct)
+            device: device, topK: topK, bodyFilter: bodyFilter, hasVirtual: hasVirtual, compact: compact, spatial: direct,
+            ringMore: mesh.hasVertAdjOverflow)
         let mCount = Int(view.meshlet_count)
         let slotCount = Int(view.slot_count)
         let clusterCount = Int(view.query_cluster_count)
@@ -224,7 +229,15 @@ final class MeshletKnn {
         bufMeshletFaceReordVerts = indexBuffer(view.meshlet_face_reord_verts, count: slotCount * 4)
         bufMeshletFaceReordEdges = Self.makeBuf(device, view.meshlet_face_reord_edges, count: slotCount * 4)
         bufClusterSpan           = Self.makeBuf(device, view.cluster_spans, count: clusterCount * 2)
-        bufReordVertAdj8         = indexBuffer(view.reord_vert_adj8, count: max(1, v) * 8)
+        if mesh.hasVertAdjOverflow, let r2o = view.reord_to_orig_v {
+            let perm = Array(UnsafeBufferPointer(start: r2o, count: v))
+            var inverse = [UInt32](repeating: 0, count: v)
+            for (rv, ov) in perm.enumerated() { inverse[Int(ov)] = UInt32(rv) }
+            let rows = mesh.remappedVertAdjFull(perm: perm, inverse: inverse)
+            bufReordVertAdj8     = Self.makeBuf(device, rows, count: rows.count)
+        } else {
+            bufReordVertAdj8     = indexBuffer(view.reord_vert_adj8, count: max(1, v) * 8)
+        }
         if compact && !hasVirtual {
             // (u0 | u1 << 16, origE): drops the virtual-sample field, which is zero here.
             bufReordEdgeInfo = device.makeBuffer(length: max(16, e * 8), options: .storageModeShared)!

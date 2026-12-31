@@ -84,9 +84,28 @@ inline uint4 msEdgeInfo(MeshletEdge e) { return uint4(e.x & 65535u, e.x >> 16u, 
 using MeshletEdge = uint4;
 inline uint4 msEdgeInfo(MeshletEdge e) { return e; }
 #endif
+// MS_RING_MORE: some vertex has more than 8 neighbors. The rows are then 32-bit with overflow lists
+// after them (vertAdjFull in reordered IDs), whatever MS_COMPACT says.
+#ifndef MS_RING_MORE
+#define MS_RING_MORE 0
+#endif
+#if MS_RING_MORE
+using MeshletRing = uint4;
+#else
+using MeshletRing = MeshletFace;
+#endif
 struct MeshletDirectNeighbors {
-    MeshletFace first, second;
+    MeshletRing first, second;
 };
+
+// Is `target` past slot 7 of this row?
+inline bool msRingMoreHas(uint target, thread const MeshletDirectNeighbors& ring, device const MeshletDirectNeighbors* table) {
+#if MS_RING_MORE
+    return fcd_ring_overflow_has(target, ring.second.w, (device const uint*)table);
+#else
+    return false;
+#endif
+}
 
 // Up to 2 local meshlets per query point with exact 32-bit incident & 1-ring face masks.
 struct MeshletVertLocalMask {
@@ -352,8 +371,16 @@ inline void msStoreBox32(device MeshletBox32* boxes, uint idx, float3 lo, float3
     boxes[blk].maxX[sl] = hiH.x; boxes[blk].maxY[sl] = hiH.y; boxes[blk].maxZ[sl] = hiH.z;
 }
 
-inline bool msIsDirectNeighbor(uint target, thread const MeshletDirectNeighbors& ring) {
-    return any(ring.first == MeshletFace(target)) || any(ring.second == MeshletFace(target));
+#if MS_RING_MORE
+// Neighbor in slot 7: an overflowing row keeps its eighth neighbor at the head of its list.
+inline uint msRingSlot7(uint nb, device const MeshletDirectNeighbors* table) {
+    if (nb == MS_INVALID_ID || (nb & 0x80000000u) == 0u) return nb;
+    return ((device const uint*)table)[(nb & 0x7fffffffu) + 1u];
+}
+#endif
+
+inline bool msIsDirectNeighbor(uint target, thread const MeshletDirectNeighbors& ring, device const MeshletDirectNeighbors* table) {
+    return any(ring.first == MeshletRing(target)) || any(ring.second == MeshletRing(target)) || msRingMoreHas(target, ring, table);
 }
 
 inline bool msIsLocalFace(
@@ -362,12 +389,12 @@ inline bool msIsLocalFace(
     device const MeshletDirectNeighbors* reordVertAdj8
 ) {
     if (!isVirt) {
-        return msIsDirectNeighbor(ra, adj0) || msIsDirectNeighbor(rb, adj0) || msIsDirectNeighbor(rc, adj0);
+        return msIsDirectNeighbor(ra, adj0, reordVertAdj8) || msIsDirectNeighbor(rb, adj0, reordVertAdj8) || msIsDirectNeighbor(rc, adj0, reordVertAdj8);
     }
     MeshletDirectNeighbors adj1 = reordVertAdj8[u1];
-    uint cnt = uint(msIsDirectNeighbor(ra, adj0) || msIsDirectNeighbor(ra, adj1))
-             + uint(msIsDirectNeighbor(rb, adj0) || msIsDirectNeighbor(rb, adj1))
-             + uint(msIsDirectNeighbor(rc, adj0) || msIsDirectNeighbor(rc, adj1));
+    uint cnt = uint(msIsDirectNeighbor(ra, adj0, reordVertAdj8) || msIsDirectNeighbor(ra, adj1, reordVertAdj8))
+             + uint(msIsDirectNeighbor(rb, adj0, reordVertAdj8) || msIsDirectNeighbor(rb, adj1, reordVertAdj8))
+             + uint(msIsDirectNeighbor(rc, adj0, reordVertAdj8) || msIsDirectNeighbor(rc, adj1, reordVertAdj8));
     return cnt >= 2u;
 }
 
@@ -900,7 +927,8 @@ inline void msTestMeshletVt(
     }
     if (!simd_any(passMask != 0u)) return;
 
-    bool maybeLocal = isLoc0 || isLoc1 || !allLocCovered;
+    // The local masks list 8 neighbors, so with MS_RING_MORE a face outside them can still be local.
+    bool maybeLocal = MS_RING_MORE || isLoc0 || isLoc1 || !allLocCovered;
     msEnqueueVtFaces(passMask, fBaseSlot, maybeLocal, lane, prefixMask, isVirt, anyVirt,
                         myU0, myU1, myP, qs, qLen, meshletFaceReordVerts, pos4, reordVertAdj8, reordBodyIds, top, worstD2H);
 }
@@ -1399,6 +1427,9 @@ kernel void ms_reuse_vt(
             if (!hasSeed) {
                 for (uint tk = 0u; tk < 8u; tk++) {
                     uint nb = (tk < 4u) ? msLane4(uint4(myAdj.first), tk) : msLane4(uint4(myAdj.second), tk - 4u);
+#if MS_RING_MORE
+                    if (tk == 7u) nb = msRingSlot7(nb, reordVertAdj8);
+#endif
                     if (nb >= u.vertexCount) break;
                     if ((vtTop4In[nb * MS_CAND_STRIDE4].x & MS_ID_MASK) < maxSlot) { hasSeed = true; startK = 2u + tk; break; }
                 }
@@ -1456,6 +1487,9 @@ kernel void ms_reuse_vt(
                     else {
                         uint tk = k - 2u;
                         uint nb = (tk < 4u) ? msLane4(uint4(myAdj.first), tk) : msLane4(uint4(myAdj.second), tk - 4u);
+#if MS_RING_MORE
+                        if (tk == 7u) nb = msRingSlot7(nb, reordVertAdj8);
+#endif
                         if (nb >= u.vertexCount) break;
                         ns = vtTop4In[nb * MS_CAND_STRIDE4].x & MS_ID_MASK;
                     }
@@ -1716,9 +1750,11 @@ inline void msTestEeCandT(
     // Either endpoint can witness locality. Reduce both 8-entry rings
     // together so that neither load depends on the first comparison.
     MeshletDirectNeighbors a0 = reordVertAdj8[qe.u0], a1 = reordVertAdj8[qe.u1];
-    MeshletFace x(v0), y(v1);
+    MeshletRing x(v0), y(v1);
     isLoc = any((a0.first == x) | (a0.first == y) | (a0.second == x) | (a0.second == y) |
-                (a1.first == x) | (a1.first == y) | (a1.second == x) | (a1.second == y));
+                (a1.first == x) | (a1.first == y) | (a1.second == x) | (a1.second == y))
+         || msRingMoreHas(v0, a0, reordVertAdj8) || msRingMoreHas(v1, a0, reordVertAdj8)
+         || msRingMoreHas(v0, a1, reordVertAdj8) || msRingMoreHas(v1, a1, reordVertAdj8);
     if (isLoc && dist2 >= MS_CREASE_R2) return;
 #endif
     msTop4Insert(top, oe | (isLoc ? MS_LOCAL_BIT : 0u), dist2);
@@ -1798,7 +1834,10 @@ inline void msPullVtLeaders(
     uint slot = u.stepIdx & 7u;
     for (uint i = 0u; i < 2u; ++i) {
         MeshletDirectNeighbors adj = reordVertAdj8[i == 0u ? u0 : u1];
-        uint nb = slot < 4u ? msLane4(uint4(adj.first), slot) : msLane4(uint4(adj.second), slot - 4u);
+        uint nb = (slot < 4u) ? msLane4(uint4(adj.first), slot) : msLane4(uint4(adj.second), slot - 4u);
+#if MS_RING_MORE
+        if (slot == 7u) nb = msRingSlot7(nb, reordVertAdj8);
+#endif
         if (nb >= u.vertexCount || nb == u0 || nb == u1) continue;
         uint f = vtTop4Slot[nb * MS_CAND_STRIDE4].x & MS_ID_MASK;
         if (f >= maxSlot || f == vt0x || f == vt1x) continue;
@@ -2655,9 +2694,13 @@ kernel void ms_direct_edges(
                 bool local = false;
 #if MS_BODY_FILTER != 2
                 MeshletDirectNeighbors a = adj[info.x], c = adj[info.y];
-                MeshletFace x(edge.x), y(edge.y);
+                MeshletRing x(edge.x), y(edge.y);
                 local = any((a.first == x) | (a.first == y) | (a.second == x) | (a.second == y) |
                             (c.first == x) | (c.first == y) | (c.second == x) | (c.second == y));
+#if MS_RING_MORE
+                local = local || msRingMoreHas(edge.x, a, adj) || msRingMoreHas(edge.y, a, adj)
+                              || msRingMoreHas(edge.x, c, adj) || msRingMoreHas(edge.y, c, adj);
+#endif
                 if (local && d2 >= MS_CREASE_R2) continue;
 #endif
                 msTop4Insert(top, other | (local ? MS_LOCAL_BIT : 0u), d2);

@@ -22,6 +22,7 @@ constant uint ST_WIDE_SCAN_MIN_FILL = 16u;
 //   1: kRemap       — buffers are physically re-indexed in Morton order
 //   2: kCompactTopo — vertAdj8/vertGraph8/faceAdj4/edgeAdj8 are stored as Int16 signed deltas from self
 //   3: kFastMode    — Tier-3 fast propagation budget (1:1 algorithmic parity with CUDA kFastMode)
+//   4: kRingMore      — some vertex has more than 8 neighbors: vertAdj8 holds 32-bit vertAdjFull rows
 //   5: kWideScan      — st_prop_ee runs the crowded-bucket wide scan (false in Tier-3 kFastMode)
 //   6: kHasBodyFilter — filter candidates by per-vertex bodyIds (false = unfiltered, zero overhead)
 //   7: kExternalBody  — when kHasBodyFilter is true: false = same-body only, true = cross-body only
@@ -29,6 +30,7 @@ constant bool kAlwaysHash    [[function_constant(0)]];
 constant bool kRemap         [[function_constant(1)]];
 constant bool kCompactTopo   [[function_constant(2)]];
 constant bool kFastMode      [[function_constant(3)]];
+constant bool kRingMore      [[function_constant(4)]];
 constant bool kWideScan      [[function_constant(5)]];
 constant bool kHasBodyFilter [[function_constant(6)]];
 constant bool kExternalBody  [[function_constant(7)]];
@@ -488,13 +490,20 @@ kernel void st_pack_insert_hash(
 }
 
 // 1-ring vertex adjacency decoded once per active query from either Int16 deltas or UInt32 IDs.
-struct DirectNeighbors {
+struct DirectRow {
     uint4 first;
     uint4 second;
 };
 
+struct DirectNeighbors {
+    uint4 first;
+    uint4 second;
+    device const uint* table;  // read only with kRingMore
+};
+
 inline bool isDirectNeighbor(uint target, thread const DirectNeighbors& ring) {
-    return any(ring.first == target) || any(ring.second == target);
+    return any(ring.first == target) || any(ring.second == target)
+        || (kRingMore && fcd_ring_overflow_has(target, ring.second.w, ring.table));
 }
 
 inline uint decodeDelta16(short d, uint base) {
@@ -506,12 +515,13 @@ inline uint4 decodeDelta16x4(short4 d, uint base) {
 }
 
 inline DirectNeighbors loadVertAdj8(device const uint* raw, uint baseV) {
-    if (kCompactTopo) {
+    if (kCompactTopo && !kRingMore) {
         device const short4* p = (device const short4*)raw;
         return DirectNeighbors{ decodeDelta16x4(p[baseV * 2u], baseV),
-                                decodeDelta16x4(p[baseV * 2u + 1u], baseV) };
+                                decodeDelta16x4(p[baseV * 2u + 1u], baseV), raw };
     }
-    return ((device const DirectNeighbors*)raw)[baseV];
+    const DirectRow row = ((device const DirectRow*)raw)[baseV];
+    return DirectNeighbors{ row.first, row.second, raw };
 }
 
 inline uint loadAdj8Elem(device const uint* raw, uint baseIdx, uint k) {

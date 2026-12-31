@@ -12,15 +12,16 @@ final class CollisionPipelines {
     private static let creationLock = NSLock()
 
     static func load(
-        device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool, bodyFilter: CollisionBodyFilter = .all
+        device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool, bodyFilter: CollisionBodyFilter = .all,
+        ringMore: Bool = false
     ) throws -> CollisionPipelines {
-        let key = "\(ObjectIdentifier(device))-\(topK)-\(stTopK)-\(swept)-\(bodyFilter.rawValue)" as NSString
+        let key = "\(ObjectIdentifier(device))-\(topK)-\(stTopK)-\(swept)-\(bodyFilter.rawValue)-\(ringMore)" as NSString
         if let existing = cache.object(forKey: key) { return existing }
         // Several detectors can start together before the first compilation finishes.
         creationLock.lock()
         defer { creationLock.unlock() }
         if let existing = cache.object(forKey: key) { return existing }
-        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, bodyFilter: bodyFilter)
+        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, bodyFilter: bodyFilter, ringMore: ringMore)
         cache.setObject(result, forKey: key)
         return result
     }
@@ -30,6 +31,8 @@ final class CollisionPipelines {
     let stTopK: Int
     let swept: Bool
     let bodyFilter: CollisionBodyFilter
+    /// Some vertex has more than 8 neighbors: queries follow the overflow lists in `vertAdjFull`.
+    let ringMore: Bool
 
     static func inlineCommonHeader(_ source: String, shaderName: String, commonSrc: String) throws -> String {
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
@@ -74,7 +77,7 @@ final class CollisionPipelines {
     private static func buildStPso(
         device: MTLDevice, stLib: MTLLibrary, name: String,
         alwaysHash: Bool, remap: Bool, compactTopo: Bool, fastMode: Bool, wideScan: Bool = false,
-        bodyFilter: CollisionBodyFilter = .all
+        bodyFilter: CollisionBodyFilter = .all, ringMore: Bool
     ) throws -> MTLComputePipelineState {
         let fcv = MTLFunctionConstantValues()
         var h = alwaysHash
@@ -82,12 +85,14 @@ final class CollisionPipelines {
         var c = compactTopo
         var fm = fastMode
         var w = wideScan
+        var rm = ringMore
         var bf = (bodyFilter != .all)
         var ext = (bodyFilter == .externalOnly)
         fcv.setConstantValue(&h, type: .bool, index: 0)
         fcv.setConstantValue(&r, type: .bool, index: 1)
         fcv.setConstantValue(&c, type: .bool, index: 2)
         fcv.setConstantValue(&fm, type: .bool, index: 3)
+        fcv.setConstantValue(&rm, type: .bool, index: 4)
         fcv.setConstantValue(&w, type: .bool, index: 5)
         fcv.setConstantValue(&bf, type: .bool, index: 6)
         fcv.setConstantValue(&ext, type: .bool, index: 7)
@@ -104,7 +109,7 @@ final class CollisionPipelines {
         let pso = try! Self.buildStPso(
             device: device, stLib: stLib, name: "st_prop_vt",
             alwaysHash: doHash, remap: remap, compactTopo: compact, fastMode: true,
-            bodyFilter: bodyFilter
+            bodyFilter: bodyFilter, ringMore: ringMore
         )
         psoStVtFastTable[idx] = pso
         return pso
@@ -119,7 +124,7 @@ final class CollisionPipelines {
         let pso = try! Self.buildStPso(
             device: device, stLib: stLib, name: "st_prop_ee",
             alwaysHash: doHash, remap: remap, compactTopo: compact, fastMode: true, wideScan: false,
-            bodyFilter: bodyFilter
+            bodyFilter: bodyFilter, ringMore: ringMore
         )
         psoStEeFastTable[idx] = pso
         return pso
@@ -142,12 +147,13 @@ final class CollisionPipelines {
     let psoGridScatterPrims: MTLComputePipelineState
     let psoGridQueryBoth: MTLComputePipelineState
 
-    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool, bodyFilter: CollisionBodyFilter) throws {
+    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool, bodyFilter: CollisionBodyFilter, ringMore: Bool) throws {
         self.device = device
         self.topK = topK
         self.stTopK = stTopK
         self.swept = swept
         self.bodyFilter = bodyFilter
+        self.ringMore = ringMore
         // Load bundled Metal shaders + shared cross-backend GPU common header
         guard let commonUrl = Bundle.module.url(forResource: "fcd_gpu_common", withExtension: "h"),
               let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
@@ -182,17 +188,20 @@ final class CollisionPipelines {
         let bvhOpts = opts.copy() as! MTLCompileOptions
         bvhOpts.preprocessorMacros = [
             "BVH8_TOP_K": NSNumber(value: topK),
-            "BVH8_SWEPT": NSNumber(value: swept ? 1 : 0)
+            "BVH8_SWEPT": NSNumber(value: swept ? 1 : 0),
+            "BVH8_RING_MORE": NSNumber(value: ringMore ? 1 : 0)
         ]
         let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
-        let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
+        let gridOpts = opts.copy() as! MTLCompileOptions
+        gridOpts.preprocessorMacros = ["GRID_RING_MORE": NSNumber(value: ringMore ? 1 : 0)]
+        let gridLib = try device.makeLibrary(source: gridSrc, options: gridOpts)
 
         func makeStPso(_ name: String, alwaysHash: Bool, remap: Bool, compactTopo: Bool,
                        fastMode: Bool = false, wideScan: Bool = false) throws -> MTLComputePipelineState {
             try Self.buildStPso(
                 device: device, stLib: stLib, name: name,
                 alwaysHash: alwaysHash, remap: remap, compactTopo: compactTopo,
-                fastMode: fastMode, wideScan: wideScan, bodyFilter: bodyFilter
+                fastMode: fastMode, wideScan: wideScan, bodyFilter: bodyFilter, ringMore: ringMore
             )
         }
 

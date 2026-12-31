@@ -475,6 +475,14 @@ inline uint bvh8TakeFirstChild(thread uint& mask, uint original) {
 }
 
 constant bool BVH8_BOX_TEST [[function_constant(0)]];
+// Some vertex has more than 8 neighbors; vertAdj8 then holds overflow lists after its rows.
+#ifndef BVH8_RING_MORE
+#define BVH8_RING_MORE 0
+#endif
+
+inline bool bvh8RingMoreHas(uint target, uint4 adj1, device const uint4* vertAdj8) {
+    return fcd_ring_overflow_has(target, adj1.w, (device const uint*)vertAdj8);
+}
 
 inline float3 bvh8BoxPad(float3 lo, float3 hi, float radius) {
     float3 m = max(max(abs(lo), abs(hi)), float3(radius));
@@ -724,6 +732,9 @@ inline void bvh8QueryBoth(
                 uint4 adj0 = vertAdj8[v * 2u];
                 uint4 adj1 = vertAdj8[v * 2u + 1u];
                 bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+#if BVH8_RING_MORE
+                isAdj = isAdj || bvh8RingMoreHas(a, adj1, vertAdj8) || bvh8RingMoreHas(b, adj1, vertAdj8) || bvh8RingMoreHas(cc, adj1, vertAdj8);
+#endif
                 float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                 if (isAdj && d2 >= BVH_CREASE_R2) continue;
                 if (d2 < r2) {
@@ -822,6 +833,9 @@ inline void bvh8QueryBoth(
                             adjLoaded = true;
                         }
                         bool isAdj = any(adj0 == a) || any(adj1 == a) || any(adj0 == b) || any(adj1 == b) || any(adj0 == cc) || any(adj1 == cc);
+#if BVH8_RING_MORE
+                        isAdj = isAdj || bvh8RingMoreHas(a, adj1, vertAdj8) || bvh8RingMoreHas(b, adj1, vertAdj8) || bvh8RingMoreHas(cc, adj1, vertAdj8);
+#endif
                         if (isAdj && ((creaseFar >> c) & 1u) != 0u) continue;
                         float d2 = bvhTriDistSqBounded(pos4[a].xyz, pos4[b].xyz, pos4[cc].xyz, p, r2);
                         // Keep 1-ring pairs inside the crease radius, as StKnn.metal and the oracle do.
@@ -956,6 +970,10 @@ inline void bvh8QueryBoth(
                     bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
                     bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
                     if (any(nearV0 | nearV1)) continue;
+#if BVH8_RING_MORE
+                    if (bvh8RingMoreHas(v0, adj01, vertAdj8) || bvh8RingMoreHas(v1, adj01, vertAdj8) ||
+                        bvh8RingMoreHas(v0, adj11, vertAdj8) || bvh8RingMoreHas(v1, adj11, vertAdj8)) continue;
+#endif
                 }
                 if (d2 < r2) {
                     // Warm slots skip the refit boxes, which hide edges with a non-finite vertex.
@@ -1063,6 +1081,10 @@ inline void bvh8QueryBoth(
                                 bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
                                 bool4 nearV1 = (adj00 == v1) | (adj01 == v1) | (adj10 == v1) | (adj11 == v1);
                                 if (any(nearV0 | nearV1)) continue;
+#if BVH8_RING_MORE
+                                if (bvh8RingMoreHas(v0, adj01, vertAdj8) || bvh8RingMoreHas(v1, adj01, vertAdj8) ||
+                                    bvh8RingMoreHas(v0, adj11, vertAdj8) || bvh8RingMoreHas(v1, adj11, vertAdj8)) continue;
+#endif
                             }
                             topChanged = true;
                             if (topCnt < TOP_K) {

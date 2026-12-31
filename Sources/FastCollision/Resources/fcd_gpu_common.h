@@ -647,4 +647,18 @@ FCD_GPU_FN uint32_t fcd_bvh8_worst_idx_k(FCD_THREAD const float* d, uint32_t k) 
     return fcd_bvh8_worst_idx_k(d, k, worst);
 }
 
+#if defined(__METAL_VERSION__)
+// Neighbors past slot 7 of a vertAdjFull row, whose last entry is `slot7`: 0x80000000 | offset of
+// (count, rest of the ring). Same layout as fcdRingHas in cuda/src/fcd_internal.cuh.
+inline bool fcd_ring_overflow_has(uint target, uint slot7, device const uint* table) {
+    if (slot7 == FCD_INVALID_ID || (slot7 & 0x80000000u) == 0u) return false;
+    device const uint* t = table + (slot7 & 0x7fffffffu);
+    const uint n = t[0];
+    for (uint k = 1u; k <= n; ++k) {
+        if (t[k] == target) return true;
+    }
+    return false;
+}
+#endif
+
 #endif /* FCD_GPU_COMMON_H */

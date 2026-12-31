@@ -16,6 +16,11 @@ public struct CollisionMesh {
     // Graph-JFA + 1-ring exclusion tables
     public let vertGraph8: [UInt32]     // [V * 8]: up to 6 1-ring + 2 multi-hop jump neighbors
     public let vertAdj8: [UInt32]       // [V * 8]: pure 1-ring neighbors (used by BVH8 lazy leaf exclusion)
+    /// `vertAdj8` for the GPU. A vertex with more than 8 neighbors has 0x80000000 | offset in slot 7; at
+    /// that offset are the number of neighbors left and their IDs. Without one it equals `vertAdj8`.
+    public let vertAdjFull: [UInt32]
+    /// Whether some vertex has more than 8 neighbors.
+    public var hasVertAdjOverflow: Bool { vertAdjFull.count > vertAdj8.count }
     public let faceAdj4: [UInt32]       // [F * 4]: 3 edge-adjacent + 1 2-hop face
     public let vertFace2: [UInt32]      // [V * 2]: up to 2 incident face IDs per vertex (for reverse-neighbor feedback)
     public let faceEdges: [UInt32]      // [F * 3]: 3 edge IDs per face (for VT-derived EE)
@@ -31,6 +36,30 @@ public struct CollisionMesh {
     /// an infinity (`FastCollisionEngine.init` throws); check untrusted positions with this first.
     public static func positionsAreFinite(_ positions: [Float]) -> Bool {
         positions.allSatisfy { $0.isFinite }
+    }
+
+    /// `vertAdjFull` with vertex `perm[i]` renumbered to `i`; `inverse` maps old IDs to new.
+    func remappedVertAdjFull(perm: [UInt32], inverse: [UInt32]) -> [UInt32] {
+        let v = vertexCount
+        var out = [UInt32](repeating: UInt32.max, count: v * 8)
+        out.reserveCapacity(vertAdjFull.count)
+        for i in 0..<v {
+            let src = Int(perm[i]) * 8
+            for k in 0..<8 {
+                let id = vertAdjFull[src + k]
+                if id == UInt32.max { continue }
+                if k < 7 || id & 0x8000_0000 == 0 {
+                    out[i * 8 + k] = inverse[Int(id)]
+                } else {
+                    let list = Int(id & 0x7FFF_FFFF), count = Int(vertAdjFull[list])
+                    out[i * 8 + 7] = 0x8000_0000 | UInt32(out.count)
+                    out.append(UInt32(count))
+                    for j in 1...count { out.append(inverse[Int(vertAdjFull[list + j])]) }
+                }
+            }
+        }
+        while out.count % 4 != 0 { out.append(UInt32.max) }
+        return out
     }
 
     private static func copyU32(_ ptr: UnsafePointer<UInt32>?, count: Int) -> [UInt32] {
@@ -88,6 +117,7 @@ public struct CollisionMesh {
         self.edges      = Self.copyU32(view.edges, count: eCount * 2)
         self.vertGraph8 = Self.copyU32(view.vert_graph8, count: vCount * 8)
         self.vertAdj8   = Self.copyU32(view.vert_adj8, count: vCount * 8)
+        self.vertAdjFull = Self.copyU32(view.vert_adj_full, count: Int(view.vert_adj_full_count))
         self.faceAdj4   = Self.copyU32(view.face_adj4, count: fCount * 4)
         self.vertFace2  = Self.copyU32(view.vert_face2, count: vCount * 2)
         self.faceEdges  = Self.copyU32(view.face_edges, count: fCount * 3)
