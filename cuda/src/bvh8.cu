@@ -144,6 +144,17 @@ __device__ __forceinline__ void bvh8PackNode(
 #define FCD_BVH_GRID_CONSTANT
 #endif
 
+__device__ __forceinline__ bool bvh8JustRecovered(float3 p, float4 prev) {
+    return f3_non_finite(make_float3(prev.x, prev.y, prev.z)) && !f3_non_finite(p);
+}
+
+// A vertex that has just become finite has no usable motion. It counts as still, so the swept pass keeps
+// its current position instead of extrapolating to NaN or infinity.
+__device__ __forceinline__ float3 bvh8StepMotion(float3 p, float4 prev) {
+    return bvh8JustRecovered(p, prev) ? make_float3(0.0f, 0.0f, 0.0f)
+                                      : f3_sub(p, make_float3(prev.x, prev.y, prev.z));
+}
+
 template <bool SWEPT, bool FULL_LOOKAHEAD = false>
 __global__ void bvh8_refit_both_bottom_kernel(
     FCD_BVH_GRID_CONSTANT const Bvh8CudaParams faceU,
@@ -186,13 +197,15 @@ __global__ void bvh8_refit_both_bottom_kernel(
                 const float pScale = currentPoseSecondPass ? 0.0f : fabsf(faceU.predictScale);
                 if (pScale > 0.0f) {
                     const float4 prev = __ldg(prevPos4 + v);
-                    const float3 dv = f3_sub(p, make_float3(prev.x, prev.y, prev.z));
+                    const float3 dv = bvh8StepMotion(p, prev);
                     const float3 pEval = f3_fma(dv, pScale, p);
                     predPos4Out[v] = make_float4(pEval.x, pEval.y, pEval.z, 0.0f);
                     if (!isSecondPass && fastFlag) {
                         const float fullMul = FULL_LOOKAHEAD ? pScale : (2.0f * pScale);
                         const float3 dpFull = f3_mul(dv, fullMul);
-                        if (f3_dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
+                        // The real motion of a recovered vertex is unknown, so it counts as fast.
+                        if (bvh8JustRecovered(p, prev) ||
+                            f3_dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
                             atomicExch(fastFlag, 1u);
                         }
                     }
@@ -244,9 +257,9 @@ __global__ void bvh8_refit_both_bottom_kernel(
                     const float4 pa = __ldg(prevPos4 + fv.x);
                     const float4 pb = __ldg(prevPos4 + fv.y);
                     const float4 pc = __ldg(prevPos4 + fv.z);
-                    a = f3_fma(f3_sub(a, make_float3(pa.x, pa.y, pa.z)), pScale, a);
-                    b = f3_fma(f3_sub(b, make_float3(pb.x, pb.y, pb.z)), pScale, b);
-                    c = f3_fma(f3_sub(c, make_float3(pc.x, pc.y, pc.z)), pScale, c);
+                    a = f3_fma(bvh8StepMotion(a, pa), pScale, a);
+                    b = f3_fma(bvh8StepMotion(b, pb), pScale, b);
+                    c = f3_fma(bvh8StepMotion(c, pc), pScale, c);
                 }
             }
             lo = f3_min(a, f3_min(b, c));
@@ -265,8 +278,8 @@ __global__ void bvh8_refit_both_bottom_kernel(
                 if (pScale > 0.0f) {
                     const float4 pa = __ldg(prevPos4 + ev.x);
                     const float4 pb = __ldg(prevPos4 + ev.y);
-                    a = f3_fma(f3_sub(a, make_float3(pa.x, pa.y, pa.z)), pScale, a);
-                    b = f3_fma(f3_sub(b, make_float3(pb.x, pb.y, pb.z)), pScale, b);
+                    a = f3_fma(bvh8StepMotion(a, pa), pScale, a);
+                    b = f3_fma(bvh8StepMotion(b, pb), pScale, b);
                 }
             }
             lo = f3_min(a, b);

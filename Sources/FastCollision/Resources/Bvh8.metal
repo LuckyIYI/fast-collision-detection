@@ -36,6 +36,14 @@ inline half4 bvh4RoundUpHalf4(float4 v) {
 
 inline bool bvh8NonFinite3(float3 a) { return any((as_type<uint3>(a) & 0x7f800000u) == 0x7f800000u); }
 
+inline bool bvh8JustRecovered(float3 p, float3 prev) { return bvh8NonFinite3(prev) && !bvh8NonFinite3(p); }
+
+// A vertex that has just become finite has no usable motion. It counts as still, so the swept pass keeps
+// its current position instead of extrapolating to NaN or infinity.
+inline float3 bvh8StepMotion(float3 p, float3 prev) {
+    return bvh8JustRecovered(p, prev) ? float3(0.0f) : p - prev;
+}
+
 inline float bvhTriDistSqBounded(float3 a, float3 b, float3 c, float3 p, float r2) {
     return fcd_tri_dist_sq_bounded(a, b, c, p, r2);
 }
@@ -209,12 +217,14 @@ kernel void bvh8_refit_both_bottom(
             bool currentPoseSecondPass = isSecondPass && (abs(faceU.predictScale) < 1.0e-20f);
             float pScale = currentPoseSecondPass ? 0.0f : abs(faceU.predictScale);
             if (pScale > 0.0f) {
-                float3 dv = p - prevPos4[v].xyz;
+                float3 prev = prevPos4[v].xyz;
+                float3 dv = bvh8StepMotion(p, prev);
                 predPos4Out[v] = float4(p + dv * pScale, 0.0f);
                 if (!isSecondPass) {
                     float fullMul = ((refitFlags & FCD_BVH8_REFIT_FULL_LOOKAHEAD) != 0u) ? pScale : (2.0f * pScale);
                     float3 dpFull = dv * fullMul;
-                    if (dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
+                    // The real motion of a recovered vertex is unknown, so it counts as fast.
+                    if (bvh8JustRecovered(p, prev) || dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
                         atomic_store_explicit(&fastFlag[0], 1u, memory_order_relaxed);
                     }
                 }
@@ -256,9 +266,9 @@ kernel void bvh8_refit_both_bottom(
 #if BVH8_SWEPT
             float pScale = (isSecondPass && abs(u.predictScale) < 1.0e-20f) ? 0.0f : abs(u.predictScale);
             if (pScale > 0.0f) {
-                a += (a - prevPos4[fv.x].xyz) * pScale;
-                b += (b - prevPos4[fv.y].xyz) * pScale;
-                c += (c - prevPos4[fv.z].xyz) * pScale;
+                a += bvh8StepMotion(a, prevPos4[fv.x].xyz) * pScale;
+                b += bvh8StepMotion(b, prevPos4[fv.y].xyz) * pScale;
+                c += bvh8StepMotion(c, prevPos4[fv.z].xyz) * pScale;
             }
 #endif
             lo = min(a, min(b, c));
@@ -272,8 +282,8 @@ kernel void bvh8_refit_both_bottom(
 #if BVH8_SWEPT
             float pScale = (isSecondPass && abs(u.predictScale) < 1.0e-20f) ? 0.0f : abs(u.predictScale);
             if (pScale > 0.0f) {
-                a += (a - prevPos4[ev.x].xyz) * pScale;
-                b += (b - prevPos4[ev.y].xyz) * pScale;
+                a += bvh8StepMotion(a, prevPos4[ev.x].xyz) * pScale;
+                b += bvh8StepMotion(b, prevPos4[ev.y].xyz) * pScale;
             }
 #endif
             lo = min(a, b);

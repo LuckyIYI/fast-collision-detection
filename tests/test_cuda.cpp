@@ -2503,6 +2503,83 @@ void testBvhHighRecallAndCudaGraph() {
     fcd_destroy(refTop8Close);
 }
 
+void testAmortizedBvhNonFiniteRecovery() {
+    std::printf("[test] amortized bvh8 finds every pair once non-finite positions become finite again\n");
+    // Two still triangles 6 mm apart, all six vertex-face and nine edge-edge pairs in range. The
+    // positions are bad for one full stride, so the first finite step searches and has bad history.
+    const std::vector<float> pos = {
+        0.0f, 0.0f, -0.003f,  0.002f, 0.0f, -0.003f,  0.0f, 0.002f, -0.003f,
+        0.0f, 0.0f,  0.003f,  0.002f, 0.0f,  0.003f,  0.0f, 0.002f,  0.003f,
+    };
+    const std::vector<uint32_t> faces = { 0u, 1u, 2u, 3u, 4u, 5u };
+    const float radius = 0.007f;
+    for (uint32_t highRecall : { 0u, 1u }) {
+        for (uint32_t stride : { 1u, 2u, 4u, 6u }) {
+            for (float bad : { std::nanf(""), INFINITY, -INFINITY }) {
+                for (size_t badFloats : { size_t(1), pos.size() }) {
+                    FcdConfig cfg{};
+                    fcd_default_config(FCD_BACKEND_BVH8, radius, &cfg);
+                    cfg.bvh_stride = stride;
+                    FcdDetector* det = fcd_create(pos.data(), 6u, faces.data(), 2u, &cfg);
+                    CHECKF(det != nullptr, "bvh8 stride %u create failed", stride);
+                    if (!det) continue;
+                    fcd_set_bvh_high_recall(det, static_cast<int>(highRecall));
+                    std::vector<float> badPos = pos;
+                    std::fill_n(badPos.begin(), badFloats, bad);
+                    for (uint32_t step = 0u; step < 5u * stride; ++step) {
+                        const bool isBad = step / stride == 1u;
+                        FcdDetectStats st{};
+                        CHECK(fcd_detect(det, (isBad ? badPos : pos).data(), radius,
+                                         nullptr, nullptr, nullptr, nullptr, &st) == 0, "bvh8 detect");
+                        CHECKF(isBad || (st.vt_count == 6u && st.ee_count == 9u),
+                               "bvh8 stride %u high recall %u, %zu floats at %g, step %u: got (%u, %u), expected (6, 9)",
+                               stride, highRecall, badFloats, bad, step, st.vt_count, st.ee_count);
+                    }
+                    fcd_destroy(det);
+                }
+            }
+        }
+    }
+}
+
+void testBvhRecoveringVertexKeepsTheCorrectivePass() {
+    std::printf("[test] a vertex that turns finite again still triggers the corrective bvh8 pass\n");
+    // The upper triangle moves too little to count as fast, but its extrapolated position is out of
+    // range. Only the corrective pass finds the pairs, and only the recovering vertex asks for it.
+    const float radius = 0.007f;
+    auto pose = [](float gap) {
+        return std::vector<float>{
+            0.0f, 0.0f, 0.0f,  0.002f, 0.0f, 0.0f,  0.0f, 0.002f, 0.0f,
+            0.0f, 0.0f, gap,   0.002f, 0.0f, gap,   0.0f, 0.002f, gap,
+        };
+    };
+    const std::vector<uint32_t> faces = { 0u, 1u, 2u, 3u, 4u, 5u };
+    for (int highRecall : { 0, 1 }) {
+        const std::vector<float> before = pose(highRecall ? 0.0035f : 0.0086f);
+        const std::vector<float> after = pose(highRecall ? 0.0060f : 0.0074f);
+        for (float bad : { std::nanf(""), INFINITY, -INFINITY }) {
+            FcdConfig cfg{};
+            fcd_default_config(FCD_BACKEND_BVH8, radius, &cfg);
+            cfg.bvh_stride = 2u;
+            FcdDetector* det = fcd_create(before.data(), 6u, faces.data(), 2u, &cfg);
+            CHECK(det != nullptr, "bvh8 corrective pass create failed");
+            if (!det) continue;
+            fcd_set_bvh_high_recall(det, highRecall);
+            std::vector<float> badBefore = before;
+            badBefore[3] = bad;
+            FcdDetectStats st{};
+            for (int step = 0; step < 5; ++step) {
+                const std::vector<float>& p = step < 2 ? before : step < 4 ? badBefore : after;
+                CHECK(fcd_detect(det, p.data(), radius, nullptr, nullptr, nullptr, nullptr, &st) == 0, "bvh8 detect");
+            }
+            CHECKF(st.vt_count == 6u && st.ee_count == 9u,
+                   "bvh8 corrective pass, high recall %d, vertex at %g: got (%u, %u), expected (6, 9)",
+                   highRecall, bad, st.vt_count, st.ee_count);
+            fcd_destroy(det);
+        }
+    }
+}
+
 void testAmortizedBvhRadiusGrowth() {
     std::printf("[test] amortized bvh8 searches when the query radius grows between searches\n");
     // Two still triangles 6 mm apart. All six vertex-face and nine edge-edge pairs enter range
@@ -2609,6 +2686,8 @@ int main(int argc, char** argv) {
     testDirectedVtGroupExclusion();
     testGridHashAllocationRetry();
     testBvhHighRecallAndCudaGraph();
+    testAmortizedBvhNonFiniteRecovery();
+    testBvhRecoveringVertexKeepsTheCorrectivePass();
     testAmortizedBvhRadiusGrowth();
 
     if (g_failures == 0) {
