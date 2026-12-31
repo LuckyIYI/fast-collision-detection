@@ -39,6 +39,7 @@ FcdDetector* fcd_cuda_clone(const FcdDetector* source);
 // Returns:
 //   1  if GPU kernels were enqueued into `stream`
 //   0  if this step was skipped (amortized BVH8 stride; pair buffers & counters stay valid)
+//      Changing any output pointer or increasing output capacity forces a search.
 //  <0  on invalid arguments or CUDA launch error.
 int32_t fcd_cuda_encode_detect(
     FcdDetector* det,

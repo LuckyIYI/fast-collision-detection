@@ -2566,6 +2566,20 @@ void testAmortizedBvhRadiusGrowth() {
         CHECK(cudaMemcpy(counts, buf.d_counters, sizeof(counts), cudaMemcpyDeviceToHost) == cudaSuccess, "bvh8 counts");
         CHECKF(counts[0] == 6u && counts[1] == 9u, "bvh8 stride %u stream counts (%u, %u), expected (6, 9)",
                stride, counts[0], counts[1]);
+
+        // Alternate the private host outputs with stream outputs between scheduled
+        // searches. Neither set can reuse the other one's counters or pairs.
+        fcd_reset(det);
+        (void)detect(narrow);
+        CHECK(fcd_cuda_encode_detect(det, buf.d_pos, narrow, buf.d_vtV, buf.d_vtF, buf.d_ee0, buf.d_ee1,
+                                     buf.d_counters, 0, 0, nullptr) == 1, "new stream outputs must be filled");
+        CHECK(cudaMemcpy(counts, buf.d_counters, sizeof(counts), cudaMemcpyDeviceToHost) == cudaSuccess, "stream counts");
+        CHECK(counts[0] == 0u && counts[1] == 0u, "stream retained wide pairs");
+        fcd_reset(det);
+        CHECK(fcd_cuda_encode_detect(det, buf.d_pos, wide, buf.d_vtV, buf.d_vtF, buf.d_ee0, buf.d_ee1,
+                                     buf.d_counters, 0, 0, nullptr) == 1, "initial stream search");
+        CHECK(cudaStreamSynchronize(nullptr) == cudaSuccess, "stream sync");
+        (void)detect(wide);
         fcd_destroy(det);
     }
 }

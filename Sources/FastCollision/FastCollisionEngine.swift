@@ -1129,7 +1129,8 @@ public final class FastCollisionEngine {
     /// Zero-copy GPU encoding directly into the caller's `MTLComputeCommandEncoder`.
     /// `counters` must hold `atomic_uint[0] = vtCount`, `atomic_uint[1] = eeCount`.
     /// Returns `false` when nothing was encoded (a skipped `bvhStride` step): the pair
-    /// buffers and `counters` still hold the previous detection's results.
+    /// buffers and `counters` still hold the previous detection's results. Changing
+    /// outputs, increasing capacity or appending to existing counters forces a search.
     @discardableResult
     public func encodeDetect(
         encoder enc: MTLComputeCommandEncoder,
@@ -1153,8 +1154,8 @@ public final class FastCollisionEngine {
         // pose without increasing writes into a caller's original allocation.
         let vtCapacity = swept ? min(resultVtCapacity, min(vtPairV.length, vtPairF.length) / 4) : maxVtPairs
         let eeCapacity = swept ? min(resultEeCapacity, min(eePair0.length, eePair1.length) / 4) : maxEePairs
-        // A skipped BVH8 step returns the previous pairs, whichever backend found them.
-        if config.backend != .bvh8 { lastBvhRadius = qR }
+        // A different backend may have written to a different set of outputs.
+        if config.backend != .bvh8 { lastBvhRadius = 0 }
         if config.backend == .signedTransport {
             // As for meshletKnn, lazy setup after a switch must succeed on this
             // nonthrowing path. Clients can preflight via prepareSignedTransport().
@@ -1205,8 +1206,11 @@ public final class FastCollisionEngine {
                 ObjectIdentifier(counters)
             ]
             let outChanged = lastBvhOutIds != curOutIds || maxVt > lastBvhMaxVt || maxEe > lastBvhMaxEe
-            if highMode && (outChanged || preserveCounters) {
-                bvhDetectCount = 0
+            // A skipped step does not write any pairs. No previous search covers fresh
+            // buffers, newly available slots or a request to append after a prefix.
+            if outChanged || preserveCounters {
+                lastBvhRadius = 0
+                if highMode { bvhDetectCount = 0 }
             }
             if preserveCounters {
                 // Accumulating into caller-prefixed buffers leaves offset entries in place;
