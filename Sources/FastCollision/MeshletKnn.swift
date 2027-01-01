@@ -20,26 +20,26 @@ private final class MeshletPipelines {
 
     static func load(
         device: MTLDevice, topK: Int = 4, bodyFilter: CollisionBodyFilter = .all, hasVirtual: Bool, compact: Bool, spatial: Bool,
-        ringMore: Bool
+        regularHigh: Bool, ringMore: Bool
     ) throws -> MeshletPipelines {
-        let key = "\(ObjectIdentifier(device))-\(topK)-\(bodyFilter.rawValue)-\(hasVirtual)-\(compact)-\(spatial)-\(ringMore)" as NSString
+        let key = "\(ObjectIdentifier(device))-\(topK)-\(bodyFilter.rawValue)-\(hasVirtual)-\(compact)-\(spatial)-\(regularHigh)-\(ringMore)" as NSString
         if let existing = cache.object(forKey: key) { return existing }
         lock.lock()
         defer { lock.unlock() }
         if let existing = cache.object(forKey: key) { return existing }
         let created = try MeshletPipelines(
             device: device, topK: topK, bodyFilter: bodyFilter, hasVirtual: hasVirtual, compact: compact, spatial: spatial,
-            ringMore: ringMore)
+            regularHigh: regularHigh, ringMore: ringMore)
         cache.setObject(created, forKey: key)
         return created
     }
 
     let gatherPosCfl, buildBoxes, queryVt, reuseVt: MTLComputePipelineState
-    let fitEdges, directEdges: MTLComputePipelineState?
-    let queryEeFast, reuseEeFast, queryEeHigh, reuseEeHigh: MTLComputePipelineState
+    let fitEdges, directEdges, finalizeVtBudget: MTLComputePipelineState?
+    let queryEe, reuseEe: MTLComputePipelineState
 
     private init(device: MTLDevice, topK: Int, bodyFilter: CollisionBodyFilter, hasVirtual: Bool, compact: Bool, spatial: Bool,
-                 ringMore: Bool) throws {
+                 regularHigh: Bool, ringMore: Bool) throws {
         guard let commonUrl = Bundle.module.url(forResource: "fcd_gpu_common", withExtension: "h"),
               let url = Bundle.module.url(forResource: "MeshletKnn", withExtension: "metal") else {
             throw NSError(domain: "FastCollision", code: 1,
@@ -68,20 +68,23 @@ private final class MeshletPipelines {
             return try device.makeLibrary(source: defines + src, options: opts)
         }
         let fastLib = try makeLib(highRecall: false)
-        let highLib = try makeLib(highRecall: true)
+        // The mode is part of the cache key. Only create the EE pipelines
+        // with the argument layout this workspace can actually dispatch.
+        let highLib = regularHigh || spatial ? try makeLib(highRecall: true) : nil
         func pso(_ lib: MTLLibrary, _ name: String) throws -> MTLComputePipelineState {
             try device.makeComputePipelineState(function: lib.makeFunction(name: name)!)
         }
-        gatherPosCfl = try pso(fastLib, "ms_gather_pos_cfl")
+        let eeLib = highLib ?? fastLib
+        let vtLib = regularHigh ? eeLib : fastLib
+        gatherPosCfl = try pso(vtLib, "ms_gather_pos_cfl")
+        finalizeVtBudget = regularHigh ? try pso(vtLib, "ms_finalize_vt_budget") : nil
         buildBoxes   = try pso(fastLib, "ms_build_boxes")
-        queryVt      = try pso(fastLib, "ms_query_vt")
-        reuseVt      = try pso(fastLib, "ms_reuse_vt")
-        queryEeFast  = try pso(fastLib, "ms_query_ee")
-        reuseEeFast  = try pso(fastLib, "ms_reuse_ee")
-        fitEdges = spatial ? try pso(highLib, "ms_fit_edges") : nil
-        directEdges = spatial ? try pso(highLib, "ms_direct_edges") : nil
-        queryEeHigh  = try pso(highLib, "ms_query_ee")
-        reuseEeHigh  = try pso(highLib, "ms_reuse_ee")
+        queryVt      = try pso(vtLib, "ms_query_vt")
+        reuseVt      = try pso(vtLib, "ms_reuse_vt")
+        queryEe      = try pso(eeLib, "ms_query_ee")
+        reuseEe      = try pso(eeLib, "ms_reuse_ee")
+        fitEdges = spatial ? try pso(eeLib, "ms_fit_edges") : nil
+        directEdges = spatial ? try pso(eeLib, "ms_direct_edges") : nil
     }
 }
 
@@ -113,6 +116,7 @@ final class MeshletKnn {
     let builtRadius: Float
     let builtHighRecall: Bool
     let builtSpatial: Bool
+    let regularHigh: Bool
     private(set) var lastRadius: Float
 
     private let pipelines: MeshletPipelines
@@ -129,6 +133,8 @@ final class MeshletKnn {
     private let bufReordEdgeInfo, bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufReordEdgeHop4, bufReordEdgeCrease4: MTLBuffer
     private let bufVertLocalMask, bufVirtSampleInfo: MTLBuffer
     private let bufReordBodyIds: MTLBuffer?
+    // Regular high only. External contacts have no local crease candidates.
+    private let bufReordVertCrease8, bufOrigToReordE, bufMotionPartials: MTLBuffer?
 
     // Per-frame & temporal ping-pong buffers
     private let edgeBounds: (edges: MTLBuffer, leaves: MTLBuffer, blocks: MTLBuffer)?
@@ -165,6 +171,7 @@ final class MeshletKnn {
 
         let direct = spatial && highRecall && (topK == 4 || topK == 8)
         self.builtSpatial = direct
+        self.regularHigh = highRecall && !direct
         let recallMode: Int32 = direct ? FCD_MESHLET_HIGH_RECALL_SPATIAL : (highRecall ? 1 : 0)
         let rawBuilt: OpaquePointer? = mesh.restPositions.withUnsafeBufferPointer { posBuf in
             mesh.faces.withUnsafeBufferPointer { faceBuf in
@@ -204,7 +211,7 @@ final class MeshletKnn {
         let compact = v <= Int(UInt16.max) && f <= Int(UInt16.max)
         self.pipelines = try MeshletPipelines.load(
             device: device, topK: topK, bodyFilter: bodyFilter, hasVirtual: hasVirtual, compact: compact, spatial: direct,
-            ringMore: mesh.hasVertAdjOverflow)
+            regularHigh: regularHigh, ringMore: mesh.hasVertAdjOverflow)
         let mCount = Int(view.meshlet_count)
         let slotCount = Int(view.slot_count)
         let clusterCount = Int(view.query_cluster_count)
@@ -237,6 +244,34 @@ final class MeshletKnn {
             bufReordVertAdj8     = Self.makeBuf(device, rows, count: rows.count)
         } else {
             bufReordVertAdj8     = indexBuffer(view.reord_vert_adj8, count: max(1, v) * 8)
+        }
+        if regularHigh && bodyFilter != .externalOnly {
+            guard let rows = view.reord_vert_crease8 else {
+                throw NSError(domain: "FastCollision", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Missing meshlet crease face slots"])
+            }
+            // Consecutive lanes probe the same column. Even compact meshes can
+            // have padded face slots above 65535, so keep the full 32-bit ID.
+            let columns = Self.makeBuf(device, nil, count: max(1, v) * 8)
+            let dst = columns.contents().assumingMemoryBound(to: UInt32.self)
+            for rv in 0..<v {
+                for j in 0..<8 { dst[j * v + rv] = rows[rv * 8 + j] }
+            }
+            bufReordVertCrease8 = columns
+        } else {
+            bufReordVertCrease8 = nil
+        }
+        if regularHigh {
+            // Reverse-hint competition is in original ID order. The rest of
+            // the search, including the row receiving the hint, is reordered.
+            let inverse = Self.makeBuf(device, nil, count: max(1, e))
+            let dst = inverse.contents().assumingMemoryBound(to: UInt32.self)
+            for re in 0..<e { dst[Int(view.reord_edge_info![4 * re + 2])] = UInt32(re) }
+            bufOrigToReordE = inverse
+            bufMotionPartials = Self.makeZeroBuf(device, max(1, (v + 255) / 256) * 32)
+        } else {
+            bufOrigToReordE = nil
+            bufMotionPartials = nil
         }
         if compact && !hasVirtual {
             // (u0 | u1 << 16, origE): drops the virtual-sample field, which is zero here.
@@ -336,6 +371,10 @@ final class MeshletKnn {
         stepIdx = 0
     }
 
+    func radiusChanged(to radius: Float, squared: Float) -> Bool {
+        stepIdx != 0 && (lastRadius != radius || params.queryRadiusSq.bitPattern != squared.bitPattern)
+    }
+
     func encodeDetect(
         encoder enc: MTLComputeCommandEncoder,
         positions bufPos: MTLBuffer,
@@ -349,6 +388,14 @@ final class MeshletKnn {
         maxEePairs: UInt32,
         preserveCounters: Bool = false
     ) {
+        let radiusSq = qR * qR
+        if let partials = bufMotionPartials {
+            // Request full discovery on the GPU. CPU reset could overwrite
+            // history still in use by a previous step in this command buffer.
+            var force: UInt32 = radiusChanged(to: qR, squared: radiusSq) ? 1 : 0
+            enc.setBuffer(partials, offset: 0, index: 9)
+            enc.setBytes(&force, length: MemoryLayout<UInt32>.size, index: 10)
+        }
         let curStep = stepIdx
         stepIdx &+= 1
 
@@ -361,26 +408,27 @@ final class MeshletKnn {
         parity ^= 1
 
         lastRadius = qR
-        params.queryRadiusSq = qR * qR
+        params.queryRadiusSq = radiusSq
         params.maxVtPairs = maxVtPairs
         params.maxEePairs = maxEePairs
         params.flagSlot = curStep & 1
         params.stepIdx = curStep
         params.preserveCounters = preserveCounters ? 1 : 0
 
+        // Every pipeline reads the same constant block at index 0. Its
+        // binding survives pipeline changes for the duration of this encode.
+        enc.setBytes(&params, length: MemoryLayout<MeshletParams>.stride, index: 0)
         func dispatch(_ pso: MTLComputePipelineState, _ bufs: [MTLBuffer], groups: Int, threads: Int) {
             enc.setComputePipelineState(pso)
-            enc.setBytes(&params, length: MemoryLayout<MeshletParams>.stride, index: 0)
             for (i, b) in bufs.enumerated() { enc.setBuffer(b, offset: 0, index: i + 1) }
             enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
         }
 
         let indBase = Int(params.flagSlot) * 5 * 16
-        func dispatchInd(_ pso: MTLComputePipelineState, _ bufs: [MTLBuffer], slot: Int, threads: Int) {
+        func dispatchInd(_ pso: MTLComputePipelineState, _ bufs: [MTLBuffer], slot: Int, threads: Int, firstIndex: Int = 1) {
             enc.setComputePipelineState(pso)
-            enc.setBytes(&params, length: MemoryLayout<MeshletParams>.stride, index: 0)
-            for (i, b) in bufs.enumerated() { enc.setBuffer(b, offset: 0, index: i + 1) }
+            for (i, b) in bufs.enumerated() { enc.setBuffer(b, offset: 0, index: i + firstIndex) }
             enc.dispatchThreadgroups(indirectBuffer: bufIndirectArgs,
                                      indirectBufferOffset: indBase + slot * 16,
                                      threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
@@ -394,7 +442,16 @@ final class MeshletKnn {
                  groups: vTg, threads: 256)
         enc.memoryBarrier(scope: .buffers)
 
+        if let finalize = pipelines.finalizeVtBudget, let partials = bufMotionPartials {
+            var radius = qR
+            enc.setBytes(&radius, length: MemoryLayout<Float>.size, index: 4)
+            dispatch(finalize, [partials, bufDoDiscFlag, bufIndirectArgs], groups: 1, threads: 32)
+            enc.memoryBarrier(scope: .buffers)
+        }
+
         let bodyTail: [MTLBuffer] = bufReordBodyIds.map { [$0] } ?? []
+        let reuseVtTail = bufReordVertCrease8.map { [$0] + bodyTail } ?? bodyTail
+        let eeTail = bufOrigToReordE.map { [$0] + bodyTail } ?? bodyTail
 
         // Epoch 2 (concurrent): Build leaf/SuperBox32 bounds (discovery) OR reuse VT (clean step)
         // The edge refit and the discovery query use the same indirect grid.
@@ -409,16 +466,18 @@ final class MeshletKnn {
                     slot: 0, threads: 256)
         dispatchInd(pipelines.reuseVt,
                     [bufPos4, bufReordToOrigV, bufReordVertAdj8, vtIn, vtOut,
-                     bufMeshletFaceReordVerts, bufFaceAdj4, counters, vtPairV, vtPairF, bufDoDiscFlag, bufVirtSampleInfo] + bodyTail,
+                     bufMeshletFaceReordVerts, bufFaceAdj4, counters, vtPairV, vtPairF, bufDoDiscFlag, bufVirtSampleInfo] + reuseVtTail,
                     slot: 1, threads: MeshletConfig.reuseVtTgSize)
         enc.memoryBarrier(scope: .buffers)
 
-        // Epoch 3 (concurrent): Discovery VT OR reuse EE (reading vtOut from Epoch 2)
+        // Epoch 3: discovery VT. On a VT-only refresh, reuse EE also needs
+        // this step's newly discovered faces, even with a concurrent encoder.
         dispatchInd(pipelines.queryVt,
                     [bufPos4, bufClusterSpan, bufReordToOrigV, bufReordVertAdj8, vtIn,
                      counters, vtPairV, vtPairF, bufTriBoxes, bufMeshletFaceReordVerts, bufVertLocalMask,
                      bufMeshletBoxes32, bufSuperBoxes, vtOut, bufPrevPos4, bufFaceAdj4, bufDoDiscFlag, bufVirtSampleInfo] + bodyTail,
                     slot: 2, threads: MeshletConfig.vtSimdGroupsPerTg * 32)
+        if regularHigh { enc.memoryBarrier(scope: .buffers) }
         // Slots 3 and 4 are mutually exclusive. Direct edge discovery can
         // run alongside VT because it only reads the refitted edge bounds.
         if let bounds = edgeBounds, let query = pipelines.directEdges {
@@ -427,29 +486,28 @@ final class MeshletKnn {
                         slot: 4, threads: MeshletConfig.eeTgSize)
         }
         if builtHighRecall {
-            dispatchInd(pipelines.reuseEeHigh,
+            dispatchInd(pipelines.reuseEe,
                         [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
                          counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
-                         bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufDoDiscFlag] + bodyTail,
+                         bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufDoDiscFlag] + eeTail,
                         slot: 3, threads: MeshletConfig.eeTgSize)
         } else {
-            dispatchInd(pipelines.reuseEeFast,
+            dispatchInd(pipelines.reuseEe,
                         [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
                          counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, bufReordEdgeAdj4, bufDoDiscFlag] + bodyTail,
                         slot: 3, threads: MeshletConfig.eeTgSize)
         }
         if edgeBounds != nil { return }
-        enc.memoryBarrier(scope: .buffers)
+        if !regularHigh { enc.memoryBarrier(scope: .buffers) }
 
-        // Epoch 4: Discovery EE (0 threadgroups on clean reuse steps)
+        // Only full discovery runs this grid. For regular high, the two
+        // exclusive EE grids share the barrier immediately after queryVt.
         if builtHighRecall {
-            dispatchInd(pipelines.queryEeHigh,
-                        [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
-                         counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
-                         bufReordEdgeAdj4, bufReordEdgeAdjExtra4, bufDoDiscFlag, bufReordEdgeHop4, bufReordEdgeCrease4] + bodyTail,
-                        slot: 4, threads: MeshletConfig.eeTgSize)
+            // The preceding high-recall reuse EE grid binds the same 1...15.
+            dispatchInd(pipelines.queryEe, [bufReordEdgeHop4, bufReordEdgeCrease4] + eeTail,
+                        slot: 4, threads: MeshletConfig.eeTgSize, firstIndex: 16)
         } else {
-            dispatchInd(pipelines.queryEeFast,
+            dispatchInd(pipelines.queryEe,
                         [bufPos4, bufReordEdgeInfo, vtOut, bufMeshletFaceReordEdges, bufReordVertAdj8,
                          counters, eePair0, eePair1, eeIn, eeOut, eeRevIn, eeRevOut,
                          bufReordEdgeAdj4, bufDoDiscFlag, bufReordEdgeHop4] + bodyTail,

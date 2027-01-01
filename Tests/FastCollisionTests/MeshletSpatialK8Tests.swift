@@ -163,6 +163,10 @@ final class MeshletSpatialK8Tests: XCTestCase {
             config: CollisionConfig(backend: .meshletKnn, queryRadius: r, meshletSpatialDiscovery: true, stTopK: 8)
         )
 
+        // VT IDs are ordered (vertex, face), even when their index ranges overlap.
+        func vtKeys(_ result: CollisionResult) -> Set<UInt64> {
+            Set(zip(result.vtV, result.vtF).map { UInt64($0) << 32 | UInt64($1) })
+        }
         for (step, gap) in gaps.enumerated() {
             let p = pose(gapFactor: gap)
             let exact = bvhK8.detect(positions: p, queryRadius: r)
@@ -170,9 +174,9 @@ final class MeshletSpatialK8Tests: XCTestCase {
             let sp4 = spatialK4.detect(positions: p, queryRadius: r)
             let sp8 = spatialK8.detect(positions: p, queryRadius: r)
 
-            let exactVt = Set(zip(exact.vtV, exact.vtF).map { Self.pairKey($0, $1) })
+            let exactVt = vtKeys(exact)
             let exactEe = Set(zip(exact.ee0, exact.ee1).map { Self.pairKey($0, $1) })
-            let sp8Vt = Set(zip(sp8.vtV, sp8.vtF).map { Self.pairKey($0, $1) })
+            let sp8Vt = vtKeys(sp8)
             let sp8Ee = Set(zip(sp8.ee0, sp8.ee1).map { Self.pairKey($0, $1) })
 
             if step < 4 {
@@ -180,8 +184,16 @@ final class MeshletSpatialK8Tests: XCTestCase {
                 XCTAssertTrue(ord.vtV.isEmpty && ord.ee0.isEmpty, "step \(step)")
                 XCTAssertTrue(sp8Vt.isEmpty && sp8Ee.isEmpty, "step \(step)")
             } else {
-                // Per-wing cumulative travel stays 0.44r < 0.45r through step 5, so non-spatial K=8 stays unrefreshed.
-                XCTAssertTrue(ord.vtV.isEmpty && ord.ee0.isEmpty, "Non-spatial K=8 should miss at step \(step)")
+                // Regular high accumulates 0.44r, then 0.88r of relative travel.
+                // Only the second step refreshes VT. Reuse EE must see its new slots.
+                if step == 4 {
+                    XCTAssertTrue(ord.vtV.isEmpty && ord.ee0.isEmpty)
+                } else {
+                    XCTAssertEqual(ord.vtV.count, 14)
+                    XCTAssertEqual(ord.ee0.count, 21)
+                    XCTAssertEqual(vtKeys(ord), exactVt)
+                    XCTAssertEqual(Set(zip(ord.ee0, ord.ee1).map { Self.pairKey($0, $1) }), exactEe)
+                }
                 XCTAssertGreaterThan(sp8.ee0.count, sp4.ee0.count, "K=8 must emit upper-slot EE pairs beyond K=4 at step \(step)")
                 XCTAssertEqual(sp8Vt, exactVt, "Spatial K=8 VT must match exact Top-8 at step \(step)")
                 XCTAssertEqual(sp8Ee, exactEe, "Spatial K=8 EE must match exact Top-8 at step \(step)")
