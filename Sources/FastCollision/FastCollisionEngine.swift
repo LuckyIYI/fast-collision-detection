@@ -380,7 +380,17 @@ public final class FastCollisionEngine {
     private var lastBvhEvalStep: UInt32 = 0
     private var lastBvhRadius: Float = 0
     private var lastBvhHighMode: Bool = false
-    private var lastBvhOutIds: [ObjectIdentifier] = []
+
+    // ObjectIdentifier is unique only while the buffer lives. Remember the
+    // caller's outputs without keeping retired Metal allocations alive.
+    private struct BvhOutputBuffers {
+        weak var vtPairV: MTLBuffer?
+        weak var vtPairF: MTLBuffer?
+        weak var eePair0: MTLBuffer?
+        weak var eePair1: MTLBuffer?
+        weak var counters: MTLBuffer?
+    }
+    private var lastBvhOutputs = BvhOutputBuffers()
     private var lastBvhMaxVt: UInt32 = 0
     private var lastBvhMaxEe: UInt32 = 0
     private var meshletDetectCount: UInt32 = 0
@@ -1123,7 +1133,7 @@ public final class FastCollisionEngine {
         lastBvhEvalStep = 0
         lastBvhRadius = 0
         lastBvhHighMode = false
-        lastBvhOutIds.removeAll(keepingCapacity: true)
+        lastBvhOutputs = BvhOutputBuffers()
         lastBvhMaxVt = 0
         lastBvhMaxEe = 0
         meshletDetectCount = 0
@@ -1204,12 +1214,10 @@ public final class FastCollisionEngine {
                 bvhDetectCount = 0
                 lastBvhHighMode = highMode
             }
-            let curOutIds: [ObjectIdentifier] = [
-                ObjectIdentifier(vtPairV), ObjectIdentifier(vtPairF),
-                ObjectIdentifier(eePair0), ObjectIdentifier(eePair1),
-                ObjectIdentifier(counters)
-            ]
-            let outChanged = lastBvhOutIds != curOutIds || maxVt > lastBvhMaxVt || maxEe > lastBvhMaxEe
+            let outChanged = lastBvhOutputs.vtPairV !== vtPairV || lastBvhOutputs.vtPairF !== vtPairF
+                || lastBvhOutputs.eePair0 !== eePair0 || lastBvhOutputs.eePair1 !== eePair1
+                || lastBvhOutputs.counters !== counters
+                || maxVt > lastBvhMaxVt || maxEe > lastBvhMaxEe
             // A skipped step does not write any pairs. No previous search covers fresh
             // buffers, newly available slots or a request to append after a prefix.
             if outChanged || preserveCounters {
@@ -1219,11 +1227,14 @@ public final class FastCollisionEngine {
             if preserveCounters {
                 // Accumulating into caller-prefixed buffers leaves offset entries in place;
                 // never reuse those buffers as standalone cached output on a subsequent step.
-                lastBvhOutIds = []
+                lastBvhOutputs = BvhOutputBuffers()
                 lastBvhMaxVt = 0
                 lastBvhMaxEe = 0
             } else {
-                lastBvhOutIds = curOutIds
+                if outChanged {
+                    lastBvhOutputs = BvhOutputBuffers(
+                        vtPairV: vtPairV, vtPairF: vtPairF, eePair0: eePair0, eePair1: eePair1, counters: counters)
+                }
                 lastBvhMaxVt = maxVt
                 lastBvhMaxEe = maxEe
             }
