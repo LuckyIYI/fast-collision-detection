@@ -1057,13 +1057,15 @@ public final class FastCollisionEngine {
 
     /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
     /// a larger one restarts temporal reuse with a full discovery step.
-    private func ensureMeshletKnn(queryRadius: Float) throws -> MeshletKnn {
+    private func ensureMeshletKnn(queryRadius: Float, reentering: Bool = false) throws -> MeshletKnn {
         let wantSpatial = config.meshletSpatialDiscovery && (pipelines.stTopK == 4 || pipelines.stTopK == 8)
         let wantHigh = config.meshletHighRecall || wantSpatial
         if let existing = meshletKnn, queryRadius >= existing.builtRadius,
            existing.builtHighRecall == wantHigh, existing.builtSpatial == wantSpatial {
             // Regular high handles both radius and squared-radius changes in its GPU schedule.
-            if !existing.regularHigh && queryRadius != existing.lastRadius { existing.reset() }
+            if reentering || (!existing.regularHigh && queryRadius != existing.lastRadius) {
+                existing.reset()
+            }
             return existing
         }
         let built = try MeshletKnn(
@@ -1185,10 +1187,8 @@ public final class FastCollisionEngine {
         if config.backend == .meshletKnn {
             let step = stepCounter
             stepCounter &+= 1
-            let mk = try! ensureMeshletKnn(queryRadius: qR)
-            if meshletDetectCount > 0 && step &- lastMeshletDetectStep != 1 {
-                mk.reset()
-            }
+            let reentering = meshletDetectCount > 0 && step &- lastMeshletDetectStep != 1
+            let mk = try! ensureMeshletKnn(queryRadius: qR, reentering: reentering)
             meshletDetectCount &+= 1
             lastMeshletDetectStep = step
             mk.encodeDetect(
@@ -1928,6 +1928,7 @@ public final class FastCollisionEngine {
         if encoded {
             cmd.commit()
             cmd.waitUntilCompleted()
+            if config.backend == .meshletKnn { meshletKnn?.didFinishStandaloneDetect() }
             gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
         }
         let counts = bufStandaloneCounters.contents().assumingMemoryBound(to: UInt32.self)

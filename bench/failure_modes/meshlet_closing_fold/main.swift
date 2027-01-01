@@ -49,21 +49,49 @@ let modes = [
     Mode(name: "hash6-fast", backend: .stKnn, stride: 6, fast: true)
 ]
 
-// Read the pinned implementation's shared buffers *after* synchronous detect.
+enum Refresh: UInt32 {
+    case reuse = 0, full = 1, vtOnly = 2
+
+    var code: String {
+        switch self {
+        case .reuse: return "R"
+        case .full: return "F"
+        case .vtOnly: return "T"
+        }
+    }
+}
+
+let highSchedules = [
+    "cold-022": "FRRRRTF",
+    "cold-024": "FRRRTFT",
+    "return-022": "FRRRRRFRTF"
+]
+
+struct Observation {
+    let mode: Refresh
+    var age: Int?
+    var budget: Float?
+}
+
+// Read the implementation's shared buffers *after* synchronous detect.
 // Fail if storage changes. Guessing from t % stride would miss motion refreshes.
-func didRefresh(_ engine: FastCollisionEngine, _ t: Int) throws -> Bool {
+func observe(_ engine: FastCollisionEngine, _ t: Int) throws -> Observation {
     switch engine.config.backend {
     case .meshletKnn:
-        guard let storage = Mirror(reflecting: engine).descendant("meshletKnn", "some", "bufDoDiscFlag") as? MTLBuffer
+        guard let storage = Mirror(reflecting: engine).descendant("meshletKnn", "some", "bufDoDiscFlag") as? MTLBuffer,
+              storage.length >= 6 * MemoryLayout<UInt32>.stride
         else { throw Failure("missing Meshlet discovery observer") }
-        return storage.contents().assumingMemoryBound(to: UInt32.self)[t & 1] != 0
+        let flags = storage.contents().assumingMemoryBound(to: UInt32.self)
+        guard let mode = Refresh(rawValue: flags[t & 1]) else { throw Failure("invalid Meshlet discovery mode") }
+        return Observation(mode: mode, age: Int(flags[4]), budget: Float(bitPattern: flags[5]))
     case .stKnn:
-        guard let storage = Mirror(reflecting: engine).descendant("bufStDoHashFlag") as? MTLBuffer
+        guard let storage = Mirror(reflecting: engine).descendant("stKnn", "some", "doHashFlag") as? MTLBuffer,
+              storage.length >= 4 * MemoryLayout<UInt32>.stride
         else { throw Failure("missing Hash build observer") }
         let state = storage.contents().assumingMemoryBound(to: UInt32.self)
-        return state[2] == UInt32(t) && state[3] != 0
+        return Observation(mode: state[2] == UInt32(t) && state[3] != 0 ? .full : .reuse)
     default:
-        return true // exact BVH8 stride one
+        return Observation(mode: .full) // exact BVH8 stride one
     }
 }
 
@@ -113,6 +141,7 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
     }
     let witness = pack(3, 0)
     try check(refs[last].vtCrit.contains(witness) && fold.gaps[last] > 0, "no pre-crossing critical VT")
+    try check(refs[last].vtCrit.count == 6 && refs[last].eeCrit.count == 9, "unexpected pre-crossing pair counts")
     let velocity = fold.gaps[last] - fold.gaps[last-1]
     let free = releaseGap(fold.gaps[last], velocity, [])
     let constrained = releaseGap(fold.gaps[last], velocity, refs[last].vtCrit)
@@ -121,29 +150,46 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
     guard let device else { return }
     for mode in modes {
         let engine = try mode.engine(device, mesh, k)
-        let recovery = mode.spatial
+        let regularHigh = mode.backend == .meshletKnn && mode.high && !mode.spatial
+        let context = "\(fold.name) \(mode.name) K=\(k)"
         var history = [Pairs]()
         var firstMiss = true
         var lastDiscovery = 0
+        var schedule = ""
+        var vtBudget: Float = 0
         for t in frames.indices {
             let pairs = try Pairs(engine.detect(positions: frames[t]), engine)
-            let refresh = try didRefresh(engine, t)
+            let observed = try observe(engine, t)
+            let refresh = observed.mode
             let excursion = abs(fold.gaps[t] - fold.gaps[lastDiscovery]) / 2
-            if mode.backend == .meshletKnn {
-                let scheduled = t == 0 || t - lastDiscovery == 6
-                // Opposite translations give a relative displacement twice
-                // the per-wing excursion, regardless of the anchor wing.
-                let relative = recovery && 2 * excursion >= 0.125
-                expect(refresh == (scheduled || excursion > 0.45 || relative), "\(fold.name) \(mode.name) K=\(k) unexpected refresh at \(t)")
+            if mode.backend == .meshletKnn && !regularHigh {
+                let scheduled = t == 0 || t - lastDiscovery == mode.stride
+                let relative = mode.spatial && 2 * excursion >= 0.125
+                let expected: Refresh = scheduled || excursion > 0.45 || relative ? .full : .reuse
+                expect(refresh == expected, "\(context) unexpected refresh at \(t)")
             }
-            if refresh { lastDiscovery = t }
+            // A VT-only refresh clears relative travel but preserves the full-discovery anchor.
+            if refresh == .full { lastDiscovery = t }
+            var trace = "mode=\(refresh.rawValue)"
+            if let age = observed.age {
+                expect(age == t - lastDiscovery, "\(context) unexpected age \(age) at \(t)")
+                trace += " age=\(age)"
+            }
+            if regularHigh, let budget = observed.budget {
+                schedule += refresh.code
+                // Opposing translations make relative travel equal to the absolute gap change.
+                if t > 0 { vtBudget += abs(fold.gaps[t] - fold.gaps[t - 1]) }
+                if refresh != .reuse { vtBudget = 0 }
+                expect(abs(budget / radius - vtBudget) < 1e-6, "\(context) unexpected VT budget at \(t)")
+                trace += " budget/r=\(number(budget / radius))"
+            }
             history.append(pairs)
             let vtWindow = history.suffix(3).reduce(into: Set<UInt64>()) { $0.formUnion($1.vt) }
             let eeWindow = history.suffix(3).reduce(into: Set<UInt64>()) { $0.formUnion($1.ee) }
             let ref = refs[t]
             let scores = [coverage(ref.vtTopKGroups, pairs.vt, vtWindow), coverage(ref.eeTopKGroups, pairs.ee, eeWindow),
                           coverage(ref.vtCritGroups, pairs.vt, vtWindow), coverage(ref.eeCritGroups, pairs.ee, eeWindow)]
-            print("\(mode.name) t=\(t) refresh=\(refresh ? 1 : 0) excursion/r=\(number(excursion)) \(scores.joined(separator: " "))")
+            print("\(mode.name) t=\(t) \(trace) excursion/r=\(number(excursion)) \(scores.joined(separator: " "))")
             try check(pairs.vt.isSubset(of: ref.vtTopK) && pairs.ee.isSubset(of: ref.eeTopK), "out-of-contract pair")
             if pairs.vt != ref.vtTopK || pairs.ee != ref.eeTopK {
                 try check(mode.backend != .bvh8, "exact BVH8 differs from CPU")
@@ -154,22 +200,33 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
                     firstMiss = false
                 }
             }
-            if recovery {
+            if mode.spatial {
                 expect(pairs.vt == ref.vtTopK && pairs.ee == ref.eeTopK,
-                       "\(fold.name) spatial K=\(k) lost a current-pose pair at \(t)")
+                       "\(context) lost a current-pose pair at \(t)")
             } else if mode.backend == .meshletKnn && t == cross.step && fold.name != "cold-024" {
-                expect(refresh && pairs.vt.contains(witness), "\(fold.name) \(mode.name) K=\(k) no post-crossing discovery of VT 3:0")
+                expect(refresh == .full && pairs.vt.contains(witness), "\(context) no post-crossing discovery of VT 3:0")
             }
             if t == last {
                 let released = releaseGap(fold.gaps[t], velocity, pairs.vt)
                 print("release \(mode.name) from=\(t) solved_gap/r=\(number(released)) crossed=\(released < 0)")
                 if mode.backend == .meshletKnn {
-                    expect(recovery ? released > 0 : ((released < 0) == (fold.name != "cold-024")), "\(fold.name) \(mode.name) K=\(k) release boundary changed")
+                    if !mode.high && fold.name != "cold-024" {
+                        expect(refresh == .reuse && pairs.vt.isEmpty && pairs.ee.isEmpty && released < 0,
+                               "\(context) expected an empty pre-crossing reuse at \(t) and a crossing")
+                    } else {
+                        expect(pairs.vt == ref.vtTopK && pairs.ee == ref.eeTopK && released > 0,
+                               "\(context) expected all pre-crossing pairs at \(t) and positive clearance")
+                    }
                 }
             }
-            if mode.backend == .meshletKnn && !recovery && fold.name == "return-022" && t == 7 {
-                expect(!pairs.vt.contains(witness) && vtWindow.contains(witness), "\(mode.name) K=\(k) window did not mask VT 3:0")
+            if mode.backend == .meshletKnn && !mode.spatial && fold.name == "return-022" && t == 7 {
+                expect(ref.vtTopK.count == 6 && pairs.vt.isEmpty && ref.vtTopK.isSubset(of: vtWindow),
+                       "\(context) expected 0/6 current and 6/6 trailing-three VT at \(t)")
             }
+        }
+        if regularHigh {
+            print("schedule \(context) \(schedule)")
+            expect(schedule == highSchedules[fold.name], "\(context) unexpected schedule \(schedule)")
         }
         print("capacity \(mode.name) VT=\(engine.maxVtPairs) EE=\(engine.maxEePairs) dropped=0")
     }
@@ -210,7 +267,7 @@ func runFine(_ device: MTLDevice?, _ k: Int) throws {
     for mode in modes {
         let engine = try mode.engine(device, mesh, k)
         let pairs = try Pairs(engine.detect(positions: p), engine)
-        print("fine \(mode.name) refresh=\(try didRefresh(engine, 0)) emitted=\(pairs.vt.contains(id)) dropped=0")
+        print("fine \(mode.name) mode=\(try observe(engine, 0).mode.rawValue) emitted=\(pairs.vt.contains(id)) dropped=0")
         if mode.backend == .bvh8 { try check(pairs.vt.contains(id) == ranked, "BVH8 fine rank differs from CPU") }
     }
 }

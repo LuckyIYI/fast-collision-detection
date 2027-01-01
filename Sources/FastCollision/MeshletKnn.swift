@@ -125,6 +125,7 @@ final class MeshletKnn {
     private var params = MeshletParams()
     private var parity = 0
     private var stepIdx: UInt32 = 0
+    private var mayBeInFlight = false
 
     // Static topology & meshlet buffers
     private let bufReordToOrigV, bufMeshletReordVerts, bufMeshletFaceCount: MTLBuffer
@@ -134,12 +135,16 @@ final class MeshletKnn {
     private let bufVertLocalMask, bufVirtSampleInfo: MTLBuffer
     private let bufReordBodyIds: MTLBuffer?
     // Regular high only. External contacts have no local crease candidates.
-    private let bufReordVertCrease8, bufOrigToReordE, bufMotionPartials: MTLBuffer?
+    private let bufReordVertCrease8, bufOrigToReordE: MTLBuffer?
 
-    // Per-frame & temporal ping-pong buffers
+    // Bounds are GPU-only scratch, refitted before use.
     private let edgeBounds: (edges: MTLBuffer, leaves: MTLBuffer, blocks: MTLBuffer)?
-    private let bufPos4, bufPrevPos4, bufTriBoxes, bufMeshletBoxes32, bufSuperBoxes, bufDoDiscFlag, bufIndirectArgs: MTLBuffer
-    private let bufVtTop4SlotA, bufVtTop4SlotB, bufEeTop4A, bufEeTop4B, bufEeRevA, bufEeRevB: MTLBuffer
+    private let bufTriBoxes, bufMeshletBoxes32, bufSuperBoxes: MTLBuffer
+
+    // Temporal state, including both sides of every ping-pong cache.
+    private var bufPos4, bufPrevPos4, bufDoDiscFlag, bufIndirectArgs: MTLBuffer
+    private var bufVtTop4SlotA, bufVtTop4SlotB, bufEeTop4A, bufEeTop4B, bufEeRevA, bufEeRevB: MTLBuffer
+    private var bufMotionPartials: MTLBuffer?
 
     private static func makeBuf(_ device: MTLDevice, _ ptr: UnsafePointer<UInt32>?, count: Int) -> MTLBuffer {
         let bytes = count * MemoryLayout<UInt32>.stride
@@ -352,7 +357,32 @@ final class MeshletKnn {
         reset()
     }
 
+    // Only standalone detection waits for completion. A caller's encoder
+    // does not tell us when (or even whether) its command buffer is committed.
+    func didFinishStandaloneDetect() {
+        mayBeInFlight = false
+    }
+
     func reset() {
+        if mayBeInFlight {
+            // A later CPU clear must not change an earlier encoded step.
+            // Metal retains the old bindings until those commands complete.
+            func fresh(_ buffer: MTLBuffer) -> MTLBuffer {
+                Self.makeZeroBuf(buffer.device, buffer.length)
+            }
+            bufPos4 = fresh(bufPos4)
+            bufPrevPos4 = fresh(bufPrevPos4)
+            bufDoDiscFlag = fresh(bufDoDiscFlag)
+            bufIndirectArgs = fresh(bufIndirectArgs)
+            bufVtTop4SlotA = fresh(bufVtTop4SlotA)
+            bufVtTop4SlotB = fresh(bufVtTop4SlotB)
+            bufEeTop4A = fresh(bufEeTop4A)
+            bufEeTop4B = fresh(bufEeTop4B)
+            bufEeRevA = fresh(bufEeRevA)
+            bufEeRevB = fresh(bufEeRevB)
+            bufMotionPartials = bufMotionPartials.map(fresh)
+            mayBeInFlight = false
+        }
         for buf in [bufVtTop4SlotA, bufVtTop4SlotB, bufEeTop4A, bufEeTop4B, bufEeRevA, bufEeRevB] {
             memset(buf.contents(), 0xFF, buf.length)
         }
@@ -388,6 +418,7 @@ final class MeshletKnn {
         maxEePairs: UInt32,
         preserveCounters: Bool = false
     ) {
+        mayBeInFlight = true
         let radiusSq = qR * qR
         if let partials = bufMotionPartials {
             // Request full discovery on the GPU. CPU reset could overwrite

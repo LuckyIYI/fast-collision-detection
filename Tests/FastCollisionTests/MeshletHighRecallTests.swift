@@ -18,7 +18,8 @@ final class MeshletHighRecallTests: XCTestCase {
     private func detector(_ p: [Float], _ f: [UInt32], _ k: Int, radius: Float? = nil) throws -> FastCollisionEngine {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
         return try FastCollisionEngine(device: device, mesh: CollisionMesh(restPositions: p, faces: f),
-            config: CollisionConfig(backend: .meshletKnn, queryRadius: radius ?? r, meshletHighRecall: true, stTopK: k))
+            config: CollisionConfig(backend: .meshletKnn, queryRadius: radius ?? r, bvhTopK: k,
+                                    meshletHighRecall: true, stTopK: k))
     }
 
     // Inspect shared storage only after synchronous detect or command buffer completion.
@@ -200,15 +201,26 @@ final class MeshletHighRecallTests: XCTestCase {
     }
 
     func testRadiusChangeDoesNotClearAnEarlierEncodedStep() throws {
-        let engine = try detector(layers(0.90), faces, 4)
+        try checkPendingReversal(k: 4, middle: .meshletKnn, middleRadius: r.nextUp)
+    }
+
+    func testBackendDetourDoesNotClearAnEarlierEncodedStep() throws {
+        for k in [4, 8] {
+            try checkPendingReversal(k: k, middle: .bvh8, middleRadius: r)
+        }
+    }
+
+    private func checkPendingReversal(k: Int, middle: CollisionBackend, middleRadius: Float) throws {
+        let engine = try detector(layers(0.90), faces, k)
         _ = engine.detect(positions: layers(0.90))
         _ = engine.detect(positions: layers(1.32))
+        XCTAssertEqual(try state(engine).mode, 0)
+        XCTAssertEqual(try state(engine).age, 1)
         XCTAssertEqual(try state(engine).budget / r, 0.42, accuracy: 1e-6)
 
         // The first pending step needs that 0.42r to detect the reversal.
-        // Resetting CPU-visible history for either later radius change loses it.
+        // Neither a later radius change nor backend re-entry may erase it.
         let cmd = try XCTUnwrap(engine.queue.makeCommandBuffer())
-        let flags = try buffer(engine, "bufDoDiscFlag")
         let p = layers(0.90)
         let pos = try XCTUnwrap(engine.device.makeBuffer(bytes: p, length: p.count * 4, options: .storageModeShared))
         func makeBuffer() throws -> MTLBuffer {
@@ -216,13 +228,17 @@ final class MeshletHighRecallTests: XCTestCase {
         }
         let out = try (0..<4).map { _ in try makeBuffer() }
         var captures = [(MTLBuffer, MTLBuffer)]()
-        for radius in [r, r.nextUp, r] {
+        let steps: [(CollisionBackend, Float)] = [(.meshletKnn, r), (middle, middleRadius), (.meshletKnn, r)]
+        for (backend, radius) in steps {
+            engine.config.backend = backend
             let counts = try makeBuffer(), captured = try makeBuffer()
             let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder(dispatchType: .concurrent))
             XCTAssertTrue(engine.encodeDetect(encoder: enc, positions: pos, queryRadius: radius,
                 vtPairV: out[0], vtPairF: out[1], eePair0: out[2], eePair1: out[3], counters: counts,
                 maxVtPairs: 32, maxEePairs: 32))
             enc.endEncoding()
+            // Re-entry can replace the flags. Snapshot the actual storage for this step.
+            let flags = try buffer(engine, "bufDoDiscFlag")
             let blit = try XCTUnwrap(cmd.makeBlitCommandEncoder())
             blit.copy(from: flags, sourceOffset: 0, to: captured, destinationOffset: 0, size: flags.length)
             blit.endEncoding()
@@ -232,12 +248,64 @@ final class MeshletHighRecallTests: XCTestCase {
         cmd.waitUntilCompleted()
         XCTAssertEqual(cmd.status, .completed)
         for (i, capture) in captures.enumerated() {
+            let context = "K=\(k), step \(i), backend \(steps[i].0)"
             let counts = capture.0.contents().assumingMemoryBound(to: UInt32.self)
+            XCTAssertEqual([counts[0], counts[1]], [6, 9], context)
+            guard steps[i].0 == .meshletKnn else { continue }
             let state = capture.1.contents().assumingMemoryBound(to: UInt32.self)
-            XCTAssertEqual([counts[0], counts[1]], [6, 9])
-            XCTAssertEqual(state[i & 1], i == 0 ? 2 : 1)
-            XCTAssertEqual(state[4], i == 0 ? 2 : 0)
-            XCTAssertEqual(state[5], 0)
+            XCTAssertEqual(state[i & 1], i == 0 ? 2 : 1, context)
+            XCTAssertEqual(state[4], i == 0 ? 2 : 0, context)
+            XCTAssertEqual(state[5], 0, context)
+        }
+    }
+
+    private func compactFaceSlot(_ engine: FastCollisionEngine, face: UInt16) throws -> UInt32 {
+        let table = try buffer(engine, "bufMeshletFaceReordVerts")
+        let fv = table.contents().assumingMemoryBound(to: UInt16.self)
+        let count = table.length / (4 * MemoryLayout<UInt16>.stride)
+        return UInt32(try XCTUnwrap((0..<count).first { fv[4 * $0 + 3] == face }))
+    }
+
+    // Keep the full-discovery anchor but isolate the seeds consumed by step 1.
+    private func clearHistoryAfterDiscovery(_ engine: FastCollisionEngine, pose: [Float]) throws {
+        engine.reset()
+        _ = engine.detect(positions: pose)
+        for name in ["bufVtTop4SlotB", "bufEeTop4B", "bufEeRevB"] {
+            let history = try buffer(engine, name)
+            memset(history.contents(), 0xff, history.length)
+        }
+    }
+
+    func testCreaseProbeDuringReuseNeedsSeedOrRelativeTravel() throws {
+        // Vertex 3 faces the opposite side of the hinge (face 0). Disconnected
+        // face 2 can seed a warm row without exposing face 0 via adjacency.
+        let p: [Float] = [0,0,0, 0.01,0,0, 0,0.01,0, 0,0,0.0001] + tri(0.004)
+        let f: [UInt32] = [0,1,2, 2,1,3, 4,5,6]
+        let cases: [(warm: Bool, dz: Float, expected: [UInt32])] = [
+            (false, 0, []), (false, 0.0001, [0]),
+            (true, 0, [0, 2]), (true, 0.0001, [0, 2])
+        ]
+        for k in [4, 8] {
+            let engine = try detector(p, f, k)
+            let ids = try buffer(engine, "bufReordToOrigV").contents().assumingMemoryBound(to: UInt32.self)
+            let row = try XCTUnwrap((0..<engine.mesh.vertexCount).first { ids[$0] == 3 })
+            let seed = try compactFaceSlot(engine, face: 2)
+            for (warm, dz, expected) in cases {
+                try clearHistoryAfterDiscovery(engine, pose: p)
+                if warm {
+                    let vt = try buffer(engine, "bufVtTop4SlotB").contents().assumingMemoryBound(to: UInt32.self)
+                    vt[row * k] = seed
+                }
+                var next = p
+                next[3 * 3 + 2] += dz
+                let result = engine.detect(positions: next)
+                let s = try state(engine)
+                XCTAssertEqual(s.mode, 0)
+                XCTAssertEqual(s.age, 1)
+                XCTAssertEqual(s.budget, dz, accuracy: 1e-8)
+                let hits = zip(result.vtV, result.vtF).compactMap { $0 == 3 ? $1 : nil }.sorted()
+                XCTAssertEqual(hits, expected, "K=\(k), warm=\(warm), dz=\(dz)")
+            }
         }
     }
 
@@ -521,26 +589,13 @@ final class MeshletHighRecallTests: XCTestCase {
             let prev = input.contents().assumingMemoryBound(to: UInt32.self)
             let next = output.contents().assumingMemoryBound(to: UInt32.self)
             let sample = try buffer(engine, "bufVirtSampleInfo").contents().assumingMemoryBound(to: UInt32.self)
-            let table = try buffer(engine, "bufMeshletFaceReordVerts")
-            let fv = table.contents().assumingMemoryBound(to: UInt16.self)
-            let slots = try (1...4).map { face in
-                UInt32(try XCTUnwrap((0..<(table.length / 8)).first { fv[$0 * 4 + 3] == face }))
-            }
-
-            func clearHistory() throws {
-                engine.reset()
-                _ = engine.detect(positions: p)
-                for key in ["bufVtTop4SlotB", "bufEeTop4B", "bufEeRevB"] {
-                    let storage = try buffer(engine, key)
-                    memset(storage.contents(), 0xff, storage.length)
-                }
-            }
+            let slots = try (1...4).map { try compactFaceSlot(engine, face: $0) }
 
             // Isolate z/w of either endpoint. Disconnected faces cannot
             // enter through face adjacency or through a local crease row.
             for endpoint in [sample[0], sample[1]] {
                 for count in 2...4 {
-                    try clearHistory()
+                    try clearHistoryAfterDiscovery(engine, pose: p)
                     for i in 0..<count { prev[Int(endpoint) * k + i] = slots[i] }
                     _ = engine.detect(positions: p)
                     XCTAssertEqual(try state(engine).mode, 0)
@@ -554,7 +609,7 @@ final class MeshletHighRecallTests: XCTestCase {
             let longEdge = mesh.faceEdges[0]
             let lastEdges = Set(mesh.faceEdges[12...14])
             for count in [3, 4] {
-                try clearHistory()
+                try clearHistoryAfterDiscovery(engine, pose: p)
                 for i in 0..<count { prev[row + i] = slots[i] }
                 let result = engine.detect(positions: p)
                 XCTAssertEqual(try state(engine).mode, 0)
