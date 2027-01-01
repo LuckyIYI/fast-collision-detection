@@ -17,7 +17,7 @@ A high score can therefore coexist with a miss at the current step.
 
 \paragraph{Timing \& provenance.}
 For the maintainer-verified Metal and CUDA scoreboard comparisons in Table~\ref{tab:pareto}, we discard the first five steps per scene, take the median of three run means in GPU ms/step, and sum the 13 medians (CUDA \code{--device-only} uses resident input frames).
-All reported Metal and CUDA \STNCMeshlet{} \code{s=6, high} measurements, including the M5/T4 row and the appendix results, predate the relative VT budget of Eq.~\eqref{eq:relative-vt}.
+The Metal and CUDA \STNCMeshlet{} \code{s=6, high} measurements in our tables and appendix, including the M5/T4 row, predate the relative VT budget of Eq.~\eqref{eq:relative-vt}.
 Every other table is a contributor measurement on the GPU its caption or text names, and we compare times only on the same GPU; solver frame times are measured separately in the closed-loop experiments.
 All detectors, benchmark scenes, frozen oracle, scorer, baseline harnesses, recorded pair outputs, and figure/table scripts are released as open source.
 

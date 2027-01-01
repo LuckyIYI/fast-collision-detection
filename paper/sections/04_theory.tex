@@ -132,24 +132,23 @@ exclusions.
 On folded or nonconvex sheets, separate components of a distance
 sublevel set may each need a seed.
 
-\STNCMeshlet{} has no best-first loop. On Metal and CUDA, the default
-and \code{high} presets derive EE proposals from VT lists and run full
-discovery every $s=6$ substeps or on an absolute CFL trigger.
-Between full discoveries, an EE query rechecks its cache and reverse
-hints, tests edges of faces found by its endpoints and interior
-samples, and pulls entries from adjacent query edges. It then
-tests the wings of a snapshot of its closest entry and one rotating
-entry, or of all entries on sampled edges, without expanding the wings
-it finds. The default preset runs this round only when the closest
-cached edge lies within about $0.85r$ or the edge is sampled. The
-\code{high} preset scatters reverse hints every substep and rotates
-over eight adjacent query edges. Full discovery applies the same
-incidence rule and single wing round to the fresh VT lists, with a
-2-ring fallback while slots remain open. VT reuse samples neighboring
-caches and visits \code{faceAdj4} once per surviving face. In
-\code{high}, real vertices also probe up to eight nonincident 1-ring
-faces and virtual samples read four VT slots per endpoint
-(Section~\ref{sec:impl}).
+On Metal and CUDA, the default and \code{high} presets of \STNCMeshlet{}
+recheck cached edges and reverse hints. Forward EE proposals read all
+$K$ VT slots per endpoint and interior sample on discovery and reuse.
+Full discovery adds a 2-ring fallback for open slots. In regular
+\code{high}, Graph-JFA rotates through a pool of eight adjacent query
+edges (four wings and four others), pulling from up to six on full
+discovery and four on EE reuse, including VT-only refreshes.
+
+The single wing round snapshots only the first four physical EE
+slots, even at $K=8$. Edges with interior samples expand the wings
+of up to four seeds. Unsampled edges use the leading slot and one
+rotating slot among the other three. On reuse the default preset skips
+this round for unsampled edges unless the closest candidate lies
+within about $0.85r$.
+VT reuse expands \code{faceAdj4} once per selected surviving face,
+testing up to four entries for the leader and three for each other
+selected face. At $K=8$, slots 4--7 contribute only nonlocal survivors.
 
 These rules avoid chains of dependent wing loads but do not meet the
 corollary's conditions. Wing reach grows by at most one hop per

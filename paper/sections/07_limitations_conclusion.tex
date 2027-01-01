@@ -36,6 +36,7 @@ Thus $B=0.88r$ predicts a VT-only refresh in the revised \code{high} preset at s
 At either refresh the gap is $0.16r=1.2$\,mm and the smaller triangle projects strictly inside the larger.
 The largest VT and EE distances are $\sqrt{1.2^2+5}$ and $\sqrt{1.2^2+1}$\,mm, both below $r/2=3.75$\,mm.
 Each vertex has just one opposing face. Both endpoints of each canonical owner therefore seed all three opposite edges, covering all nine EE pairs in the same step even at $K=4$.
+On Apple~M3 (\code{c44bdd1} kernels), reruns at $K=4$ and $K=8$ confirmed VT-only refreshes at searches~5 and~8, each recovering all 6~VT and 9~EE critical pairs and preventing crossing on release, while default \code{s=6} still crossed.
 
 \emph{Complete but redundant slots.} In \path{bench/failure_modes/top4_twist}, each detector's list drives a one-step position-projection solve from a shared CPU $K=4$ trajectory.
 On a fast closing fold ($0.70r$ peak displacement per step), exact BVH8 fills all 1{,}203 VT and 1{,}854 EE slots at step~5 in both single-step and three-step scores, yet leaves the same three end-of-step edge--face piercings as \STNCHash{} (\code{fast, s=6}) and the CPU reference.
