@@ -13,6 +13,7 @@
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
 
+#ifndef FCD_TEST_SPATIAL_ONLY
 // Test hooks exported by FastCollisionCUDA when it is built with FCD_TEST_HOOKS.
 extern "C" void fcd_test_fail_grid_hash_alloc(int32_t enabled);
 extern "C" uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det);
@@ -25,9 +26,11 @@ extern "C" int32_t fcd_test_seed_vt_history(
 extern "C" int32_t fcd_test_meshlet_state(const FcdDetector* det, uint32_t* out6);
 extern "C" int32_t fcd_test_meshlet_anchors(const FcdDetector* det, float* xyz);
 extern "C" int32_t fcd_test_meshlet_serial_dag(FcdDetector* det, int32_t serial);
+extern "C" int32_t fcd_test_meshlet_seed_vt(FcdDetector* det, uint32_t vertex, uint32_t face);
 // keep: -2 = only read, -1 = clear all history, 0..3 = clear all history except this hint slot of the edge.
 extern "C" int32_t fcd_test_meshlet_reverse_hints(
     FcdDetector* det, uint32_t edge, int32_t keep, uint32_t* hints4, uint32_t* reordered);
+#endif
 
 namespace {
 
@@ -50,6 +53,7 @@ int g_failures = 0;
         }                                                                         \
     } while (0)
 
+#ifndef FCD_TEST_SPATIAL_ONLY
 void makeTwoSheets(
     int n,
     float spacing,
@@ -81,6 +85,7 @@ void makeTwoSheets(
         }
     }
 }
+#endif
 
 cudaError_t instantiateGraph(cudaGraphExec_t* exec, cudaGraph_t graph) {
 #if CUDART_VERSION >= 12000
@@ -127,6 +132,7 @@ struct DeviceDetectBuffers {
     }
 };
 
+#ifndef FCD_TEST_SPATIAL_ONLY
 // Grid Hash keeps four contacts per query even in a wider BVH8 build.
 // Ties can change which partners survive, but not the number of occupied slots.
 uint32_t countTop4(const std::vector<uint32_t>& owners, uint32_t count, uint32_t ownerCount) {
@@ -176,6 +182,7 @@ FcdDetectStats measureFreshBvh8(
     }
     return stats;
 }
+#endif
 
 void makeMidEdgeCrossing(float gap, std::vector<float>& pos, std::vector<uint32_t>& faces) {
     pos = {-0.024f, -0.001f, 0.0f, 0.024f, -0.001f, 0.0f,
@@ -396,6 +403,7 @@ void testMeshletSpatialReverseOwners() {
 }
 #endif
 
+#ifndef FCD_TEST_SPATIAL_ONLY
 void testCudaGraphCaptureAllBackends() {
     std::printf("[test] CUDA Graph capture across all 4 backends\n");
     CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
@@ -1281,7 +1289,7 @@ void testStKnnOverflowNearestFour() {
         uint32_t count = 0, got = 0, expected = 0;
         for (uint32_t j = 0; j < n; ++j)
             if (j != i) order[count++] = {std::abs(height(i) - height(j)), j};
-        std::sort(order, order + count);
+        std::sort(order, order + (n - 1));
         for (uint32_t j = 0; j < 4; ++j) expected |= 1u << order[j].second;
         count = 0;
         for (uint32_t k = 0; k < st.vt_count; ++k) {
@@ -2794,6 +2802,7 @@ struct HighMeshlet {
         for (const auto& p : vt) CHECK(p.first < nv && p.second < nf, "VT pair out of range");
         for (auto& p : ee) {
             CHECK(p.first < ne && p.second < ne && p.first != p.second, "EE pair out of range");
+            if (!kBothSides) CHECK(p.first < p.second, "EE pair emitted by the wrong owner");
             if (p.first > p.second) std::swap(p.first, p.second);
         }
         std::sort(ee.begin(), ee.end());
@@ -2813,8 +2822,8 @@ struct HighMeshlet {
         detect(pos, radius);
     }
 
-    void encode(const DeviceDetectBuffers& b, const float* d_pos, cudaStream_t stream) {
-        CHECK(fcd_cuda_encode_detect(det, d_pos, kHighRadius, b.d_vtV, b.d_vtF, b.d_ee0, b.d_ee1, b.d_counters,
+    void encode(const DeviceDetectBuffers& b, const float* d_pos, cudaStream_t stream, float radius = kHighRadius) {
+        CHECK(fcd_cuda_encode_detect(det, d_pos, radius, b.d_vtV, b.d_vtF, b.d_ee0, b.d_ee1, b.d_counters,
                                      0u, 0u, stream) == 1, "high-recall meshlet encode failed");
     }
 
@@ -2947,6 +2956,102 @@ void testMeshletHighCreaseReuse() {
     }
 }
 
+void testMeshletHighCreaseSeeds() {
+    std::printf("[test] CUDA meshlet-knn high recall: cold and warm crease probes at zero and positive budget\n");
+    // Face 0 folds onto vertex 3. Face 2 is disconnected, so its seed alone cannot reach face 0.
+    const std::vector<float> rest = {
+        0, 0, 0, 0.01f, 0, 0, 0, 0.01f, 0, 0, 0, 0.0001f,
+        0, 0, 0.004f, 0.003f, 0, 0.004f, 0, 0.003f, 0.004f
+    };
+    HighMeshlet det(rest, {0, 1, 2, 2, 1, 3, 4, 5, 6});
+    if (!det.det) return;
+    for (bool warm : {false, true}) {
+        for (bool move : {false, true}) {
+            det.detectFresh(rest);
+            uint32_t hints[4] = {}, reordered = 0;
+            CHECK(fcd_test_meshlet_reverse_hints(det.det, 0u, -1, hints, &reordered) == 0, "clear meshlet history");
+            if (warm) CHECK(fcd_test_meshlet_seed_vt(det.det, 3u, 2u) == 0, "inject non-local VT seed");
+            auto pos = rest;
+            if (move) pos[3u * 3u + 2u] += 0.0001f;
+            det.detect(pos);
+            det.expect(kModeR, 1u, "crease seed", 1u);
+            CHECK(move ? det.state().budget > 0.0f : det.state().budget == 0.0f, "unexpected crease budget");
+            std::vector<uint32_t> got, expected;
+            for (const auto& pair : det.vt) if (pair.first == 3u) got.push_back(pair.second);
+            if (warm || move) expected.push_back(0u);
+            if (warm) expected.push_back(2u);
+            CHECKF(got == expected, "crease seed: warm=%d move=%d, wrong faces for vertex 3", warm, move);
+        }
+    }
+}
+
+void testMeshletHighWideRing(uint32_t n) {
+    std::printf("[test] CUDA meshlet-knn high recall: crease cutoff on a %u-spoke fan\n", n);
+    // The extra triangle covers the center, but only its last neighbor, vertex n, connects them.
+    std::vector<float> pos{0, 0, 0};
+    std::vector<uint32_t> faces;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const float angle = (6.2831853f / n) * i;
+        pos.insert(pos.end(), {0.005f * std::cos(angle), 0.005f * std::sin(angle), 0});
+        faces.insert(faces.end(), {0u, i + 1u, (i + 1u) % n + 1u});
+    }
+    pos.insert(pos.end(), {-0.004f, -0.003f, 0, 0, 0.005f, 0});
+    faces.insert(faces.end(), {n, n + 1u, n + 2u});
+    auto height = [&](float h) {
+        for (uint32_t v = n; v <= n + 2u; ++v) pos[3u * v + 2u] = h;
+    };
+    height(0.003f);
+    if (n == 31u) {
+        // The fan fills all 32 vertex slots. Face n is in a different meshlet outside the
+        // center's short masks. Use a disconnected face to check propagation via slot 7 too.
+        pos.insert(pos.end(), {-0.002f, -0.002f, 0.004f, 0.002f, -0.002f, 0.004f, 0, 0.002f, 0.004f});
+        faces.insert(faces.end(), {n + 3u, n + 4u, n + 5u});
+    }
+    HighMeshlet det(pos, faces);
+    if (!det.det) return;
+    const auto vt = std::make_pair(0u, n);
+    if (n == 31u) {
+        det.detect(pos);
+        CHECK(!std::binary_search(det.vt.begin(), det.vt.end(), vt), "wide ring: false VT outside local masks");
+        uint32_t hints[4] = {}, reordered = 0;
+        CHECK(fcd_test_meshlet_reverse_hints(det.det, 0u, -1, hints, &reordered) == 0, "clear fan history");
+        CHECK(fcd_test_meshlet_seed_vt(det.det, 8u, n + 1u) == 0, "seed only the eighth neighbor");
+        det.detect(pos);
+        det.expect(kModeR, 1u, "eighth neighbor", 1u);
+        CHECK(std::binary_search(det.vt.begin(), det.vt.end(), std::make_pair(0u, n + 1u)),
+              "wide ring: the overflow marker hid the eighth neighbor's seed");
+        return;
+    }
+    const auto ee = std::make_pair(det.edge(0u, 2u), det.edge(10u, 12u));
+    auto check = [&](float h, uint32_t mode) {
+        height(h);
+        det.detect(pos);
+        CHECKF(det.state().mode == mode, "wide ring: expected mode %u at height %g", mode, h);
+        const bool inside = h < 0.0024f;
+        CHECKF(std::binary_search(det.vt.begin(), det.vt.end(), vt) == inside,
+               "wide ring: wrong VT (0,10) in mode %u at height %g", mode, h);
+        // The two edges cross in projection. Only (0,10) witnesses their locality.
+        CHECKF(std::binary_search(det.ee.begin(), det.ee.end(), ee) == inside,
+               "wide ring: wrong EE (%u,%u) in mode %u at height %g", ee.first, ee.second, mode, h);
+    };
+    for (uint32_t mode : {kModeR, kModeF, kModeT}) {
+        height(0.003f);
+        det.detectFresh(pos);
+        CHECK(!std::binary_search(det.vt.begin(), det.vt.end(), vt), "wide ring: false initial VT");
+        for (float h : {0.003f, 0.0023f, 0.0025f, 0.003f}) {
+            if (mode == kModeF) fcd_reset(det.det);
+            if (mode == kModeT) {
+                // Two other spokes move 2 mm in opposite directions. Trigger VT refresh without a full step.
+                pos[3u * 5u + 2u] = 0.002f - pos[3u * 5u + 2u];
+                pos[3u * 6u + 2u] = -pos[3u * 5u + 2u];
+            }
+            check(h, mode);
+            // Discovery must tag this slot local so that own-history reuse also applies the cutoff.
+            if (mode != kModeR && h == 0.0023f) check(0.0025f, kModeR);
+        }
+    }
+}
+
 // The displacement extrema are reduced per 256-thread block. Padding and virtual samples must not take part.
 void testMeshletHighMotionReduction() {
     std::printf("[test] CUDA meshlet-knn high recall: motion reduction across blocks\n");
@@ -3000,6 +3105,22 @@ void testMeshletHighRadiusAndNonFinite() {
     det.expect(kModeR, 1u, "radius", 3u);
     det.detect(twoLayers(1.1f));
     det.expect(kModeF, 0u, "radius", 4u);
+
+    // Adjacent positive floats can have identical subnormal squares. Both the cached
+    // graph parameters and the previous radius on the device must retain the raw value.
+    const float tiny = std::ldexp(1.0f, -65), next = std::nextafterf(tiny, 1.0f);
+    CHECK(tiny != next && tiny * tiny == next * next, "expected distinct radii with equal FP32 squares");
+    auto scaled = twoLayers(0.9f);
+    for (float& x : scaled) x *= tiny / r;
+    HighMeshlet small(scaled, kTwoLayerFaces, tiny);
+    if (!small.det) return;
+    uint32_t step = 0u;
+    for (float radius : {tiny, tiny, next, next, tiny}) {
+        small.detect(scaled, radius);
+        small.expect(step % 2u ? kModeR : kModeF, step % 2u, "equal radius squares", step);
+        CHECK(small.state().step == step + 1u, "tiny radius change reset the step counter");
+        ++step;
+    }
 
     fcd_reset(det.det);
     for (const float gap : {0.90f, 1.32f, 0.90f}) det.detect(twoLayers(gap));
@@ -3150,14 +3271,21 @@ void testMeshletHighGraphReplay() {
         det.expect(kReversalModes[i], static_cast<uint32_t>(i % 6u), "internal graph", i);
     }
 
-    cudaGraph_t graph = nullptr;
-    cudaGraphExec_t exec = nullptr;
+    auto capture = [&](float firstRadius, float secondRadius) {
+        cudaGraph_t graph = nullptr;
+        cudaGraphExec_t exec = nullptr;
+        CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess, "begin capture failed");
+        det.encode(a, a.d_pos, stream, firstRadius);
+        det.encode(b, b.d_pos, stream, secondRadius);
+        CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess && graph, "end capture failed");
+        if (graph) {
+            CHECK(instantiateGraph(&exec, graph) == cudaSuccess && exec, "instantiate failed");
+            cudaGraphDestroy(graph);
+        }
+        return exec;
+    };
     fcd_reset(det.det);
-    CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess, "begin capture failed");
-    det.encode(a, a.d_pos, stream);
-    det.encode(b, b.d_pos, stream);
-    CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess && graph, "end capture failed");
-    if (graph) CHECK(instantiateGraph(&exec, graph) == cudaSuccess && exec, "instantiate failed");
+    cudaGraphExec_t exec = capture(kHighRadius, kHighRadius);
     if (exec) {
         for (int pass = 0; pass < 2; ++pass) {
             fcd_reset(det.det);
@@ -3174,18 +3302,64 @@ void testMeshletHighGraphReplay() {
         }
         cudaGraphExecDestroy(exec);
     }
-    if (graph) cudaGraphDestroy(graph);
+
+    // Warm up at r, then capture a radius increase at odd parity. The device step includes the
+    // warm-up. Relative to that step, replay ends at (age, step) = (1,2), (3,4), (5,6), (1,8).
+    // Also change radius inside the pair, starting at even parity. Both steps must then be full.
+    const auto pose = twoLayers(1.05f);
+    upload(a.d_pos, pose);
+    upload(b.d_pos, pose);
+    const float wider = 1.1f * kHighRadius;
+    for (bool alternate : {false, true}) {
+        const float second = alternate ? kHighRadius : wider;
+        const uint32_t warmSteps = alternate ? 2u : 1u;
+        fcd_reset(det.det);
+        fcd_reset(ref.det);
+        for (uint32_t i = 0; i < warmSteps; ++i) {
+            det.detect(pose);
+            ref.detect(pose);
+        }
+        exec = capture(wider, second);
+        if (!exec) continue;
+        for (uint32_t step = 2u; step <= 8u; step += 2u) {
+            CHECK(cudaGraphLaunch(exec, stream) == cudaSuccess, "radius graph launch failed");
+            CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "radius graph sync failed");
+            det.read(a);
+            ref.detect(pose, wider);
+            expectSamePairs(det, ref, "radius graph", step - 1u);
+            CHECK(det.vt.size() == 6u, "radius graph missed newly in-range faces");
+            det.read(b);
+            ref.detect(pose, second);
+            expectSamePairs(det, ref, "radius graph", step);
+            det.expect(alternate ? kModeF : kModeR, alternate ? 0u : (step - 1u) % 6u, "radius graph", step);
+            const auto s = det.state(), expected = ref.state();
+            CHECKF(s.step == warmSteps + step && s.step == expected.step &&
+                   s.age == expected.age && s.mode == expected.mode,
+                   "radius graph: after %u warm-up and %u captured steps, age %u step %u",
+                   warmSteps, step, s.age, s.step);
+        }
+        cudaGraphExecDestroy(exec);
+        det.detect(pose, second);
+        ref.detect(pose, second);
+        expectSamePairs(det, ref, "after radius graph", 9u);
+        det.expect(kModeR, alternate ? 1u : 2u, "after radius graph", 9u);
+        CHECK(det.state().step == warmSteps + 9u, "step counter lost on return to ordinary detection");
+    }
     cudaStreamDestroy(stream);
 }
 
 void testMeshletHigh() {
     testMeshletHighVtRefreshSchedule();
     testMeshletHighCreaseReuse();
+    testMeshletHighCreaseSeeds();
+    testMeshletHighWideRing(10u);
+    testMeshletHighWideRing(31u);
     testMeshletHighMotionReduction();
     testMeshletHighRadiusAndNonFinite();
     testMeshletHighReverseHints();
     testMeshletHighGraphReplay();
 }
+#endif // !FCD_TEST_SPATIAL_ONLY
 
 } // namespace
 
@@ -3197,16 +3371,19 @@ int main(int argc, char** argv) {
         return 77;
     }
 
+#ifndef FCD_TEST_SPATIAL_ONLY
     if (argc == 2 && std::strcmp(argv[1], "--meshlet-high-only") == 0) {
         testMeshletHigh();
         std::printf("%d check(s) failed\n", g_failures);
         return g_failures ? 1 : 0;
     }
+#endif
     testMeshletSpatialDiscovery();
     testMeshletSpatialDenseEmission();
 #ifdef FCD_EE_BOTH_SIDES
     testMeshletSpatialReverseOwners();
 #endif
+#ifndef FCD_TEST_SPATIAL_ONLY
     if (argc == 2 && std::strcmp(argv[1], "--meshlet-spatial-only") == 0) return g_failures ? 1 : 0;
     testMeshletHigh();
     testCudaGraphCaptureAllBackends();
@@ -3243,4 +3420,9 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "FAILED: %d check(s) failed\n", g_failures);
     return 1;
+#else
+    (void)argc;
+    (void)argv;
+    return g_failures ? 1 : 0;
+#endif
 }

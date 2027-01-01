@@ -1140,11 +1140,11 @@ public:
                     meshletKnn.reset();
                     return -1;
                 }
-            } else if (std::fabs(qR - meshletKnn->lastRadius) > 1e-6f * std::max(meshletKnn->builtRadius, 1e-6f)
+            } else if (!(wantHigh && !wantSpatial) &&
+                       std::fabs(qR - meshletKnn->lastRadius) > 1e-6f * std::max(meshletKnn->builtRadius, 1e-6f)
                        && meshletKnn->stepIndex() > 0u) {
-                // Query radius changed within [0.67x, 1.5x] of builtRadius: restart temporal reuse
-                // asynchronously on targetStream (CUDA Graph capturable) so newly in-range pairs
-                // are not missed until the next periodic discovery stride.
+                // Only standard and spatial need a host reset. Regular high recall detects radius
+                // changes on the GPU, so a captured change won't clear history on every replay.
                 if (!cudaOk(meshletKnn->reset(targetStream))) return -1;
             }
             ++stepCounter;
@@ -1796,6 +1796,11 @@ FCD_TEST_API int32_t fcd_test_meshlet_anchors(const FcdDetector* det, float* xyz
 FCD_TEST_API int32_t fcd_test_meshlet_serial_dag(FcdDetector* det, int32_t serial) {
     auto* m = testMeshlet(det);
     return (m && m->testSetSerialDag(serial != 0)) ? 0 : -1;
+}
+
+FCD_TEST_API int32_t fcd_test_meshlet_seed_vt(FcdDetector* det, uint32_t vertex, uint32_t face) {
+    auto* m = testMeshlet(det);
+    return (m && m->testSeedVt(vertex, face)) ? 0 : -1;
 }
 
 FCD_TEST_API int32_t fcd_test_meshlet_reverse_hints(

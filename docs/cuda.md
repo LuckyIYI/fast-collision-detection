@@ -68,6 +68,10 @@ One step adds `min(2 max|u|, |max u - min u|)` to the relative motion, where `u`
 vertex and the second term is the diagonal of the box around all displacements. Translating the whole mesh
 adds nothing. Motion that reverses still adds up.
 
+For a real vertex, reuse probes up to eight crease faces if it has a seed or the relative motion sum is
+positive. Propagation reads at most eight neighbors, but the 2.4 mm crease cutoff uses the full 1-ring,
+including neighbors beyond the eighth. External-only searches skip the crease probes and locality checks.
+
 Limits: a pair that first comes into range while the sum is at most `0.45 r` can stay unseen until the next
 VT search. A VT refresh does not repeat the EE search, so an EE pair without a nearby VT pair can wait for
 the next full discovery. One fast part of the mesh refreshes VT for the whole mesh.
@@ -86,9 +90,21 @@ int32_t ran = fcd_cuda_encode_detect(
 );
 ```
 
-`meshlet-knn` alternates between two sets of history buffers. To replay it from your own CUDA Graph,
-capture two consecutive steps in one graph. A graph with a single step keeps reading the same history.
-The mode is chosen on the GPU, so the replay follows the schedule above.
+`meshlet-knn` alternates between two sets of history buffers. Capture **two consecutive steps** in one
+CUDA Graph. Each replay must start on the same parity as capture. For example, capture on even parity
+after `fcd_reset` or an even number of warm-up steps. If you capture after one warm-up step, replay from
+that odd parity. Run only even numbers of uncaptured steps between launches. A single-step graph would
+keep reading the same history.
+
+Keep the detector, its meshlet workspace and all captured buffers alive at their captured addresses
+until the last replay completes. Serialize accesses to this history. A radius outside
+`[0.67, 1.5] × builtRadius` requires a workspace rebuild, which is rejected during capture. After a
+rebuild, capture a new graph before replaying.
+
+For regular high recall, each captured step can use a different in-range radius. On every execution the
+GPU compares both the radius and its square with the previous step and selects full discovery on change,
+preserving history and advancing the step counter. For standard and spatial modes, keep the radius
+constant from warm-up through replay to avoid recording a history reset in the graph.
 
 ### Workspace Allocation & Switching
 

@@ -16,20 +16,20 @@ namespace {
 
 // Below sm_80 (e.g. Turing sm_75: 4 MB L2, smaller L1I, no hardware HMNMX2),
 // unrolling EE loops bloats SASS 3-4x and thrashes I-cache, and a 6 blocks/SM
-// cap keeps occupancy up without spills on CUDA 12.x and 13.x. Keep unrolling
-// and hardware HMNMX2 on sm_80+.
+// target keeps occupancy up. Overflow-list walks need more registers, so allow
+// four blocks there. Keep unrolling and hardware HMNMX2 on sm_80+.
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
 #define MS_HAS_HMNMX2 0
 #define MS_EE_UNROLL _Pragma("unroll 1")
 #if FCD_ST_KNN_SLOTS == 4
-#define MS_EE_LB __launch_bounds__(128, 6)
+#define MS_EE_LB(MORE) __launch_bounds__(128, (MORE) ? 4 : 6)
 #else
-#define MS_EE_LB
+#define MS_EE_LB(MORE)
 #endif
 #else
 #define MS_HAS_HMNMX2 1
 #define MS_EE_UNROLL _Pragma("unroll")
-#define MS_EE_LB
+#define MS_EE_LB(MORE)
 #endif
 
 static constexpr uint32_t MS_VT_SG_PER_TG          = 4u;
@@ -79,10 +79,11 @@ static constexpr uint32_t MS_MODE_VT    = 2u;  // VT discovery, EE reuse
 // full discovery, [5] step index. Regular high recall appends its relative-motion state.
 static constexpr uint32_t MS_STATE_WORDS      = 8u;
 static constexpr uint32_t MS_STATE_WORDS_HIGH = 16u;
-static constexpr uint32_t MS_RADIUS_WORD      = 6u;  // bits of the previous step's queryRadiusSq
+static constexpr uint32_t MS_RADIUS_SQ_WORD   = 6u;  // bits of the previous step's queryRadiusSq
 static constexpr uint32_t MS_BUDGET_WORD      = 7u;  // bits of the relative motion since the last VT discovery
 static constexpr uint32_t MS_MOTION_WORD      = 8u;  // bits of max |u|^2, then the keys of max -u.xyz and max u.xyz
 static constexpr uint32_t MS_MOTION_KEYS      = 7u;
+static constexpr uint32_t MS_RADIUS_WORD      = 15u; // distinct radii can round to the same square
 static constexpr float    MS_VT_BUDGET_SCALE  = 0.45f;
 
 struct alignas(16) MeshletTriBox4 {
@@ -97,9 +98,16 @@ struct alignas(16) MeshletBox32 {
 };
 static_assert(sizeof(MeshletBox32) == 384, "MeshletBox32 must be 384 bytes");
 
-struct alignas(16) MeshletDirectNeighbors {
-    uint4 first, second;
+// The row type specializes every locality test. Only the 32-bit overflow variant
+// follows the list marker in slot 7. Registers always hold widened vertex IDs.
+template<typename Index4, bool MORE = false>
+struct MeshletRingRow {
+    static_assert(!MORE || sizeof(Index4) == sizeof(uint4), "overflow markers require 32-bit indices");
+    static constexpr bool more = MORE;
+    using Vector = Index4;
+    Index4 first, second;
 };
+using MeshletDirectNeighbors = MeshletRingRow<uint4>;
 static_assert(sizeof(MeshletDirectNeighbors) == 32, "MeshletDirectNeighbors must be 32 bytes");
 
 struct MeshletVertLocalMask {
@@ -480,29 +488,52 @@ __device__ __forceinline__ uint4 msEdgeInfo(uint2 e) {
 template<typename Index4>
 __device__ __forceinline__ uint4 msWiden(Index4 v) { return make_uint4(v.x, v.y, v.z, v.w); }
 
-template<typename Index4>
-__device__ __forceinline__ MeshletDirectNeighbors msLoadAdj8(const Index4* __restrict__ arr, uint32_t idx) {
-    const Index4* p = arr + 2u * idx;
+template<typename Ring>
+__device__ __forceinline__ MeshletDirectNeighbors msLoadAdj8(const Ring* __restrict__ arr, uint32_t idx) {
+    const auto* p = reinterpret_cast<const typename Ring::Vector*>(arr) + 2u * idx;
     return { msWiden(__ldg(p)), msWiden(__ldg(p + 1)) };
 }
 
-__device__ __forceinline__ bool msIsDirectNeighbor(uint32_t target, const MeshletDirectNeighbors& ring) {
+template<typename Ring>
+__device__ __forceinline__ bool msIsDirectNeighbor(
+    uint32_t target, const MeshletDirectNeighbors& ring, const Ring* __restrict__ table
+) {
+    if constexpr (Ring::more) {
+        return fcdRingHas<true>(target, ring.first, ring.second, reinterpret_cast<const uint4*>(table));
+    }
     return msAnyEq4(ring.first, target) || msAnyEq4(ring.second, target);
 }
 
-template<typename Index4>
+// Propagation still takes at most eight neighbors. An overflowing row stores
+// neighbor eight immediately after the list length, not in the marker itself.
+template<typename Ring>
+__device__ __forceinline__ uint32_t msSeedNeighbor(
+    const MeshletDirectNeighbors& ring, uint32_t slot, const Ring* __restrict__ table
+) {
+    const uint32_t nb = slot < 4u ? msLane4(ring.first, slot) : msLane4(ring.second, slot - 4u);
+    if constexpr (Ring::more) {
+        if (slot == 7u && nb != MS_INVALID_ID && (nb & 0x80000000u) != 0u) {
+            return __ldg(reinterpret_cast<const uint32_t*>(table) + (nb & 0x7fffffffu) + 1u);
+        }
+    }
+    return nb;
+}
+
+template<typename Ring>
 __device__ __forceinline__ bool msIsLocalFace(
     bool isVirt, uint32_t ra, uint32_t rb, uint32_t rc,
     const MeshletDirectNeighbors& adj0, uint32_t u1,
-    const Index4* __restrict__ reordVertAdj8
+    const Ring* __restrict__ reordVertAdj8
 ) {
     if (!isVirt) {
-        return msIsDirectNeighbor(ra, adj0) || msIsDirectNeighbor(rb, adj0) || msIsDirectNeighbor(rc, adj0);
+        return msIsDirectNeighbor(ra, adj0, reordVertAdj8) || msIsDirectNeighbor(rb, adj0, reordVertAdj8) ||
+               msIsDirectNeighbor(rc, adj0, reordVertAdj8);
     }
     const MeshletDirectNeighbors adj1 = msLoadAdj8(reordVertAdj8, u1);
-    const uint32_t cnt = (uint32_t)(msIsDirectNeighbor(ra, adj0) || msIsDirectNeighbor(ra, adj1))
-                       + (uint32_t)(msIsDirectNeighbor(rb, adj0) || msIsDirectNeighbor(rb, adj1))
-                       + (uint32_t)(msIsDirectNeighbor(rc, adj0) || msIsDirectNeighbor(rc, adj1));
+    const auto either = [&](uint32_t v) {
+        return msIsDirectNeighbor(v, adj0, reordVertAdj8) || msIsDirectNeighbor(v, adj1, reordVertAdj8);
+    };
+    const uint32_t cnt = uint32_t(either(ra)) + uint32_t(either(rb)) + uint32_t(either(rc));
     return cnt >= 2u;
 }
 
@@ -621,11 +652,14 @@ __global__ void ms_gather_pos_cfl_kernel(
 // edges and virtual samples are convex combinations of vertices, so one step changes the distance of any
 // two of them by at most D = min(2 max|u|, |max u - min u|). Summing D also covers motion that reverses.
 __global__ void ms_finalize_vt_budget_kernel(MeshletParams u, uint32_t* __restrict__ s) {
-    const uint32_t radiusBits = __float_as_uint(u.queryRadiusSq);
+    const uint32_t radiusSqBits = __float_as_uint(u.queryRadiusSq);
+    const uint32_t radiusBits = __float_as_uint(u.queryRadius);
     uint32_t mode = MS_MODE_FULL;
     float budget = 0.0f;
     // Step 0 already requests full discovery. Later, any change of the radius does.
-    if (s[u.flagSlot] != MS_MODE_FULL && s[MS_RADIUS_WORD] == radiusBits) {
+    const bool full = s[u.flagSlot] == MS_MODE_FULL || s[MS_RADIUS_SQ_WORD] != radiusSqBits ||
+                      s[MS_RADIUS_WORD] != radiusBits;
+    if (!full) {
         const uint32_t* m = s + MS_MOTION_WORD;
         float travel = 0.0f;
         if (m[1] != 0u) {
@@ -641,6 +675,7 @@ __global__ void ms_finalize_vt_budget_kernel(MeshletParams u, uint32_t* __restri
     }
     // Always write the mode. A replayed user graph can leave the previous one in this slot.
     s[u.flagSlot] = mode;
+    s[MS_RADIUS_SQ_WORD] = radiusSqBits;
     s[MS_RADIUS_WORD] = radiusBits;
     s[MS_BUDGET_WORD] = __float_as_uint(budget);
     for (uint32_t i = 0u; i < MS_MOTION_KEYS; ++i) s[MS_MOTION_WORD + i] = 0u;
@@ -746,11 +781,11 @@ __global__ void ms_build_boxes_kernel(
 // ============================================================================
 // VT Discovery & Reuse Helpers
 // ============================================================================
-template<bool BRANCHLESS_TRI = true, typename Index4>
+template<bool BRANCHLESS_TRI = true, typename Index4, typename Ring>
 __device__ __forceinline__ void msTestVtFace(
     bool isVirt, bool reuse, uint32_t u0, uint32_t u1, float3 myP,
     bool& adjLoaded, MeshletDirectNeighbors& myAdj0,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     uint32_t slot, uint32_t maxSlot, uint32_t faceCount,
     const Index4* __restrict__ meshletFaceReordVerts,
     const float4* __restrict__ pos4,
@@ -835,11 +870,11 @@ struct MsVtQueue {
     float distances[32];
 };
 
-template<typename Index4>
+template<typename Index4, typename Ring>
 __device__ __forceinline__ void msFlushVtQueue(
     MsVtQueue& q, uint32_t base, uint32_t count, float3 myP, uint32_t myU0, uint32_t myU1,
     const Index4* __restrict__ meshletFaceReordVerts, const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8, Top4& top, __half& worstD2H
+    const Ring* __restrict__ reordVertAdj8, Top4& top, __half& worstD2H
 ) {
     constexpr unsigned full = 0xffffffffu;
     const uint32_t lane = threadIdx.x & 31u;
@@ -885,7 +920,7 @@ __device__ __forceinline__ void msFlushVtQueue(
 }
 #endif
 
-template<typename Index4>
+template<typename Index4, typename Ring>
 __device__ __forceinline__ void msTestMeshletVt(
 #if FCD_ST_KNN_SLOTS == 4
     MsVtQueue& q, uint32_t& written,
@@ -898,7 +933,7 @@ __device__ __forceinline__ void msTestMeshletVt(
     const MeshletTriBox4* __restrict__ triBoxes,
     const Index4* __restrict__ meshletFaceReordVerts,
     const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     Top4& top, __half& worstD2H
 ) {
     const bool laneHit = active && (top.worst > 0.0f) && __hle(
@@ -1003,7 +1038,8 @@ __device__ __forceinline__ void msTestMeshletVt(
     }
     if (!__any_sync(0xFFFFFFFFu, passMask != 0u)) return;
 
-    const bool maybeLocal = !top.filter.external && (isLoc0 || isLoc1 || !allLocCovered);
+    // The two meshlet masks only account for the first eight neighbors.
+    const bool maybeLocal = !top.filter.external && (Ring::more || isLoc0 || isLoc1 || !allLocCovered);
 #if FCD_ST_KNN_SLOTS == 4
     // Append one face per owner at a time, in increasing face order.
     // The low five bits of written give the fill level, bit 5 selects the bank.
@@ -1049,7 +1085,7 @@ __device__ __forceinline__ void msTestMeshletVt(
 #endif
 }
 
-template<typename Index4>
+template<typename Index4, typename Ring>
 __device__ __forceinline__ void msFlushCandList(
     const uint32_t* sCand, uint32_t head, uint32_t tail,
     bool active, bool isVirt, uint32_t myU0, uint32_t myU1, float3 myP,
@@ -1063,7 +1099,7 @@ __device__ __forceinline__ void msFlushCandList(
     const MeshletTriBox4* __restrict__ triBoxes,
     const Index4* __restrict__ meshletFaceReordVerts,
     const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     Top4& top, __half& worstD2H
 ) {
 #if FCD_ST_KNN_SLOTS == 8
@@ -1108,12 +1144,12 @@ __device__ __forceinline__ void msFlushCandList(
     }
 }
 
-template<typename Index4>
+template<typename Index4, typename Ring>
 __device__ __forceinline__ void msTagLocalSlot(
     uint32_t& b, float d, uint32_t maxSlot, bool isVirt, uint32_t myU1,
     const MeshletDirectNeighbors& adj0,
     const Index4* __restrict__ meshletFaceReordVerts,
-    const Index4* __restrict__ reordVertAdj8
+    const Ring* __restrict__ reordVertAdj8
 ) {
     if (b < maxSlot && d < MS_CREASE_R2) {
         const auto fv = __ldg(meshletFaceReordVerts + b);
@@ -1176,9 +1212,10 @@ __device__ __forceinline__ void msEmitVtTop4(
 // Kernel 3: Cooperative SuperBox32 + MeshletBox32 + TriBox4 Discovery VT
 // ============================================================================
 // VT_BUDGET: a VT-only refresh keeps the EE discovery age and the anchors of the absolute CFL test.
-template<bool HAS_VIRTUAL, bool VT_BUDGET, typename Index4>
+template<bool HAS_VIRTUAL, bool VT_BUDGET, typename Index4, typename Ring>
 #if FCD_ST_KNN_SLOTS == 8
-__global__ void __launch_bounds__(128, 6) ms_query_vt_kernel(
+// Keep six blocks for ordinary meshes. Following the overflow list needs more registers.
+__global__ void __launch_bounds__(128, Ring::more ? 4 : 6) ms_query_vt_kernel(
 #else
 __global__ void ms_query_vt_kernel(
 #endif
@@ -1186,7 +1223,7 @@ __global__ void ms_query_vt_kernel(
     const float4* __restrict__ pos4,
     const uint2* __restrict__ clusterSpan,
     const uint32_t* __restrict__ reordToOrigV,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     const uint4* __restrict__ vtTop4In,
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ vtPairV,
@@ -1517,12 +1554,12 @@ __device__ __forceinline__ void msProbeVertCreases(
 }
 
 // HIGH_RECALL selects regular high recall. The spatial preset uses the standard variant.
-template<bool HAS_VIRTUAL, bool HIGH_RECALL, typename Index4>
+template<bool HAS_VIRTUAL, bool HIGH_RECALL, typename Index4, typename Ring>
 __global__ void ms_reuse_vt_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
     const uint32_t* __restrict__ reordToOrigV,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     const uint4* __restrict__ vtTop4In,
     uint4* __restrict__ vtTop4Out,
     const Index4* __restrict__ meshletFaceReordVerts,
@@ -1565,7 +1602,7 @@ __global__ void ms_reuse_vt_kernel(
             adjLoaded = true;
             if (!hasSeed) {
                 for (uint32_t tk = 0u; tk < 8u; ++tk) {
-                    const uint32_t nb = (tk < 4u) ? msLane4(myAdj.first, tk) : msLane4(myAdj.second, tk - 4u);
+                    const uint32_t nb = msSeedNeighbor(myAdj, tk, reordVertAdj8);
                     if (nb >= u.vertexCount) break;
                     if ((__ldg(vtTop4In + nb * MS_CAND_STRIDE4).x & MS_ID_MASK) < maxSlot) { hasSeed = true; startK = 2u + tk; break; }
                 }
@@ -1583,11 +1620,11 @@ __global__ void ms_reuse_vt_kernel(
             }
         }
 
-        // A crease can only close while vertices move relative to each other. With no such motion since
-        // the last VT discovery, that search has already seen every crease contact.
+        // Warm queries can recover a missed crease even at zero budget. Only cold queries
+        // require relative motion since the last VT discovery.
         bool hasCrease = false;
         if constexpr (HIGH_RECALL) {
-            if (!isVirt && !top.filter.external && __uint_as_float(doDiscFlag[MS_BUDGET_WORD]) > 0.0f) {
+            if (!isVirt && !top.filter.external && (hasSeed || __uint_as_float(doDiscFlag[MS_BUDGET_WORD]) > 0.0f)) {
                 hasCrease = __ldg(reordVertCrease8 + rv) < maxSlot;
             }
         }
@@ -1627,7 +1664,7 @@ __global__ void ms_reuse_vt_kernel(
                     else if (k == 1u) ns = simdN4;
                     else {
                         const uint32_t tk = k - 2u;
-                        const uint32_t nb = (tk < 4u) ? msLane4(myAdj.first, tk) : msLane4(myAdj.second, tk - 4u);
+                        const uint32_t nb = msSeedNeighbor(myAdj, tk, reordVertAdj8);
                         if (nb >= u.vertexCount) break;
                         ns = __ldg(vtTop4In + nb * MS_CAND_STRIDE4).x & MS_ID_MASK;
                     }
@@ -1866,12 +1903,12 @@ __device__ __forceinline__ void msStorePriority(uint32_t* p, uint32_t val) {
 #endif
 }
 
-template<bool BOUND_CHECKED = false, typename Index4, typename Edge>
+template<bool BOUND_CHECKED = false, typename Ring, typename Edge>
 __device__ __forceinline__ void msTestEeCand(
     const QueryEdge& qe, uint32_t oe, uint32_t edgeCount, uint32_t vertexCount,
     float revGateSq, uint32_t revSlot, bool doRevScatter,
     const Edge* __restrict__ reordEdgeInfo, const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8, uint32_t* __restrict__ eeRevOut,
+    const Ring* __restrict__ reordVertAdj8, uint32_t* __restrict__ eeRevOut,
     Top4& top
 ) {
     if (oe >= edgeCount || oe == qe.re || msTop4Contains(top, oe)) return;
@@ -1913,10 +1950,11 @@ __device__ __forceinline__ void msTestEeCand(
     if (dist2 >= top.worst) return;
 
     const MeshletDirectNeighbors a0 = msLoadAdj8(reordVertAdj8, qe.u0);
-    bool isLoc = !top.filter.external && (msIsDirectNeighbor(v0, a0) || msIsDirectNeighbor(v1, a0));
+    bool isLoc = !top.filter.external && (msIsDirectNeighbor(v0, a0, reordVertAdj8) ||
+                                          msIsDirectNeighbor(v1, a0, reordVertAdj8));
     if (!top.filter.external && !isLoc) {
         const MeshletDirectNeighbors a1 = msLoadAdj8(reordVertAdj8, qe.u1);
-        isLoc = msIsDirectNeighbor(v0, a1) || msIsDirectNeighbor(v1, a1);
+        isLoc = msIsDirectNeighbor(v0, a1, reordVertAdj8) || msIsDirectNeighbor(v1, a1, reordVertAdj8);
     }
     if (isLoc && dist2 >= MS_CREASE_R2) return;
 #ifdef FCD_EE_REDIRECT
@@ -1925,12 +1963,12 @@ __device__ __forceinline__ void msTestEeCand(
     msTop4Insert(top, oe | (isLoc ? MS_LOCAL_BIT : 0u), dist2);
 }
 
-template<typename Index4, typename Edge>
+template<typename Ring, typename Edge>
 __device__ __forceinline__ void msTestEeQuad(
     uint4 q, uint32_t count, const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
     float revGateSq, uint32_t revSlot, bool doRevScatter,
     const Edge* __restrict__ reordEdgeInfo, const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8, uint32_t* __restrict__ eeRevOut,
+    const Ring* __restrict__ reordVertAdj8, uint32_t* __restrict__ eeRevOut,
     Top4& top
 ) {
     MS_EE_UNROLL
@@ -1973,12 +2011,12 @@ __device__ __forceinline__ void msTestEeCreaseQuad(
     }
 }
 
-template<uint32_t COUNT, bool USE_EXTRA, typename Index4, typename Edge>
+template<uint32_t COUNT, bool USE_EXTRA, typename Ring, typename Edge>
 __device__ __forceinline__ void msPullEdgeNeighbors(
     uint32_t re, uint32_t stepIdx, const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
     const uint4* __restrict__ reordEdgeAdj4, const uint4* __restrict__ reordEdgeAdjExtra4,
     const uint4* __restrict__ eeTop4In, const Edge* __restrict__ reordEdgeInfo, const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8, Top4& top
+    const Ring* __restrict__ reordVertAdj8, Top4& top
 ) {
     const uint32_t secSlot = 1u + (stepIdx % 3u);
     const uint4 a0 = __ldg(reordEdgeAdj4 + re);
@@ -2027,13 +2065,13 @@ __device__ __forceinline__ void msPullEdgeNeighbors(
     }
 }
 
-template<typename Index4, typename Edge>
+template<typename Ring, typename Edge>
 __device__ __forceinline__ void msExpandEdgeWings(
     uint32_t wingLim, uint32_t stepIdx, float revGateSq, uint32_t revSlot, bool expandSec, bool scatP0, bool scatAll,
     const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
     const uint4* __restrict__ reordEdgeAdj4, const uint4* __restrict__ reordEdgeAdjExtra4,
     const Edge* __restrict__ reordEdgeInfo, const float4* __restrict__ pos4,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     uint32_t* __restrict__ eeRevOut, Top4& top
 ) {
 #if FCD_ST_KNN_SLOTS == 8
@@ -2207,10 +2245,10 @@ __device__ __forceinline__ uint32_t msEdgeMask16(const MsEdgeBound* boxes, const
     return mask;
 }
 
-template<typename Index4, typename Edge>
+template<typename Ring, typename Edge>
 __global__ void ms_direct_ee_kernel(
     MeshletParams u, const float4* __restrict__ pos4,
-    const Edge* __restrict__ edges, const Index4* __restrict__ adj,
+    const Edge* __restrict__ edges, const Ring* __restrict__ adj,
     const MsEdgeBound* __restrict__ edgeBoxes, const MsEdgeBound* __restrict__ leaves,
     const MsEdgeBound* __restrict__ blocks, const uint4* __restrict__ prior,
     uint4* __restrict__ winners, uint4* __restrict__ revIn,
@@ -2294,14 +2332,14 @@ __global__ void ms_direct_ee_kernel(
 // Kernel 5: Discovery EE (runs on discovery & CFL-triggered steps)
 // ============================================================================
 // HIGH_RECALL is regular high recall here. The spatial preset runs ms_direct_ee_kernel instead.
-template<bool HIGH_RECALL, bool HAS_VIRTUAL, typename Index4, typename Edge>
-__global__ void MS_EE_LB ms_query_ee_kernel(
+template<bool HIGH_RECALL, bool HAS_VIRTUAL, typename Ring, typename Edge>
+__global__ void MS_EE_LB(Ring::more) ms_query_ee_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
     const Edge* __restrict__ reordEdgeInfo,
     const uint4* __restrict__ vtTop4Slot,
     const uint4* __restrict__ meshletFaceReordEdges4,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ eePair0,
     uint32_t* __restrict__ eePair1,
@@ -2491,14 +2529,14 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
 // ============================================================================
 // Kernel 6: Amortized Reuse EE (clean CFL steps, and VT-only refreshes in regular high recall)
 // ============================================================================
-template<bool HIGH_RECALL, bool HAS_VIRTUAL, bool SPATIAL, typename Index4, typename Edge>
-__global__ void MS_EE_LB ms_reuse_ee_kernel(
+template<bool HIGH_RECALL, bool HAS_VIRTUAL, bool SPATIAL, typename Ring, typename Edge>
+__global__ void MS_EE_LB(Ring::more) ms_reuse_ee_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
     const Edge* __restrict__ reordEdgeInfo,
     const uint4* __restrict__ vtTop4Slot,
     const uint4* __restrict__ meshletFaceReordEdges4,
-    const Index4* __restrict__ reordVertAdj8,
+    const Ring* __restrict__ reordVertAdj8,
     uint32_t* __restrict__ pairCounts,
     uint32_t* __restrict__ eePair0,
     uint32_t* __restrict__ eePair1,
@@ -2781,6 +2819,7 @@ struct MeshletParityGraph {
     uint32_t* lastEe0 = nullptr;
     uint32_t* lastEe1 = nullptr;
     uint32_t* lastCounters = nullptr;
+    float lastRadius = 0.0f;
     float lastRadiusSq = 0.0f;
     uint32_t lastMaxVt = 0u;
     uint32_t lastMaxEe = 0u;
@@ -2794,6 +2833,7 @@ struct MeshletKnnCuda::Impl {
     uint32_t parity = 0u;
     uint32_t stepIdx = 0u;
     bool compact = false;
+    bool ringMore = false;
     bool spatial = false;
     bool regularHigh = false;   // high recall without the spatial preset
     bool useSerialDag = false;
@@ -2893,7 +2933,7 @@ struct MeshletKnnCuda::Impl {
                            : reinterpret_cast<void*>(ms_gather_pos_cfl_kernel<false>);
     }
 
-    template<bool HAS_VIRTUAL, typename Index4, typename Edge>
+    template<bool HAS_VIRTUAL, typename Index4, typename Edge, bool RING_MORE = false>
     void launchDagImpl(
         bool highRecall, uint32_t p, MeshletParams u, const float* d_pos,
         uint32_t* d_vtV, uint32_t* d_vtF, uint32_t* d_ee0, uint32_t* d_ee1, uint32_t* d_counters,
@@ -2939,7 +2979,7 @@ struct MeshletKnnCuda::Impl {
             d_meshletFacesLocal, d_triBoxes, d_meshletBoxes32, d_doDiscFlag
         );
         const auto faces = static_cast<const Index4*>(d_meshletFaceReordVerts);
-        const auto adj = static_cast<const Index4*>(d_reordVertAdj8);
+        const auto adj = static_cast<const MeshletRingRow<Index4, RING_MORE>*>(d_reordVertAdj8);
         const auto edges = static_cast<const Edge*>(d_reordEdgeInfo);
         if (regularHigh) {
             ms_query_vt_kernel<HAS_VIRTUAL, true><<<vtTg, MS_VT_SG_PER_TG * 32u, 0, stream>>>(
@@ -3031,7 +3071,10 @@ struct MeshletKnnCuda::Impl {
     ) {
         // Match the upload layout. Wide high-recall meshes keep their generic kernels.
         const bool virt = u.totalQueryCount != u.vertexCount;
-        if (compact) {
+        if (ringMore) {
+            // One full-width variant handles both populated and empty virtual spans.
+            launchDagImpl<true, uint4, uint4, true>(highRecall, p, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, stream);
+        } else if (compact) {
             if (virt) launchDagImpl<true, ushort4, uint4>(highRecall, p, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, stream);
             else      launchDagImpl<false, ushort4, uint2>(highRecall, p, u, d_pos, d_vtV, d_vtF, d_ee0, d_ee1, d_counters, stream);
         } else {
@@ -3049,7 +3092,7 @@ struct MeshletKnnCuda::Impl {
                                pg.lastVtV == d_vtV && pg.lastVtF == d_vtF &&
                                pg.lastEe0 == d_ee0 && pg.lastEe1 == d_ee1 &&
                                pg.lastCounters == d_counters &&
-                               pg.lastRadiusSq == u.queryRadiusSq &&
+                               pg.lastRadius == u.queryRadius && pg.lastRadiusSq == u.queryRadiusSq &&
                                pg.lastMaxVt == u.maxVtPairs && pg.lastMaxEe == u.maxEePairs);
         if (sameMeta && pg.lastPos == d_pos) return cudaSuccess;
 
@@ -3119,6 +3162,7 @@ struct MeshletKnnCuda::Impl {
         pg.lastEe0 = d_ee0;
         pg.lastEe1 = d_ee1;
         pg.lastCounters = d_counters;
+        pg.lastRadius = u.queryRadius;
         pg.lastRadiusSq = u.queryRadiusSq;
         pg.lastMaxVt = u.maxVtPairs;
         pg.lastMaxEe = u.maxEePairs;
@@ -3200,8 +3244,9 @@ MeshletKnnCuda::MeshletKnnCuda(
     impl->d_meshletFacesLocal     = msUploadDevice<uint32_t>(view.meshlet_faces_local, slotCount);
     impl->d_meshletFaceReordEdges = msUploadDevice<uint4>(view.meshlet_face_reord_edges, slotCount);
     impl->d_clusterSpan           = msUploadDevice<uint2>(view.cluster_spans, clusterCount);
-    // Only real vertex and face IDs enter these tables. Reserve 65535 for padding.
-    impl->compact = v <= 65535u && f <= 65535u;
+    // Overflow markers and their offsets need all 32 bits, even on a small mesh.
+    impl->ringMore = mesh.vertAdjFull.size() > mesh.vertAdj8.size();
+    impl->compact = !impl->ringMore && v <= 65535u && f <= 65535u;
     if (impl->compact) {
         auto uploadIndices = [](const uint32_t* src, size_t n) {
             std::vector<uint16_t> dst(n);
@@ -3214,7 +3259,26 @@ MeshletKnnCuda::MeshletKnnCuda(
         impl->d_reordVertAdj8 = uploadIndices(view.reord_vert_adj8, size_t(std::max(1u, v)) * 8);
     } else {
         impl->d_meshletFaceReordVerts = msUploadDevice<uint4>(view.meshlet_face_reord_verts, slotCount);
-        impl->d_reordVertAdj8 = msUploadDevice<MeshletDirectNeighbors>(view.reord_vert_adj8, std::max(1u, v));
+        if (impl->ringMore) {
+            // Core already reordered the short rows. Keep each list at its original word
+            // offset, move its marker with the row and remap the remaining neighbors.
+            std::vector<uint32_t> inverse(v);
+            for (uint32_t rv = 0; rv < v; ++rv) inverse[view.reord_to_orig_v[rv]] = rv;
+            std::vector<uint32_t> rows(mesh.vertAdjFull.size(), MS_INVALID_ID);
+            std::copy_n(view.reord_vert_adj8, size_t(v) * 8u, rows.begin());
+            for (uint32_t rv = 0; rv < v; ++rv) {
+                const uint32_t marker = mesh.vertAdjFull[size_t(view.reord_to_orig_v[rv]) * 8u + 7u];
+                if (marker == MS_INVALID_ID || (marker & 0x80000000u) == 0u) continue;
+                rows[size_t(rv) * 8u + 7u] = marker;
+                const size_t offset = marker & 0x7fffffffu;
+                const uint32_t count = mesh.vertAdjFull[offset];
+                rows[offset] = count;
+                for (uint32_t i = 1; i <= count; ++i) rows[offset + i] = inverse[mesh.vertAdjFull[offset + i]];
+            }
+            impl->d_reordVertAdj8 = msUploadDevice<uint32_t>(rows.data(), rows.size());
+        } else {
+            impl->d_reordVertAdj8 = msUploadDevice<MeshletDirectNeighbors>(view.reord_vert_adj8, std::max(1u, v));
+        }
     }
     // Without virtual samples the edge span is unused. Pack the endpoints,
     // leaving the original edge ID at full width.
@@ -3423,6 +3487,32 @@ bool MeshletKnnCuda::testSetSerialDag(bool serial) {
     }
     impl->useSerialDag = serial;
     return true;
+}
+
+bool MeshletKnnCuda::testSeedVt(uint32_t vertex, uint32_t face) {
+    if (!valid || !impl->regularHigh || vertex >= impl->params.vertexCount || face >= impl->params.faceCount ||
+        cudaDeviceSynchronize() != cudaSuccess) return false;
+    std::vector<uint32_t> order(impl->params.vertexCount);
+    if (cudaMemcpy(order.data(), impl->d_reordToOrigV, order.size() * sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+    const auto it = std::find(order.begin(), order.end(), vertex);
+    if (it == order.end()) return false;
+    const size_t rv = it - order.begin();
+    uint4* next = impl->parity == 0u ? impl->d_vtTop4SlotA : impl->d_vtTop4SlotB;
+    const auto seed = [&](auto index4) {
+        using Index4 = decltype(index4);
+        std::vector<Index4> slots(size_t(impl->params.meshletCount) * 32u);
+        if (cudaMemcpy(slots.data(), impl->d_meshletFaceReordVerts, slots.size() * sizeof(Index4),
+                       cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+        for (uint32_t s = 0; s < slots.size(); ++s) {
+            if (slots[s].w == face) {
+                return cudaMemcpy(&next[rv * MS_CAND_STRIDE4].x, &s, sizeof(s), cudaMemcpyHostToDevice) == cudaSuccess
+                    && cudaDeviceSynchronize() == cudaSuccess;
+            }
+        }
+        return false;
+    };
+    return impl->compact ? seed(ushort4{}) : seed(uint4{});
 }
 
 bool MeshletKnnCuda::testReverseHints(uint32_t edge, int32_t keep, uint32_t hints[4], uint32_t* reordered) {
