@@ -1777,6 +1777,33 @@ FCD_TEST_API void fcd_test_fail_grid_hash_alloc(int32_t enabled) {
 FCD_TEST_API uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det) {
     return (det && det->engine) ? det->engine->gridBufferCount() : 0u;
 }
+
+// Meshlet-kNN internals, see meshlet_knn.cuh. Each returns 0 on success.
+static fcd::MeshletKnnCuda* testMeshlet(const FcdDetector* det) {
+    return (det && det->engine) ? det->engine->meshletKnn.get() : nullptr;
+}
+
+FCD_TEST_API int32_t fcd_test_meshlet_state(const FcdDetector* det, uint32_t* out6) {
+    const auto* m = testMeshlet(det);
+    return (m && out6 && m->testState(out6)) ? 0 : -1;
+}
+
+FCD_TEST_API int32_t fcd_test_meshlet_anchors(const FcdDetector* det, float* xyz) {
+    const auto* m = testMeshlet(det);
+    return (m && xyz && m->testAnchors(xyz)) ? 0 : -1;
+}
+
+FCD_TEST_API int32_t fcd_test_meshlet_serial_dag(FcdDetector* det, int32_t serial) {
+    auto* m = testMeshlet(det);
+    return (m && m->testSetSerialDag(serial != 0)) ? 0 : -1;
+}
+
+FCD_TEST_API int32_t fcd_test_meshlet_reverse_hints(
+    FcdDetector* det, uint32_t edge, int32_t keep, uint32_t* hints4, uint32_t* reordered
+) {
+    auto* m = testMeshlet(det);
+    return (m && hints4 && reordered && m->testReverseHints(edge, keep, hints4, reordered)) ? 0 : -1;
+}
 #endif
 
 } // extern "C"

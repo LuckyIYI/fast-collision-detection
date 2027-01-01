@@ -21,6 +21,13 @@ extern "C" int32_t fcd_test_seed_ee_history(
     FcdDetector* det, const uint32_t* prev, const uint32_t* older, uint32_t count);
 extern "C" int32_t fcd_test_seed_vt_history(
     FcdDetector* det, const uint32_t* prev, const uint32_t* older, uint32_t count);
+// out6: mode, steps since full discovery, step index, VT budget bits, state words, virtual samples.
+extern "C" int32_t fcd_test_meshlet_state(const FcdDetector* det, uint32_t* out6);
+extern "C" int32_t fcd_test_meshlet_anchors(const FcdDetector* det, float* xyz);
+extern "C" int32_t fcd_test_meshlet_serial_dag(FcdDetector* det, int32_t serial);
+// keep: -2 = only read, -1 = clear all history, 0..3 = clear all history except this hint slot of the edge.
+extern "C" int32_t fcd_test_meshlet_reverse_hints(
+    FcdDetector* det, uint32_t edge, int32_t keep, uint32_t* hints4, uint32_t* reordered);
 
 namespace {
 
@@ -2732,6 +2739,454 @@ void testBvhFaceFrameKeepsNearContacts() {
     }
 }
 
+// Regular high-recall meshlet-knn (s=6): full discovery (F), VT-only refresh (T), and reuse (R) steps.
+constexpr float kHighRadius = 0.0075f;
+constexpr uint32_t kModeR = 0u, kModeF = 1u, kModeT = 2u;
+using PairList = std::vector<std::pair<uint32_t, uint32_t>>;
+
+struct HighMeshlet {
+    struct State { uint32_t mode, age, step; float budget; uint32_t words, virtuals; };
+
+    FcdDetector* det = nullptr;
+    uint32_t nv = 0u, nf = 0u, ne = 0u, vtCap = 0u, eeCap = 0u;
+    std::vector<uint32_t> edges, vtV, vtF, ee0, ee1;
+    PairList vt, ee;
+
+    HighMeshlet(const std::vector<float>& rest, const std::vector<uint32_t>& faces, float radius = kHighRadius) {
+        nv = static_cast<uint32_t>(rest.size() / 3u);
+        nf = static_cast<uint32_t>(faces.size() / 3u);
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_MESHLET_KNN, radius, &cfg);
+        cfg.meshlet_high_recall = 1u;
+        det = fcd_create(rest.data(), nv, faces.data(), nf, &cfg);
+        CHECK(det != nullptr, "high-recall meshlet create failed");
+        if (!det) return;
+        ne = fcd_edge_count(det);
+        edges.resize(static_cast<size_t>(ne) * 2u);
+        fcd_get_edges(det, edges.data());
+        fcd_get_pair_capacity(det, &vtCap, &eeCap);
+        vtV.resize(vtCap); vtF.resize(vtCap); ee0.resize(eeCap); ee1.resize(eeCap);
+    }
+    ~HighMeshlet() { if (det) fcd_destroy(det); }
+    HighMeshlet(const HighMeshlet&) = delete;
+    HighMeshlet& operator=(const HighMeshlet&) = delete;
+
+    uint32_t edge(uint32_t a, uint32_t b) const {
+        for (uint32_t e = 0u; e < ne; ++e) {
+            const uint32_t u = edges[2u * e], v = edges[2u * e + 1u];
+            if ((u == a && v == b) || (u == b && v == a)) return e;
+        }
+        CHECKF(false, "missing edge (%u, %u)", a, b);
+        return 0u;
+    }
+
+    // Sort and validate the pairs. EE pairs become undirected, because FCD_EE_BOTH_SIDES may emit both directions.
+    void setPairs(uint32_t vtCount, uint32_t eeCount) {
+        vt.clear();
+        ee.clear();
+        CHECK(vtCount <= vtCap && eeCount <= eeCap, "pair count exceeds capacity");
+        for (uint32_t i = 0u; i < std::min(vtCount, vtCap); ++i) vt.emplace_back(vtV[i], vtF[i]);
+        for (uint32_t i = 0u; i < std::min(eeCount, eeCap); ++i) ee.emplace_back(ee0[i], ee1[i]);
+        for (PairList* list : {&vt, &ee}) {
+            std::sort(list->begin(), list->end());
+            CHECK(std::adjacent_find(list->begin(), list->end()) == list->end(), "duplicate pair");
+        }
+        for (const auto& p : vt) CHECK(p.first < nv && p.second < nf, "VT pair out of range");
+        for (auto& p : ee) {
+            CHECK(p.first < ne && p.second < ne && p.first != p.second, "EE pair out of range");
+            if (p.first > p.second) std::swap(p.first, p.second);
+        }
+        std::sort(ee.begin(), ee.end());
+        ee.erase(std::unique(ee.begin(), ee.end()), ee.end());
+    }
+
+    void detect(const std::vector<float>& pos, float radius = kHighRadius) {
+        FcdDetectStats st{};
+        CHECK(fcd_detect(det, pos.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &st) == 0,
+              "high-recall meshlet detect failed");
+        setPairs(st.vt_count, st.ee_count);
+    }
+
+    // The stride-1 result: every step is a full discovery without history.
+    void detectFresh(const std::vector<float>& pos, float radius = kHighRadius) {
+        fcd_reset(det);
+        detect(pos, radius);
+    }
+
+    void encode(const DeviceDetectBuffers& b, const float* d_pos, cudaStream_t stream) {
+        CHECK(fcd_cuda_encode_detect(det, d_pos, kHighRadius, b.d_vtV, b.d_vtF, b.d_ee0, b.d_ee1, b.d_counters,
+                                     0u, 0u, stream) == 1, "high-recall meshlet encode failed");
+    }
+
+    void read(const DeviceDetectBuffers& b) {
+        uint32_t counts[2] = {};
+        bool ok = cudaMemcpy(counts, b.d_counters, sizeof(counts), cudaMemcpyDeviceToHost) == cudaSuccess;
+        ok = ok && cudaMemcpy(vtV.data(), b.d_vtV, vtCap * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+        ok = ok && cudaMemcpy(vtF.data(), b.d_vtF, vtCap * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+        ok = ok && cudaMemcpy(ee0.data(), b.d_ee0, eeCap * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+        ok = ok && cudaMemcpy(ee1.data(), b.d_ee1, eeCap * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+        CHECK(ok, "pair readback failed");
+        setPairs(counts[0], counts[1]);
+    }
+
+    State state() const {
+        uint32_t w[6] = {};
+        CHECK(fcd_test_meshlet_state(det, w) == 0, "meshlet state hook failed");
+        State s{w[0], w[1], w[2], 0.0f, w[4], w[5]};
+        std::memcpy(&s.budget, &w[3], sizeof(float));
+        return s;
+    }
+
+    std::vector<float> anchors() const {
+        std::vector<float> xyz(static_cast<size_t>(nv) * 3u);
+        CHECK(fcd_test_meshlet_anchors(det, xyz.data()) == 0, "meshlet anchor hook failed");
+        return xyz;
+    }
+
+    void expect(uint32_t mode, uint32_t age, const char* name, size_t step) const {
+        const State s = state();
+        CHECKF(s.mode == mode && s.age == age, "%s step %zu: mode %u age %u, expected mode %u age %u",
+               name, step, s.mode, s.age, mode, age);
+        if (mode != kModeR) CHECKF(s.budget == 0.0f, "%s step %zu: budget %g after a VT discovery", name, step, s.budget);
+    }
+};
+
+void expectSamePairs(const HighMeshlet& a, const HighMeshlet& b, const char* name, size_t step) {
+    CHECKF(a.vt == b.vt, "%s step %zu: VT pairs differ (%zu, %zu)", name, step, a.vt.size(), b.vt.size());
+    CHECKF(a.ee == b.ee, "%s step %zu: EE pairs differ (%zu, %zu)", name, step, a.ee.size(), b.ee.size());
+}
+
+const std::vector<uint32_t> kTwoLayerFaces = {0u, 1u, 2u, 3u, 4u, 5u};
+
+// Two parallel 3 mm triangles, `gap` query radii apart. Both move by half of a change of the gap.
+std::vector<float> twoLayers(float gap) {
+    const float z = 0.5f * gap * kHighRadius;
+    return {0, 0, -z, 0.003f, 0, -z, 0, 0.003f, -z, 0, 0, z, 0.003f, 0, z, 0, 0.003f, z};
+}
+
+// Separation and reversal. The vertices return to their anchors, so only the summed relative motion shows that
+// the contacts dropped at 1.32 r may be back.
+const std::vector<float> kReversalGaps = {0.90f, 1.32f, 0.90f, 0.48f, 0.90f, 0.90f, 0.90f, 0.48f};
+const std::vector<uint32_t> kReversalModes = {kModeF, kModeR, kModeT, kModeR, kModeT, kModeR, kModeF, kModeR};
+
+void testMeshletHighVtRefreshSchedule() {
+    std::printf("[test] CUDA meshlet-knn high recall: VT refresh on relative motion\n");
+    const float r = kHighRadius;
+    for (const bool serial : {false, true}) {
+        HighMeshlet det(twoLayers(0.9f), kTwoLayerFaces), ref(twoLayers(0.9f), kTwoLayerFaces);
+        if (!det.det || !ref.det) return;
+        CHECK(fcd_test_meshlet_serial_dag(det.det, serial) == 0, "launch order hook failed");
+        std::vector<float> anchor;
+        for (size_t i = 0; i < kReversalGaps.size(); ++i) {
+            const std::vector<float> pos = twoLayers(kReversalGaps[i]);
+            det.detect(pos);
+            ref.detectFresh(pos);
+            det.expect(kReversalModes[i], static_cast<uint32_t>(i % 6u), "reversal", i);
+            CHECKF(det.state().step == i + 1u && det.state().words == 16u, "reversal step %zu: wrong state", i);
+            CHECKF(det.vt.size() == (i == 1u ? 0u : 6u), "reversal step %zu: %zu VT pairs", i, det.vt.size());
+            expectSamePairs(det, ref, "reversal", i);
+            // A VT-only refresh must not move the anchors of the absolute motion test.
+            if (kReversalModes[i] == kModeF) anchor = pos;
+            CHECKF(det.anchors() == anchor, "reversal step %zu: anchors moved", i);
+        }
+    }
+
+    // First contact: 0.35 r per vertex stays below the absolute 0.45 r test, but the layers close by 0.70 r.
+    HighMeshlet first(twoLayers(1.1f), kTwoLayerFaces), ref(twoLayers(1.1f), kTwoLayerFaces);
+    if (!first.det || !ref.det) return;
+    first.detect(twoLayers(1.1f));
+    first.expect(kModeF, 0u, "first contact", 0u);
+    CHECK(first.vt.empty(), "first contact: unexpected VT pairs beyond the radius");
+    first.detect(twoLayers(0.4f));
+    first.expect(kModeT, 1u, "first contact", 1u);
+    CHECK(first.vt.size() == 6u, "first contact: VT pairs missed");
+    ref.detectFresh(twoLayers(0.4f));
+    expectSamePairs(first, ref, "first contact", 1u);
+
+    // Slow approach. The refresh waits until the sum exceeds 0.45 r, so the step at 0.60 r may still miss pairs.
+    HighMeshlet slow(twoLayers(1.04f), kTwoLayerFaces);
+    if (!slow.det) return;
+    const std::vector<float> gaps = {1.04f, 1.04f, 1.04f, 1.04f, 0.60f, 0.16f};
+    const std::vector<uint32_t> modes = {kModeF, kModeR, kModeR, kModeR, kModeR, kModeT};
+    for (size_t i = 0; i < gaps.size(); ++i) {
+        slow.detect(twoLayers(gaps[i]));
+        slow.expect(modes[i], static_cast<uint32_t>(i), "slow approach", i);
+        if (i < 4u) CHECKF(slow.state().budget == 0.0f, "slow approach step %zu: budget without motion", i);
+        if (i == 4u) CHECK(std::fabs(slow.state().budget - 0.44f * r) < 1e-3f * r, "slow approach: wrong budget");
+    }
+    ref.detectFresh(twoLayers(0.16f));
+    CHECK(slow.vt.size() == 6u, "slow approach: VT pairs missed after the refresh");
+    expectSamePairs(slow, ref, "slow approach", 5u);
+}
+
+// Folds inside one 1-ring, where graph neighbors cannot supply the face. Reuse must find it in the crease table.
+void testMeshletHighCreaseReuse() {
+    std::printf("[test] CUDA meshlet-knn high recall: 1-ring creases on reuse\n");
+    struct Case { const char* name; std::vector<float> pos; std::vector<uint32_t> faces; uint32_t vertex; size_t ee; };
+    const std::vector<Case> cases = {
+        {"hinge", {0, 0, 0, 0.01f, 0, 0, 0, 0.01f, 0, 0, 0, 0.0027f}, {0, 1, 2, 2, 1, 3}, 3u, 2u},
+        // Faces 0 and 2 share only vertex 2.
+        {"fan", {0, 0, 0, 0.007f, 0, 0, 0.007f, 0.007f, 0, 0.007f, 0.007f, 0.007f, 0, 0, 0.0027f},
+         {0, 1, 2, 2, 1, 3, 2, 3, 4}, 4u, 3u},
+    };
+    for (const Case& c : cases) {
+        HighMeshlet det(c.pos, c.faces), ref(c.pos, c.faces);
+        if (!det.det || !ref.det) return;
+        det.detect(c.pos);
+        CHECKF(det.vt.empty() && det.ee.empty(), "%s: contacts before the fold", c.name);
+        std::vector<float> folded = c.pos;
+        folded[c.vertex * 3u + 2u] = 0.0001f;
+        ref.detectFresh(folded);
+        CHECKF(ref.vt.size() == 2u && ref.ee.size() == c.ee, "%s: discovery found %zu VT and %zu EE pairs",
+               c.name, ref.vt.size(), ref.ee.size());
+        for (uint32_t i = 1u; i <= 5u; ++i) {
+            det.detect(folded);
+            det.expect(kModeR, i, c.name, i);
+            expectSamePairs(det, ref, c.name, i);
+        }
+    }
+}
+
+// The displacement extrema are reduced per 256-thread block. Padding and virtual samples must not take part.
+void testMeshletHighMotionReduction() {
+    std::printf("[test] CUDA meshlet-knn high recall: motion reduction across blocks\n");
+    const float r = kHighRadius;
+    for (const uint32_t n : {255u, 256u, 257u}) {
+        std::vector<float> rest;
+        std::vector<uint32_t> faces;
+        for (uint32_t i = 0u; i < n; ++i) {
+            rest.insert(rest.end(), {static_cast<float>(i) * 0.05f, static_cast<float>(i % 2u) * 0.01f, 0.0f});
+            if (i + 2u < n) faces.insert(faces.end(), {i, i + 1u, i + 2u});
+        }
+        HighMeshlet det(rest, faces);
+        if (!det.det) return;
+        det.detect(rest);
+        CHECKF(det.state().virtuals > 0u, "n=%u: expected virtual samples", n);
+        std::vector<float> pos = rest;
+        for (uint32_t step = 1u; step <= 4u; ++step) {
+            const uint32_t axis = (step - 1u) % 3u;
+            const float d = (step % 2u ? 0.15f : -0.15f) * r;
+            for (uint32_t i = 0u; i < n; ++i) pos[i * 3u + axis] += d;
+            det.detect(pos);
+            det.expect(kModeR, step, "translation", step);
+            CHECKF(det.state().budget < 1e-3f * r, "n=%u step %u: translation added %g to the budget",
+                   n, step, det.state().budget);
+        }
+        // One vertex moves against all others: 0.25 r each, 0.50 r relative.
+        for (const uint32_t odd : {0u, n / 2u, n - 1u}) {
+            fcd_reset(det.det);
+            det.detect(rest);
+            pos = rest;
+            for (uint32_t i = 0u; i < n; ++i) pos[i * 3u + 1u] += (i == odd ? -0.25f : 0.25f) * r;
+            det.detect(pos);
+            det.expect(kModeT, 1u, "opposite vertex", odd);
+        }
+    }
+}
+
+void testMeshletHighRadiusAndNonFinite() {
+    std::printf("[test] CUDA meshlet-knn high recall: radius change and non-finite recovery\n");
+    const float r = kHighRadius, wider = std::nextafterf(r, 1.0f);
+    CHECK(r * r != wider * wider, "the radii must differ on the device");
+    HighMeshlet det(twoLayers(0.9f), kTwoLayerFaces), ref(twoLayers(0.9f), kTwoLayerFaces);
+    if (!det.det || !ref.det) return;
+    det.detect(twoLayers(0.9f));
+    det.detect(twoLayers(1.1f));
+    det.expect(kModeR, 1u, "radius", 1u);
+    CHECK(std::fabs(det.state().budget - 0.2f * r) < 1e-3f * r, "radius: motion missing from the budget");
+    det.detect(twoLayers(1.1f), wider);
+    det.expect(kModeF, 0u, "radius", 2u);
+    det.detect(twoLayers(1.1f), wider);
+    det.expect(kModeR, 1u, "radius", 3u);
+    det.detect(twoLayers(1.1f));
+    det.expect(kModeF, 0u, "radius", 4u);
+
+    fcd_reset(det.det);
+    for (const float gap : {0.90f, 1.32f, 0.90f}) det.detect(twoLayers(gap));
+    det.expect(kModeT, 2u, "non-finite", 2u);
+    std::vector<float> bad = twoLayers(0.9f);
+    bad[4u * 3u + 1u] = std::nanf("");
+    det.detect(bad);
+    det.expect(kModeF, 0u, "non-finite", 3u);
+    for (const auto& p : det.vt) CHECK(p.first != 4u && p.second != 1u, "non-finite: pair with the bad vertex");
+    ref.detectFresh(twoLayers(0.9f));
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        det.detect(twoLayers(0.9f));
+        // The step after the bad frame still sees it as the previous position.
+        det.expect(i == 0u ? kModeF : kModeR, i, "non-finite", 4u + i);
+        expectSamePairs(det, ref, "non-finite", 4u + i);
+    }
+}
+
+// Three edges of different reordered positions and thread blocks scatter to one hint slot of edge (0, 1).
+// The lowest original ID must win, whatever the order in which they run.
+void testMeshletHighReverseHints() {
+    if (kBothSides) return;  // each edge keeps its lower partners itself, so reuse does not send these hints
+    std::printf("[test] CUDA meshlet-knn high recall: deterministic reverse hints\n");
+    const float r = kHighRadius;
+    constexpr uint32_t count = 44u, last = 3u * (count - 1u);
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const bool stacked = i < 2u || i == count - 1u;
+        const float x = stacked ? 0.0f : 0.1f * static_cast<float>(i);
+        const float z = i == 1u ? 0.60f * r : (i == count - 1u ? -0.70f * r : 0.0f);
+        pos.insert(pos.end(), {x, 0, z, x + 0.003f, 0, z, x, 0.003f, z});
+        faces.insert(faces.end(), {3u * i, 3u * i + 1u, 3u * i + 2u});
+    }
+    pos[4u * 3u + 2u] = 1.30f * r;  // vertex 4 does not reach face 0
+    HighMeshlet det(pos, faces);
+    if (!det.det) return;
+    const uint32_t target = det.edge(0u, 1u);
+    // (4, 5) sees face 0 from its second endpoint only, (3, 5) and (last, last + 1) from their first.
+    const uint32_t winner = det.edge(4u, 5u), sibling = det.edge(3u, 5u), remote = det.edge(last, last + 1u);
+    uint32_t hints[4] = {}, reWinner = 0u, reSibling = 0u, reRemote = 0u, unused = 0u;
+    det.detect(pos);
+    CHECK(fcd_test_meshlet_reverse_hints(det.det, winner, -2, hints, &reWinner) == 0 &&
+          fcd_test_meshlet_reverse_hints(det.det, sibling, -2, hints, &reSibling) == 0 &&
+          fcd_test_meshlet_reverse_hints(det.det, remote, -2, hints, &reRemote) == 0, "hint hook failed");
+    CHECKF(((winner + 1u) & 3u) == (sibling & 3u) && (sibling & 3u) == (remote & 3u), "edges %u, %u, %u do not compete",
+           winner, sibling, remote);
+    CHECKF(winner < sibling && sibling < remote && reSibling < reWinner && reWinner / 128u != reRemote / 128u,
+           "unexpected edge order: %u, %u, %u", reWinner, reSibling, reRemote);
+
+    std::vector<uint32_t> expected = {det.edge(3u, 4u), winner, det.edge(last + 1u, last + 2u), UINT32_MAX};
+    std::sort(expected.begin(), expected.end());
+    fcd_reset(det.det);
+    for (uint32_t step = 0u; step < 8u; ++step) {
+        det.detect(pos);
+        det.expect(step % 6u ? kModeR : kModeF, step % 6u, "reverse hints", step);
+        CHECK(fcd_test_meshlet_reverse_hints(det.det, target, -2, hints, &unused) == 0, "hint hook failed");
+        std::vector<uint32_t> got(hints, hints + 4);
+        std::sort(got.begin(), got.end());
+        CHECKF(got == expected, "step %u: hints %u %u %u %u", step, hints[0], hints[1], hints[2], hints[3]);
+    }
+
+    // With one hint as the only history, the step must recover that pair. With none, it finds nothing.
+    for (int32_t keep = -1; keep < 4; ++keep) {
+        fcd_reset(det.det);
+        det.detect(pos);
+        CHECK(fcd_test_meshlet_reverse_hints(det.det, target, keep, hints, &unused) == 0, "hint hook failed");
+        det.detect(pos);
+        det.expect(kModeR, 1u, "single hint", 1u);
+        const uint32_t hint = keep >= 0 ? hints[keep] : UINT32_MAX;
+        if (hint < det.ne) {
+            CHECKF(std::count(det.ee.begin(), det.ee.end(), std::make_pair(target, hint)) == 1,
+                   "hint slot %d: pair (%u, %u) missed", keep, target, hint);
+        } else {
+            CHECKF(det.ee.empty(), "hint slot %d: %zu EE pairs without history", keep, det.ee.size());
+        }
+    }
+
+    // Triangle 2 has triangle 1 in its first VT slot and triangle 0 in its second. Both scatter on every step.
+    pos.clear();
+    for (const float z : {0.0f, 1.10f * r, 0.60f * r}) pos.insert(pos.end(), {0, 0, z, 0.003f, 0, z, 0, 0.003f, z});
+    faces.resize(9u);
+    HighMeshlet second(pos, faces);
+    if (!second.det) return;
+    for (uint32_t step = 0u; step < 4u; ++step) {
+        second.detect(pos);
+        CHECK(fcd_test_meshlet_reverse_hints(second.det, second.edge(0u, 1u), -2, hints, &unused) == 0, "hint hook failed");
+        CHECKF(std::count(hints, hints + 4, second.edge(6u, 7u)) == 1, "second VT slot sent no hint at step %u", step);
+    }
+
+    if (kMeshletSlots != 8u) return;
+    // Four nearer faces push face 0 into the upper half of the VT slots, which must scatter as well.
+    constexpr float wide = 0.010f;
+    const float heights[6] = {0.0f, 0.0105f, 0.0110f, 0.0115f, 0.0120f, 0.0065f};
+    pos.clear();
+    for (const float z : heights) pos.insert(pos.end(), {0, 0, z, 0.003f, 0, z, 0, 0.003f, z});
+    faces.clear();
+    for (uint32_t v = 0u; v < 18u; ++v) faces.push_back(v);
+    HighMeshlet upper(pos, faces, wide);
+    if (!upper.det) return;
+    const uint32_t low = upper.edge(0u, 1u), high = upper.edge(15u, 16u);
+    for (uint32_t step = 0u; step < 2u; ++step) {
+        fcd_reset(upper.det);
+        for (uint32_t i = 0u; i <= step; ++i) upper.detect(pos, wide);
+        CHECK(fcd_test_meshlet_reverse_hints(upper.det, low, -2, hints, &unused) == 0, "hint hook failed");
+        const int32_t slot = static_cast<int32_t>(std::find(hints, hints + 4, high) - hints);
+        CHECKF(slot < 4, "upper VT slot sent no hint at step %u", step);
+        if (slot == 4) continue;
+        CHECK(fcd_test_meshlet_reverse_hints(upper.det, low, slot, hints, &unused) == 0, "hint hook failed");
+        upper.detect(pos, wide);
+        CHECKF(std::count(upper.ee.begin(), upper.ee.end(), std::make_pair(low, high)) == 1,
+               "upper VT slot: hinted pair missed after step %u", step);
+    }
+}
+
+// Internal parity graphs with changing position pointers, and a user graph that captures both parities.
+void testMeshletHighGraphReplay() {
+    std::printf("[test] CUDA meshlet-knn high recall: internal and user CUDA Graph replay\n");
+    std::vector<std::vector<float>> poses;
+    for (const float gap : kReversalGaps) poses.push_back(twoLayers(gap));
+    HighMeshlet det(poses[0], kTwoLayerFaces), ref(poses[0], kTwoLayerFaces);
+    if (!det.det || !ref.det) return;
+    DeviceDetectBuffers a, b;
+    cudaStream_t stream = nullptr;
+    const bool ready = a.alloc(poses[0], det.vtCap, det.eeCap) && b.alloc(poses[0], det.vtCap, det.eeCap) &&
+                       cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess;
+    CHECK(ready, "graph replay buffers failed");
+    if (!ready) return;
+    const size_t bytes = poses[0].size() * sizeof(float);
+    auto upload = [&](float* d_pos, const std::vector<float>& pos) {
+        CHECK(cudaMemcpy(d_pos, pos.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess, "pose upload failed");
+    };
+    auto compare = [&](const DeviceDetectBuffers& out, const char* name, size_t step) {
+        det.read(out);
+        ref.detect(poses[step]);
+        expectSamePairs(det, ref, name, step);
+    };
+
+    // Each parity runs twice per pointer, then switches: the replay must patch the gather node.
+    fcd_reset(det.det);
+    for (size_t i = 0; i < poses.size(); ++i) {
+        float* d_pos = (i / 2u) % 2u ? b.d_pos : a.d_pos;
+        upload(d_pos, poses[i]);
+        upload(d_pos == a.d_pos ? b.d_pos : a.d_pos, twoLayers(3.0f));
+        det.encode(a, d_pos, stream);
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "internal graph sync failed");
+        compare(a, "internal graph", i);
+        det.expect(kReversalModes[i], static_cast<uint32_t>(i % 6u), "internal graph", i);
+    }
+
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    fcd_reset(det.det);
+    CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess, "begin capture failed");
+    det.encode(a, a.d_pos, stream);
+    det.encode(b, b.d_pos, stream);
+    CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess && graph, "end capture failed");
+    if (graph) CHECK(instantiateGraph(&exec, graph) == cudaSuccess && exec, "instantiate failed");
+    if (exec) {
+        for (int pass = 0; pass < 2; ++pass) {
+            fcd_reset(det.det);
+            fcd_reset(ref.det);
+            for (size_t i = 0; i + 1u < poses.size(); i += 2u) {
+                upload(a.d_pos, poses[i]);
+                upload(b.d_pos, poses[i + 1u]);
+                CHECK(cudaGraphLaunch(exec, stream) == cudaSuccess, "graph launch failed");
+                CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "graph sync failed");
+                compare(a, "user graph", i);
+                compare(b, "user graph", i + 1u);
+                det.expect(kReversalModes[i + 1u], static_cast<uint32_t>((i + 1u) % 6u), "user graph", i + 1u);
+            }
+        }
+        cudaGraphExecDestroy(exec);
+    }
+    if (graph) cudaGraphDestroy(graph);
+    cudaStreamDestroy(stream);
+}
+
+void testMeshletHigh() {
+    testMeshletHighVtRefreshSchedule();
+    testMeshletHighCreaseReuse();
+    testMeshletHighMotionReduction();
+    testMeshletHighRadiusAndNonFinite();
+    testMeshletHighReverseHints();
+    testMeshletHighGraphReplay();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2742,12 +3197,18 @@ int main(int argc, char** argv) {
         return 77;
     }
 
+    if (argc == 2 && std::strcmp(argv[1], "--meshlet-high-only") == 0) {
+        testMeshletHigh();
+        std::printf("%d check(s) failed\n", g_failures);
+        return g_failures ? 1 : 0;
+    }
     testMeshletSpatialDiscovery();
     testMeshletSpatialDenseEmission();
 #ifdef FCD_EE_BOTH_SIDES
     testMeshletSpatialReverseOwners();
 #endif
     if (argc == 2 && std::strcmp(argv[1], "--meshlet-spatial-only") == 0) return g_failures ? 1 : 0;
+    testMeshletHigh();
     testCudaGraphCaptureAllBackends();
     testCudaGraphAfterSetBackendAndRebuildGuard();
     testMeshletQueryRadiusIncreaseAndCapture();
