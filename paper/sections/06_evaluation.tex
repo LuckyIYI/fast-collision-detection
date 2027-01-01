@@ -17,6 +17,7 @@ A high score can therefore coexist with a miss at the current step.
 
 \paragraph{Timing \& provenance.}
 For the maintainer-verified Metal and CUDA scoreboard comparisons in Table~\ref{tab:pareto}, we discard the first five steps per scene, take the median of three run means in GPU ms/step, and sum the 13 medians (CUDA \code{--device-only} uses resident input frames).
+All reported Metal and CUDA \STNCMeshlet{} \code{s=6, high} measurements, including the M5/T4 row and the appendix results, predate the relative VT budget of Eq.~\eqref{eq:relative-vt}.
 Every other table is a contributor measurement on the GPU its caption or text names, and we compare times only on the same GPU; solver frame times are measured separately in the closed-loop experiments.
 All detectors, benchmark scenes, frozen oracle, scorer, baseline harnesses, recorded pair outputs, and figure/table scripts are released as open source.
 
@@ -299,7 +300,7 @@ At $W=1{,}024$, per-world-refit Warp Mesh BVH flatlines at $41.84$\,ms ($24.5\te
 Directed \STNCMeshlet{} + mask peaks at $1.81\text{M}$ world-steps/s at $W=256$ ($0.141$\,ms) and runs in $0.605$\,ms at $W=1{,}024$ ($1.69\text{M}$ world-steps/s)---$2.0\times$ faster than packed single-refit Warp Mesh BVH, $9.6\times$ faster than batched Warp HashGrid, and $69.1\times$ faster than per-world-refit Warp Mesh BVH, while returning Top-4 instead of Top-1 pairs; unmasked stateless \code{directed-bvh8} ($0.673$\,ms) is $1.85\times$ faster than unmasked packed Warp Mesh BVH.
 
 \emph{Matched Top-1 and denser targets.}
-With a dedicated nearest-face encoder with no atomic output compaction (\code{fcd\_cuda\_encode\_directed\_vt\_nearest}), masked \code{directed-bvh8} Top-1 drops to $0.566$\,ms ($1.81\text{M}$ world-steps/s, $2.12\times$ faster than packed Warp Mesh BVH at $1.202$\,ms in this Top-1 sweep; $0.586$\,ms unmasked) and \code{directed-meshlet} Top-1 runs in $0.588$\,ms ($1.74\text{M}$ world-steps/s, peaking at $1.88\text{M}$ at $W=256$).
+With a dedicated nearest-face encoder with no atomic output compaction (\code{fcd\_cuda\_\allowbreak encode\_\allowbreak directed\_\allowbreak vt\_\allowbreak nearest}), masked \code{directed-bvh8} Top-1 drops to $0.566$\,ms ($1.81\text{M}$ world-steps/s, $2.12\times$ faster than packed Warp Mesh BVH at $1.202$\,ms in this Top-1 sweep; $0.586$\,ms unmasked) and \code{directed-meshlet} Top-1 runs in $0.588$\,ms ($1.74\text{M}$ world-steps/s, peaking at $1.88\text{M}$ at $W=256$).
 On a denser $128\times 128$ target ($32{,}258$ triangles; $33.0\text{M}$ triangles at $W=1{,}024$), per-step refit dominates Warp's packed \code{wp.Mesh} ($7.380$\,ms masked; $31.347$\,ms for HashGrid), widening the Top-1 gap to $3.45\times$ for exact \code{directed-bvh8} ($2.140$\,ms, $478.5\text{k}$ world-steps/s) and $4.69\times$ for \code{directed-meshlet} ($1.573$\,ms, $651.0\text{k}$ world-steps/s; $19.9\times$ vs.\ HashGrid), while both achieve $100.00\%$ per-probe recall over one six-step cycle at $W \in \{1, 32\}$.
 
 \emph{Metal parity on Apple Silicon.}

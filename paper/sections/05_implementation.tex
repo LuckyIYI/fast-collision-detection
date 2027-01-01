@@ -17,18 +17,40 @@ Table~\ref{tab:pareto}'s \code{fast, s=6} row predates these changes.
 
 \paragraph{\STNCMeshlet{} (code backend \code{meshlet-knn}).}
 This backend groups primitives into spatially coherent $\le 32\text{F}/\le 32\text{V}$ meshlets (\code{MeshletKnn.metal}, \code{meshlet\_knn.cu}, \code{meshlet\_knn\_warp.py}), following cluster-level GPU bounding hierarchies~\cite{benthin2023micropoly,barczak2024dgf}.
-On Metal and CUDA, it runs two-level FP16 \code{SuperBox32}/\allowbreak\code{MeshletBox32} broadphase discovery relative to a per-step FP32 origin every $s=6$ substeps (or on a $0.45r$ GPU CFL trigger), while Warp uses FP32 \code{wp.vec3} bounds; cached targets are rechecked on intermediate substeps.
-Compile-time specialization (\code{MS\_HIGH\_RECALL} in Metal; \code{template<bool>} in CUDA) keeps the default Tier-3 fast path (\code{s=6}) free of extra topology allocations and register overhead, while the Tier-2 preset (\code{s=6, high}) enables continuous reuse-step reverse-hint scatter (including empty-edge scatter from higher-ID layers), split-SoA 8-neighbor edge Graph-JFA (hot 4-wing and cold 4-neighbor arrays), rotating endpoint VT face slots $\{2,3\}$, and 1-ring opposite-crease seeds.
+Metal and CUDA use two levels of FP16 boxes (\code{SuperBox32}/\allowbreak\code{MeshletBox32}) relative to a per-step FP32 origin, while Warp uses FP32 \code{wp.vec3} bounds.
+Full discovery runs every $s=6$ substeps or earlier if a vertex moves more than $0.45r$ from its previous position or its position at the last full discovery.
+Compile-time specialization (\code{MS\_HIGH\_RECALL} in Metal, \code{template<bool>} in CUDA) keeps the extra topology of the Tier-2 preset (\code{s=6, high}) off the default Tier-3 path (\code{s=6}).
 Both presets compute EE distances in relative coordinates ($\mathbf{r} = \mathbf{p}_1 - \mathbf{p}_2$) with a cross-product fallback when $ae - b^2$ degenerates on near-parallel segments~\cite{lumelsky1985segments,ericson2004rtcd}.
-An opt-in direct-edge spatial mode stays disabled by default, so \code{s=6} and \code{s=6, high} allocate no edge-hierarchy buffers or extra kernels. Its flags are \code{meshlet\allowbreak Spatial\allowbreak Discovery} on Metal, \code{meshlet\_\allowbreak high\_\allowbreak recall=2} on CUDA, \code{spatial\_\allowbreak discovery=\allowbreak True} in Warp and \code{--meshlet-spatial} in the benchmark.
+
+The \code{high} preset accumulates the relative motion bound $D_t$ of Eq.~\eqref{eq:relative-vt} between spatial VT searches.
+On Metal and CUDA a single workgroup finalizes the sum $B$ after gathering positions.
+If $B>0.45r$ between full discoveries, a VT-only refresh rebuilds the boxes and VT lists and clears $B$.
+EE reuse reads the fresh lists that same step. The EE discovery age advances normally and the absolute CFL anchors (\code{prevPos4}) stay fixed.
+Even a one-ULP change in the query radius or its square forces full discovery, resetting the age, anchors and budget.
+
+On VT reuse with $B>0$, \code{high} probes up to eight nonincident 1-ring faces per real vertex even with an empty cache, accepting local pairs only below $2.4$\,mm.
+The native \code{reord\_vert\_crease8} table stores opposite-edge wings first, then other faces sharing a neighbor from the full edge ring.
+Each virtual sample reads the first four cached VT faces from each endpoint.
+EE reuse reads all four VT slots per endpoint and sample at $K=4$ and both four-slot blocks at $K=8$.
+Native edge Graph-JFA stores four wings separately from four additional neighbors.
+All $K$ VT slots can seed forward EE proposals. On every discovery and reuse step, even queries with empty EE caches scatter reverse hints from physical VT slots 0--1 at $K=4$ and 0--1, 4--5 at $K=8$.
+The smallest original edge ID wins each contested hint slot deterministically.
+
+On EE discovery steps, Metal and CUDA \code{high} retain VT-derived proposals and reserve direct spatial edge traversal for opt-in Spatial Meshlet.
+Warp \code{high} additionally traverses triangle boxes for each query edge $q$, pruning nodes whose maximum original edge ID is at most $q$.
+The two regular presets use no edge-hierarchy buffers or edge-tree kernels.
+Spatial Meshlet is enabled by \code{meshlet\allowbreak Spatial\allowbreak Discovery} on Metal, \code{meshlet\_\allowbreak high\_\allowbreak recall=2} on CUDA, \code{spatial\_\allowbreak discovery=\allowbreak True} in Warp and \code{--meshlet-spatial} in the benchmark.
 When enabled at $K \in \{4, 8\}$, setup orders edges spatially by rest-pose midpoints (\code{meshlet\_\allowbreak build.cpp}) while keeping caller IDs for output and canonical ownership, and discovery substeps refit conservative two-level edge bounding boxes ($16$-edge leaves and $256$-edge super-blocks on Metal and CUDA; $8$- or $16$-edge leaves within $256$-edge super-blocks on Warp, with $8$-block parent groups at $\ge 128$ blocks) annotated with each node's maximum original edge ID.
-Direct EE spatial discovery then runs alongside VT discovery, pruning blocks and leaves by both the tightening Top-$K$ distance bound and canonical ownership ($\max\text{ID} > q$) while re-evaluating nearly touching segments from their nearer endpoints; intermediate reuse substeps add an $r/8$ anchor-relative displacement refresh trigger alongside the $0.45r$ absolute motion checks and resolve concurrent reverse-hint writes deterministically to the minimum query index, achieving Tier~1 ($100.0\%$ VT and EE critical and Top-$K$ recall, \code{Invalid == 0}, and zero single-frame misses across all 13 scored scenes of Suite~v3, Section~\ref{sec:eval}) on Metal, CUDA, and Warp at $K \in \{4, 8\}$.
+Direct EE discovery prunes blocks and leaves by the tightening Top-$K$ distance bound and canonical ownership ($\max\text{ID} > q$), re-evaluating nearly touching segments from their nearer endpoints.
+Spatial Meshlet adds an $r/8$ anchor-relative refresh trigger alongside the $0.45r$ absolute motion checks and resolves reverse-hint conflicts by minimum query index on reuse.
+It achieves Tier~1 on the 13 scored scenes of Suite~v3 on Metal, CUDA and Warp at $K \in \{4,8\}$ (Section~\ref{sec:eval}).
 
 \paragraph{Regime choice across \STNC{} instantiations.}
 The three variants target complementary regimes evaluated in Section~\ref{sec:eval}.
 \STNCHash{} (\code{hash s=2}) provides stronger per-step local surface coverage under dense $r > h$ multi-layer cloth folding via its stride-two rotating face hash and $K-1$ best-first wing expansion (Corollary~\ref{cor:frontier}): at $K=8$ it penetrates in $0/12$ Newton VBD \emph{fine crumple} runs vs.\ $5/12$--$10/12$ for \STNCMeshlet{} (Table~\ref{tab:vbd-closedloop}).
-\STNCMeshlet{} (\code{s=6} and \code{s=6, high}) maximizes throughput on large coherent meshes ($1.538$\,ms vs.\ $2.248$--$3.044$\,ms for \STNCHash{} and $5.456$\,ms for exact \code{bvh8} at 512K vertices on RTX~3090, Table~\ref{tab:scale}) and in multi-world batching (Section~\ref{sec:kscaling}) through 32-lane FP16 cluster culling.
-Opt-in Spatial Meshlet closes the VT-derived EE blind spots (mid-edge crossings lacking endpoint VT seeds and slow opposing folds below the $0.45r$ per-vertex CFL gate) when Tier-1 single-frame exactness is required without full eight-way BVH8 tree traversal.
+With 32-lane FP16 cluster culling, \STNCMeshlet{} is fastest on large coherent meshes (default \code{s=6} at $1.538$\,ms vs.\ $2.248$--$3.044$\,ms for \STNCHash{} and $5.456$\,ms for exact \code{bvh8} at 512K vertices on RTX~3090, Table~\ref{tab:scale}) and supports multi-world batching (Section~\ref{sec:kscaling}).
+Opt-in Spatial Meshlet catches the slow opposing fold that evades the default \code{s=6} preset's $0.45r$ per-vertex gate (Section~\ref{sec:conclusion}). Its direct search covers mid-edge crossings without endpoint VT seeds on discovery steps.
+For a single-frame Tier~1 target, spatial discovery every substep (e.g., stride one in Warp) or exact BVH8 provides exhaustive Top-$K$ search.
 
 \begin{table*}[t]
   \centering
@@ -41,12 +63,13 @@ Opt-in Spatial Meshlet closes the VT-derived EE blind spots (mid-edge crossings 
     \textbf{Component} & \textbf{Variant / Backend} & \textbf{Mechanism} & \textbf{Key Effect} \\
     \midrule
     \multicolumn{4}{@{}l}{\emph{Sampling \& Propagation Operators}} \\
-    Temporal reuse & Both & Ping-pong Top-4 caches & Rechecks persistent hits (Lemma~\ref{lem:persistence}) \\
-    Graph-JFA & Both & Rest-mesh cache sampling (Meshlet: 4-nbr reuse, 8-nbr \code{-hi}) & Shares nearby discoveries \\
+    Temporal reuse & Both & Ping-pong Top-$K$ caches & Rechecks persistent hits (Lemma~\ref{lem:persistence}) \\
+    Graph-JFA & Both & Rest-mesh sampling, 4 faces per virtual sample endpoint in \code{-hi} & Shares nearby discoveries \\
+    Crease probes & \STNCMeshlet{} (\code{-hi}) & Up to 8 nonincident 1-ring faces per vertex, $d<2.4$\,mm & Seeds folds even with an empty cache \\
     Face hash & \STNCHash{} & Eight slots per bucket, reservoir sampling on overflow & Bounds storage per bucket \\
-    VT-derived EE & Both & Proposes edges from endpoint/sample VT faces & Avoids an edge hash/tree in default \& \code{-hi} \\
+    VT-derived EE & Both & Proposes edges from endpoint and sample VT lists & Fresh VT seeds EE immediately in \code{-hi} \\
     Wing frontier & Both & Best-first 3-step (\STNCHash{}); single round (\STNCMeshlet{}) & Refines nearby EE candidates (Cor.~\ref{cor:frontier}) \\
-    Reverse hints & Both & 4-slot buffers (Meshlet: disc.$\to$reuse, every step in \code{-hi}) & Offers discoveries to other queries \\
+    Reverse hints & Both & 4-slot buffers, scatter every step in Meshlet \code{-hi} & Minimum original edge ID wins in \code{-hi} \\
     FP16 meshlets & \STNCMeshlet{} & Two levels of bounding boxes & Amortizes spatial search over substeps \\
     Direct-edge boxes & \STNCMeshlet{} (\code{spatial}, opt-in) & 16/256-edge boxes, $r/8$ rel.\ CFL, min-ID hints & Tier-1 VT \& EE recall at $K \in \{4,8\}$ \\
     \midrule
@@ -54,6 +77,7 @@ Opt-in Spatial Meshlet closes the VT-derived EE blind spots (mid-edge crossings 
     Cooperative Top-4 & CUDA \STNCHash{} & Four lanes per query with XOR-shuffle merge & Shares candidate tests across lanes \\
     Long-edge pass & CUDA \& Metal \STNCHash{} & Separate queue for edges longer than $2r$ & Isolates variable-length scans \\
     CFL gate & Metal \& CUDA & Device-side displacement check & Can trigger an early refresh \\
+    Relative VT budget & \STNCMeshlet{} (\code{-hi}) & $\sum D_t>0.45r$ triggers VT-only refresh & Keeps EE schedule and CFL anchors \\
     Packed geometry \& 1-ring & \STNCHash{} & 48\,B \code{StFaceGeo}, 32\,B \code{StEdgeGeo}, 16\,B \code{int16} delta 1-ring & CUDA: on-demand \code{\_\_ldg}; Metal: hoisted regs \\
     \bottomrule
   \end{tabular}}

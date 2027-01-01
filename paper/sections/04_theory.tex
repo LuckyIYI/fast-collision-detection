@@ -132,24 +132,24 @@ exclusions.
 On folded or nonconvex sheets, separate components of a distance
 sublevel set may each need a seed.
 
-\STNCMeshlet{} has no best-first loop. Its cluster hierarchy, searched
-every $s=6$ substeps or on a CFL trigger, discovers VT targets, and EE
-candidates derive from them. Between discoveries, an EE query rechecks
-its own entries and pending reverse hints, tests the three edges of
-every triangle cached by its endpoints and, on long edges, by interior
-samples, and pulls entries cached by adjacent query edges. It then
+\STNCMeshlet{} has no best-first loop. On Metal and CUDA, the default
+and \code{high} presets derive EE proposals from VT lists and run full
+discovery every $s=6$ substeps or on an absolute CFL trigger.
+Between full discoveries, an EE query rechecks its cache and reverse
+hints, tests edges of faces found by its endpoints and interior
+samples, and pulls entries from adjacent query edges. It then
 tests the wings of a snapshot of its closest entry and one rotating
 entry, or of all entries on sampled edges, without expanding the wings
 it finds. The default preset runs this round only when the closest
 cached edge lies within about $0.85r$ or the edge is sampled. The
-\code{high} preset adds reverse hints on every substep and rotates
-over eight adjacent query edges; the opt-in spatial preset instead
-discovers edges directly in a two-level edge hierarchy. Discovery
-substeps apply the same incidence rule and single wing round to the
-fresh VT lists, with a 2-ring fallback while slots remain open. VT
-reuse takes the leading targets of neighboring vertices and checks the
-nearby faces listed in \code{faceAdj4} (edge-adjacent first, then
-two-hop) of each surviving cached triangle once.
+\code{high} preset scatters reverse hints every substep and rotates
+over eight adjacent query edges. Full discovery applies the same
+incidence rule and single wing round to the fresh VT lists, with a
+2-ring fallback while slots remain open. VT reuse samples neighboring
+caches and visits \code{faceAdj4} once per surviving face. In
+\code{high}, real vertices also probe up to eight nonincident 1-ring
+faces and virtual samples read four VT slots per endpoint
+(Section~\ref{sec:impl}).
 
 These rules avoid chains of dependent wing loads but do not meet the
 corollary's conditions. Wing reach grows by at most one hop per
@@ -167,6 +167,28 @@ triangle contains the target edge. Consistent with this, default
 on \emph{12K Irregular Sleeve}, against $64.8\%$ for \STNCHash{}
 \code{fast, s=6} and $77.6\%$ at \code{s=2}
 (Section~\ref{sec:ablation}, Figure~\ref{fig:contact-audit}).
+
+\paragraph{Relative motion between VT searches.}
+The \STNCMeshlet{} \code{s=6, high} preset can also refresh VT alone.
+For real-vertex displacements $\mathbf{u}_i$ at substep $t$, define the
+query-independent scalar
+\begin{equation}
+  D_t = \min\!\bigl(2\max_i \lVert\mathbf{u}_i\rVert_2,\,
+  \lVert\max_i\mathbf{u}_i-\min_i\mathbf{u}_i\rVert_2\bigr),
+  \label{eq:relative-vt}
+\end{equation}
+with componentwise extrema in the second term. Point displacements
+at fixed barycentric coordinates lie in the convex hull of the
+$\mathbf{u}_i$. The two terms bound the hull's diameter by the
+diameter of a ball about zero and the diagonal of an axis-aligned box.
+Following a closest pair in both directions gives $|d_t-d_{t-1}|\le D_t$.
+In exact arithmetic, uniform translation contributes zero and
+reversals cannot cancel in $B=\sum_{j=\ell+1}^{t}D_j$ since the last
+spatial VT search $\ell$. At fixed $r$, if $d_\ell\ge r$ and
+$B\le0.45r$, then $d_t\ge r-B\ge0.55r>r/2$.
+Top-$K$ truncation and crease filtering can still hide in-radius
+targets, and VT-derived EE can lack seeds. Hence \code{high} remains
+approximate (Tier~2).
 
 \begin{figure*}[t]
   \centering
