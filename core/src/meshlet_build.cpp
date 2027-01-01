@@ -36,6 +36,7 @@ struct FcdCoreMeshletData {
     std::vector<uint32_t> meshletFaceReordVerts;
     std::vector<uint32_t> meshletFaceReordEdges;
     std::vector<uint32_t> clusterSpans;
+    // Regular high appends an equally sized crease table after the adjacency rows.
     std::vector<uint32_t> reordVertAdj8;
     std::vector<uint32_t> faceAdj4;
     std::vector<uint32_t> reordEdgeInfo;
@@ -45,6 +46,8 @@ struct FcdCoreMeshletData {
     std::vector<uint32_t> reordEdgeCrease4;
     std::vector<uint32_t> vertLocalMask;
     std::vector<uint32_t> virtSampleInfo;
+
+    size_t vertexTableWords() const { return static_cast<size_t>(std::max(1u, vertexCount)) * 8u; }
 };
 
 namespace {
@@ -152,6 +155,80 @@ static inline uint32_t ctz32(uint32_t x) {
     return n;
 }
 
+using VertexIncidentFaces = std::vector<std::vector<std::pair<uint32_t, uint32_t>>>;
+
+static void buildVertCrease8(
+    FcdCoreMeshletData& data, const uint32_t* edges, const uint32_t* compIds,
+    const std::vector<uint32_t>& origToReordV, const std::vector<uint32_t>& origToSlot,
+    const std::vector<std::vector<uint32_t>>& edgeOrigFaces,
+    const std::vector<std::vector<uint32_t>>& origVertEdges,
+    const VertexIncidentFaces& rvIncidentFaces
+) {
+    uint32_t* table = data.reordVertAdj8.data() + data.vertexTableWords();
+    auto face = [&](uint32_t slot) -> const uint32_t* {
+        return &data.meshletFaceReordVerts[static_cast<size_t>(slot) * 4u];
+    };
+    auto contains = [](const uint32_t* fv, uint32_t rv) {
+        return fv[0] == rv || fv[1] == rv || fv[2] == rv;
+    };
+    auto full = [&](uint32_t rv) { return table[static_cast<size_t>(rv) * 8u + 7u] != MS_INVALID_ID; };
+    auto append = [&](uint32_t rv, uint32_t slot) {
+        const uint32_t* fv = face(slot);
+        if (fv[3] >= data.faceCount || contains(fv, rv)) return;
+        // Partial explicit edge lists can disconnect a corner. Match faceComp's first-vertex rule.
+        if (compIds[data.reordToOrigV[rv]] != compIds[data.reordToOrigV[fv[0]]]) return;
+        uint32_t* row = table + static_cast<size_t>(rv) * 8u;
+        for (uint32_t j = 0u; j < 8u; ++j) {
+            if (row[j] == slot) return;
+            if (row[j] == MS_INVALID_ID) { row[j] = slot; return; }
+        }
+    };
+
+    // Opposite-edge wings take priority. Within each original edge use slot order,
+    // including all other incident faces on a non-manifold edge.
+    std::vector<uint32_t> slots;
+    for (uint32_t oe = 0u; oe < data.edgeCount; ++oe) {
+        const auto& incident = edgeOrigFaces[oe];
+        if (incident.size() < 2u) continue;
+        const size_t base = static_cast<size_t>(oe) * 2u;
+        const uint32_t p = origToReordV[edges[base]], q = origToReordV[edges[base + 1u]];
+        if (p == q) continue;
+        slots.clear();
+        for (uint32_t of : incident) {
+            const uint32_t slot = origToSlot[of];
+            if (slot >= data.slotCount) continue;
+            const uint32_t* fv = face(slot);
+            if (fv[3] < data.faceCount && contains(fv, p) && contains(fv, q)) slots.push_back(slot);
+        }
+        std::sort(slots.begin(), slots.end());
+        for (uint32_t src : slots) {
+            const uint32_t* fv = face(src);
+            const auto corner = std::find_if(fv, fv + 3, [p, q](uint32_t rv) { return rv != p && rv != q; });
+            if (corner == fv + 3) continue;
+            for (uint32_t dst : slots) {
+                if (full(*corner)) break;
+                if (dst != src) append(*corner, dst);
+            }
+        }
+    }
+
+    // Fill spare slots through the complete ring in original edge order. Each
+    // neighbor's incident list is already in slot order, even past neighbor eight.
+    for (uint32_t rv = 0u; rv < data.vertexCount; ++rv) {
+        const uint32_t ov = data.reordToOrigV[rv];
+        for (uint32_t oe : origVertEdges[ov]) {
+            if (full(rv)) break;
+            const size_t base = static_cast<size_t>(oe) * 2u;
+            const uint32_t nb = origToReordV[edges[base] == ov ? edges[base + 1u] : edges[base]];
+            if (nb == rv) continue;
+            for (const auto& [m, bit] : rvIncidentFaces[nb]) {
+                append(rv, MS_MAX_FACES_PER_MESHLET * m + ctz32(bit));
+                if (full(rv)) break;
+            }
+        }
+    }
+}
+
 static void packTop2Mask(
     const std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>>& mMap,
     uint32_t* out6
@@ -226,6 +303,7 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
         const uint32_t f = face_count;
         const uint32_t e = edge_count;
         const bool highRecall = (high_recall != 0);
+        const bool regularHigh = (high_recall == 1);
         const bool eeBothSides = (ee_both_sides != 0);
         const float maxClusterDiag = MS_CLUSTER_DIAG_MULT * query_radius;
 
@@ -456,7 +534,8 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
         }
 
         auto& reordVertAdj8 = out->reordVertAdj8;
-        reordVertAdj8.assign(static_cast<size_t>(std::max<uint32_t>(1u, v)) * 8u, MS_INVALID_ID);
+        const size_t words = out->vertexTableWords();
+        reordVertAdj8.assign(regularHigh ? 2u * words : words, MS_INVALID_ID);
         for (uint32_t rv = 0u; rv < v; ++rv) {
             const uint32_t ov = reordToOrigV[rv];
             for (uint32_t k = 0u; k < 8u; ++k) {
@@ -820,7 +899,7 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
             vertLocalMask[static_cast<size_t>(i) * 6u + 0u] = MS_INVALID_ID;
             vertLocalMask[static_cast<size_t>(i) * 6u + 1u] = MS_INVALID_ID;
         }
-        std::vector<std::vector<std::pair<uint32_t, uint32_t>>> rvIncidentFaces(v);
+        VertexIncidentFaces rvIncidentFaces(v);
         for (uint32_t m = 0u; m < mCount; ++m) {
             for (uint32_t fi = 0u; fi < meshletFaceCount[m]; ++fi) {
                 const size_t s4 = static_cast<size_t>(m * 32u + fi) * 4u;
@@ -832,6 +911,10 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
                 if (fvy != fvx) rvIncidentFaces[fvy].push_back({ m, bit });
                 if (fvz != fvx && fvz != fvy) rvIncidentFaces[fvz].push_back({ m, bit });
             }
+        }
+        if (regularHigh) {
+            buildVertCrease8(*out, edges, comp_ids, origToReordV, origToSlot,
+                             edgeOrigFaces, origVertEdges, rvIncidentFaces);
         }
         for (uint32_t rv = 0u; rv < v; ++rv) {
             std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> mMap;
@@ -917,6 +1000,9 @@ FcdCoreMeshletView fcd_core_meshlet_view(const FcdCoreMeshletData* data) {
     view.reord_edge_crease4       = vecDataOrNull(data->reordEdgeCrease4);
     view.vert_local_mask          = vecDataOrNull(data->vertLocalMask);
     view.virt_sample_info         = vecDataOrNull(data->virtSampleInfo);
+    const size_t words = data->vertexTableWords();
+    view.reord_vert_crease8       = data->reordVertAdj8.size() == 2u * words
+                                    ? data->reordVertAdj8.data() + words : nullptr;
     return view;
 }
 

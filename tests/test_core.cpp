@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -678,7 +679,7 @@ static void testMeshletBuild() {
     EXPECT_TRUE(mesh != nullptr);
     const FcdCoreMeshView mv = fcd_core_mesh_view(mesh);
 
-    for (int32_t hr : {0, 1}) {
+    for (int32_t hr : {0, 1, FCD_MESHLET_HIGH_RECALL_SPATIAL}) {
         FcdCoreMeshletData* md = fcd_core_meshlet_build(
             pos, mv.vertex_count, faces, mv.face_count, mv.edges, mv.edge_count,
             mv.face_edges, mv.vert_adj8, mv.edge_adj8, mv.comp_ids,
@@ -693,6 +694,8 @@ static void testMeshletBuild() {
         EXPECT_TRUE(v.virt_sample_info != nullptr);
         EXPECT_TRUE((v.reord_edge_adj_extra4 != nullptr) == (hr != 0));
         EXPECT_TRUE((v.reord_edge_crease4 != nullptr) == (hr != 0));
+        EXPECT_TRUE(v.high_recall == (hr != 0 ? 1u : 0u));
+        EXPECT_TRUE((v.reord_vert_crease8 != nullptr) == (hr == 1));
 
         // Every original vertex appears once in reord_to_orig_v
         std::vector<bool> seenV(8, false);
@@ -716,6 +719,7 @@ static void testMeshletBuild() {
     // Error-return & NULL-safety checks
     const FcdCoreMeshletView nullView = fcd_core_meshlet_view(nullptr);
     EXPECT_TRUE(nullView.meshlet_count == 0u && nullView.reord_to_orig_v == nullptr);
+    EXPECT_TRUE(nullView.reord_vert_crease8 == nullptr);
     EXPECT_TRUE(fcd_core_meshlet_build(pos, mv.vertex_count, faces, mv.face_count, mv.edges, mv.edge_count,
                                        mv.face_edges, mv.vert_adj8, mv.edge_adj8, mv.comp_ids,
                                        mv.avg_edge_len, 0.0f, 0, 0) == nullptr);
@@ -730,14 +734,20 @@ static void testMeshletBuild() {
                                        mv.face_edges, mv.vert_adj8, mv.edge_adj8, mv.comp_ids,
                                        mv.avg_edge_len, 0.0075f, 0, 0) == nullptr);
 
-    // Empty mesh builds cleanly without crashing
-    FcdCoreMeshletData* emptyMd = fcd_core_meshlet_build(
-        nullptr, 0, nullptr, 0, nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0.01f, 0.0075f, 0, 0
-    );
-    EXPECT_TRUE(emptyMd != nullptr);
-    const FcdCoreMeshletView ev = fcd_core_meshlet_view(emptyMd);
-    EXPECT_TRUE(ev.meshlet_count == 0u && ev.slot_count == 32u && ev.total_query_count == 0u);
-    fcd_core_meshlet_destroy(emptyMd);
+    // Empty regular-high meshes still own one sentinel row.
+    for (int32_t hr : {0, 1, FCD_MESHLET_HIGH_RECALL_SPATIAL}) {
+        FcdCoreMeshletData* emptyMd = fcd_core_meshlet_build(
+            nullptr, 0, nullptr, 0, nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0.01f, 0.0075f, hr, 0
+        );
+        EXPECT_TRUE(emptyMd != nullptr);
+        const FcdCoreMeshletView ev = fcd_core_meshlet_view(emptyMd);
+        EXPECT_TRUE(ev.meshlet_count == 0u && ev.slot_count == 32u && ev.total_query_count == 0u);
+        EXPECT_TRUE((ev.reord_vert_crease8 != nullptr) == (hr == 1));
+        if (ev.reord_vert_crease8) {
+            for (int j = 0; j < 8; ++j) EXPECT_TRUE(ev.reord_vert_crease8[j] == CORE_INVALID_ID);
+        }
+        fcd_core_meshlet_destroy(emptyMd);
+    }
 
     fcd_core_mesh_destroy(mesh);
 }
@@ -767,6 +777,152 @@ static void makeSheet(int n, bool shuffle, std::vector<float>& pos, std::vector<
             const uint32_t c = id[static_cast<size_t>((j + 1) * n + i)], d = id[static_cast<size_t>((j + 1) * n + i + 1)];
             faces.insert(faces.end(), { a, c, b, b, c, d });
         }
+    }
+}
+
+using CreaseRows = std::vector<std::vector<uint32_t>>;
+
+struct CreaseTable {
+    CreaseRows rows;  // Original vertex -> original face IDs, in priority order.
+    uint32_t slotCount = 0;
+    uint32_t maxUsedSlot = 0;
+    bool reordered = false;
+};
+
+// Validate the raw rows before mapping either index space back to the caller's IDs.
+static CreaseTable checkVertCrease8(const fcd::CollisionMesh& mesh) {
+    auto build = [&] {
+        return fcd_core_meshlet_build(
+            mesh.restPositions.data(), mesh.vertexCount, mesh.faces.data(), mesh.faceCount,
+            mesh.edges.data(), mesh.edgeCount, mesh.faceEdges.data(), mesh.vertAdj8.data(),
+            mesh.edgeAdj8.data(), mesh.compIds.data(), mesh.avgEdgeLen, 0.0075f, 1, 0
+        );
+    };
+    auto* first = build();
+    auto* second = build();
+    const auto v = fcd_core_meshlet_view(first);
+    const auto w = fcd_core_meshlet_view(second);
+    CreaseTable result;
+    result.rows.resize(mesh.vertexCount);
+    result.slotCount = v.slot_count;
+    EXPECT_TRUE(v.reord_vert_crease8 && w.reord_vert_crease8);
+    if (v.reord_vert_crease8 && w.reord_vert_crease8) {
+        EXPECT_TRUE(std::equal(v.reord_vert_crease8, v.reord_vert_crease8 + size_t(mesh.vertexCount) * 8,
+                               w.reord_vert_crease8));
+        for (uint32_t rv = 0; rv < mesh.vertexCount; ++rv) {
+            const uint32_t ov = v.reord_to_orig_v[rv];
+            result.reordered |= ov != rv;
+            auto& row = result.rows[ov];
+            bool ended = false;
+            for (uint32_t j = 0; j < 8; ++j) {
+                const uint32_t slot = v.reord_vert_crease8[size_t(rv) * 8 + j];
+                if (slot == CORE_INVALID_ID) { ended = true; continue; }
+                EXPECT_TRUE(!ended && slot < v.slot_count);
+                if (slot >= v.slot_count) continue;
+                EXPECT_TRUE(slot % 32 < v.meshlet_face_count[slot / 32]);
+                const uint32_t* fv = v.meshlet_face_reord_verts + size_t(slot) * 4;
+                EXPECT_TRUE(fv[3] < mesh.faceCount);
+                if (fv[3] >= mesh.faceCount) continue;
+                EXPECT_TRUE(fv[0] != rv && fv[1] != rv && fv[2] != rv);
+                EXPECT_TRUE(mesh.compIds[ov] == mesh.compIds[mesh.faces[size_t(fv[3]) * 3]]);
+                EXPECT_TRUE(std::find(row.begin(), row.end(), fv[3]) == row.end());
+                result.maxUsedSlot = std::max(result.maxUsedSlot, slot);
+                row.push_back(fv[3]);
+            }
+        }
+    }
+    fcd_core_meshlet_destroy(second);
+    fcd_core_meshlet_destroy(first);
+    return result;
+}
+
+static void testMeshletVertCrease8() {
+    const float pos[] = {0,0,0, 0.005f,0,0, 0,0.005f,0, 0.005f,0.005f,0, 0,0.010f,0};
+    const uint32_t faces[] = {0,1,2, 2,1,3, 2,3,4};
+    const auto hinge = checkVertCrease8(fcd::CollisionMesh(pos, 4, faces, 2));
+    EXPECT_TRUE((hinge.rows == CreaseRows{{1}, {}, {}, {0}}));
+    const auto fan = checkVertCrease8(fcd::CollisionMesh(pos, 5, faces, 3));
+    EXPECT_TRUE((fan.rows == CreaseRows{{1, 2}, {2}, {}, {0}, {1, 0}}));
+    const auto noEdges = checkVertCrease8(fcd::CollisionMesh(pos, 5, faces, 3, nullptr, 0, true));
+    EXPECT_TRUE(noEdges.rows == CreaseRows(5));
+    // An incomplete explicit edge list can isolate both opposite corners.
+    const uint32_t sharedOnly[] = {1, 2};
+    const auto partial = checkVertCrease8(fcd::CollisionMesh(pos, 4, faces, 2, sharedOnly, 1, true));
+    EXPECT_TRUE(partial.rows == CreaseRows(4));
+
+    // All three triangles share edge 0-1. Face 2 is closer to the seed than face 1,
+    // so opposite corner 2 must see the other two wings in slot order (2, 1).
+    const float wings[] = {0,0,0, 0.005f,0,0, 0,0.005f,0, 0,-0.005f,0, 0,0.004f,0.001f};
+    const uint32_t shared[] = {0,1,2, 1,0,3, 0,1,4};
+    const auto nonManifold = checkVertCrease8(fcd::CollisionMesh(wings, 5, shared, 3));
+    EXPECT_TRUE((nonManifold.rows == CreaseRows{{}, {}, {2, 1}, {0, 2}, {0, 1}}));
+    const uint32_t repeated[] = {0,1,2, 1,0,3, 2,1,0};
+    const auto sameCorner = checkVertCrease8(fcd::CollisionMesh(wings, 4, repeated, 3));
+    EXPECT_TRUE((sameCorner.rows == CreaseRows{{}, {}, {1}, {0, 2}}));
+
+    // Only the tenth neighbor connects the center to the extra triangle.
+    std::vector<float> points{0, 0, 0};
+    std::vector<uint32_t> tris;
+    for (uint32_t i = 0; i < 10; ++i) {
+        const float angle = 0.62831853f * i;
+        points.insert(points.end(), {0.005f * std::cos(angle), 0.005f * std::sin(angle), 0});
+        tris.insert(tris.end(), {0, i + 1, (i + 1) % 10 + 1});
+    }
+    points.insert(points.end(), {0.008f,0,0, 0.008f,-0.005f,0});
+    tris.insert(tris.end(), {10, 11, 12});
+    const fcd::CollisionMesh wide(points.data(), 13, tris.data(), 11);
+    EXPECT_TRUE(std::find(wide.vertAdj8.begin(), wide.vertAdj8.begin() + 8, 10u) == wide.vertAdj8.begin() + 8);
+    EXPECT_TRUE(checkVertCrease8(wide).rows[0] == std::vector<uint32_t>{10});
+
+    // Nine wings outrank the spare face 10. Reverse the input edges so the cap
+    // keeps the last eight wings in descending face ID order.
+    for (uint32_t i = 1; i <= 9; ++i) tris.insert(tris.end(), {i + 1, i, 11});
+    const fcd::CollisionMesh capped(points.data(), 13, tris.data(), 20);
+    std::vector<uint32_t> reversed(capped.edges.rbegin(), capped.edges.rend());
+    const auto reverseOrder = checkVertCrease8(fcd::CollisionMesh(
+        points.data(), 13, tris.data(), 20, reversed.data(), capped.edgeCount, true));
+    EXPECT_TRUE((reverseOrder.rows[0] == std::vector<uint32_t>{19, 18, 17, 16, 15, 14, 13, 12}));
+
+    for (bool irregular : {false, true}) {
+        makeSheet(12, irregular, points, tris);
+        if (irregular) {
+            // Flip every third diagonal in the renumbered sheet to vary the valence.
+            for (size_t i = 0; i < tris.size(); i += 18) {
+                const uint32_t b = tris[i + 2], d = tris[i + 5];
+                tris[i + 2] = d;
+                tris[i + 3] = tris[i];
+                tris[i + 4] = d;
+                tris[i + 5] = b;
+            }
+        }
+        const auto sheet = checkVertCrease8(fcd::CollisionMesh(
+            points.data(), static_cast<uint32_t>(points.size() / 3),
+            tris.data(), static_cast<uint32_t>(tris.size() / 3)));
+        EXPECT_TRUE(sheet.reordered);
+        EXPECT_TRUE(std::any_of(sheet.rows.begin(), sheet.rows.end(), [](const auto& row) { return row.size() == 8; }));
+    }
+}
+
+static void testMeshletWideCreaseSlots() {
+    // Each disconnected hinge consumes a separate 32-slot meshlet. The last one
+    // starts at slot 65536 even though all original vertex and face IDs fit in 16 bits.
+    constexpr uint32_t count = 2049;
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float x = 0.02f * i;
+        pos.insert(pos.end(), {x,0,0, x+0.005f,0,0, x,0.005f,0, x+0.005f,0.005f,0});
+        const uint32_t a = 4 * i;
+        faces.insert(faces.end(), {a, a+1, a+2, a+2, a+1, a+3});
+    }
+    const fcd::CollisionMesh mesh(pos.data(), 4 * count, faces.data(), 2 * count);
+    EXPECT_TRUE(mesh.vertexCount <= UINT16_MAX && mesh.faceCount <= UINT16_MAX);
+    const auto table = checkVertCrease8(mesh);
+    EXPECT_TRUE(table.slotCount == 32 * count && table.maxUsedSlot == 65537u);
+    for (uint32_t i = 0; i < count; ++i) {
+        EXPECT_TRUE(table.rows[4 * i] == std::vector<uint32_t>{2 * i + 1});
+        EXPECT_TRUE(table.rows[4 * i + 1].empty() && table.rows[4 * i + 2].empty());
+        EXPECT_TRUE(table.rows[4 * i + 3] == std::vector<uint32_t>{2 * i});
     }
 }
 
@@ -960,6 +1116,8 @@ int main() {
     testConfigAndScheduling();
     testMeshAndBvh8Geometry();
     testMeshletBuild();
+    testMeshletVertCrease8();
+    testMeshletWideCreaseSlots();
     testGpuMathPrimitives();
     testBvhWorstDistanceSelection();
     testMeshletHintPriorities();
