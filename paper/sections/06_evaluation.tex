@@ -169,7 +169,7 @@ Four findings stand out across both architectures:
 \label{sec:closed-loop}
 
 Offline recall does not show whether dropped pairs cause penetrations in a live solver.
-We therefore replace the contact detector inside two unmodified GPU cloth solvers---Newton's Vertex Block Descent (VBD)~\cite{chen2024vbd} and NeDO---and count exact double-precision edge--triangle crossings on every saved frame.
+We therefore replace the contact detector inside two unmodified GPU cloth solvers---Newton's Vertex Block Descent (VBD)~\cite{chen2024vbd} and NeDO~\cite{zhou2026nedo}---and count exact double-precision edge--triangle crossings on every saved frame.
 
 \paragraph{Newton VBD cloth solver.}
 We test four $\sim$32K-vertex scenes (10 substeps/frame, 4 iterations, 2 searches/substep by default; Table~\ref{tab:vbd-closedloop}): \emph{crumple} ($r/h=0.55$), \emph{stack} ($r/h=0.24$), \emph{fine crumple} ($r/h=1.97$), and \emph{twist} ($r/h=0.55$).
