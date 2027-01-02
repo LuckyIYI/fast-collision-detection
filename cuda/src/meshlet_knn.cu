@@ -393,6 +393,11 @@ __device__ __forceinline__ __half msShflHalf(__half v, int srcLane) {
     return __ushort_as_half(u);
 }
 
+// pos4.w carries 1.0f when ms_gather_pos_cfl_kernel saw a non-finite position and 0.0f otherwise.
+__device__ __forceinline__ bool msPosNonFinite2(float4 a, float4 b) {
+    return (__float_as_uint(a.w) | __float_as_uint(b.w)) != 0u;
+}
+
 // FP32 origin of this step's FP16 boxes (#79). Far from the world origin, world-space FP16 spacing
 // outgrows the query radius (62.5 mm at 64 m) and overflows past 65,504 m, so boxes and queries are
 // stored relative to the current position of a central vertex once it lies 128r or more from the
@@ -510,20 +515,25 @@ __global__ void ms_gather_pos_cfl_kernel(
         doDiscFlag[u.flagSlot ^ 1u] = 0u;
         doDiscFlag[2u + (u.flagSlot ^ 1u)] = 0u;
         if (curStep == 0u) {
-            atomicExch(&doDiscFlag[u.flagSlot], 1u);
+            atomicOr(&doDiscFlag[u.flagSlot], 1u);
             doDiscFlag[2u + u.flagSlot] = 0u;
             doDiscFlag[4] = 0u;
         } else {
             const uint32_t s = doDiscFlag[4] + 1u;
             doDiscFlag[4] = s;
-            if (s >= u.stride) atomicExch(&doDiscFlag[u.flagSlot], 1u);
+            if (s >= u.stride) atomicOr(&doDiscFlag[u.flagSlot], 1u);
         }
     }
 
     const uint32_t rv = tgId * 256u + lid;
     bool fast = false;
+    bool bad = false;
     if (rv < u.totalQueryCount) {
         const float3 p = msGatherQueryPos(rv, u.vertexCount, pos, reordToOrigV, virtSampleInfo);
+        // A non-finite position, in this frame or stored from an earlier one, forces discovery
+        // and sets bit 1 of doDiscFlag[u.flagSlot], so reuse steps only ever see finite pos4.
+        bad = f3_non_finite(p);
+        fast = bad;
         if (curStep != 0u && rv < u.vertexCount) {
             const float4 prevStep = pos4Out[rv];
             const float4 prevDisc = __ldg(prevPos4 + rv);
@@ -538,17 +548,17 @@ __global__ void ms_gather_pos_cfl_kernel(
                 const float3 delta = f3_sub(dpCum, anchorDelta);
                 relative = f3_dot(delta, delta) >= u.queryRadiusSq * (0.125f * 0.125f);
             }
-            // A non-finite position, in this frame or stored from an earlier one, also counts as fast.
             // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
-            fast = relative || (f3_dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
+            fast = fast || relative || (f3_dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
                    (f3_dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ) ||
-                   f3_non_finite(p) || f3_non_finite(make_float3(prevStep.x, prevStep.y, prevStep.z)) ||
+                   f3_non_finite(make_float3(prevStep.x, prevStep.y, prevStep.z)) ||
                    f3_non_finite(make_float3(prevDisc.x, prevDisc.y, prevDisc.z));
         }
-        pos4Out[rv] = make_float4(p.x, p.y, p.z, 0.0f);
+        pos4Out[rv] = make_float4(p.x, p.y, p.z, bad ? 1.0f : 0.0f);
     }
-    if (__any_sync(0xFFFFFFFFu, fast) && lane == 0u) {
-        atomicExch(&doDiscFlag[u.flagSlot], 1u);
+    if (__any_sync(0xFFFFFFFFu, fast)) {
+        const bool anyBad = __any_sync(0xFFFFFFFFu, bad);
+        if (lane == 0u) atomicOr(&doDiscFlag[u.flagSlot], anyBad ? 3u : 1u);
     }
 }
 
@@ -672,7 +682,6 @@ __device__ __forceinline__ void msTestVtFace(
     const float3 pa = make_float3(pa4.x, pa4.y, pa4.z);
     const float3 pb = make_float3(pb4.x, pb4.y, pb4.z);
     const float3 pc = make_float3(pc4.x, pc4.y, pc4.z);
-    if (f3_non_finite(pa) || f3_non_finite(pb) || f3_non_finite(pc)) return;
     if (reuse) {
         if (fcd_point_box_dist_sq(myP, f3_min(pa, f3_min(pb, pc)), f3_max(pa, f3_max(pb, pc))) >= top.worst) return;
     }
@@ -1108,7 +1117,9 @@ __global__ void ms_query_vt_kernel(
     uint32_t* __restrict__ doDiscFlag,
     const uint4* __restrict__ virtSampleInfo
 ) {
-    if (doDiscFlag[u.flagSlot] == 0u) return;
+    const uint32_t discFlags = doDiscFlag[u.flagSlot];
+    if (discFlags == 0u) return;
+    const bool hasNonFinite = (discFlags & 2u) != 0u;
     const uint32_t tgId = blockIdx.x;
     const uint32_t lid = threadIdx.x;
     const uint32_t sgId = lid >> 5u;
@@ -1181,8 +1192,10 @@ __global__ void ms_query_vt_kernel(
     top.filter = u.filter;
 #endif
 
-    uint32_t prevX = MS_INVALID_ID;
-    {
+    // Skip warm-start when any vertex in this frame is non-finite so cached/neighbor
+    // faces never bypass the refitted boxes.
+    if (!hasNonFinite) {
+        uint32_t prevX = MS_INVALID_ID;
         bool adjLoaded = false;
         MeshletDirectNeighbors myAdj0;
         if (active) {
@@ -1385,11 +1398,10 @@ __device__ __forceinline__ void msReverifyOwnFace(
     if (!top.filter.accepts(u0, ra) || (!top.filter.external && (u0 == ra || u0 == rb || u0 == rc))) return;
     if (!top.filter.external && isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
     const float4 pa4 = __ldg(pos4 + ra), pb4 = __ldg(pos4 + rb), pc4 = __ldg(pos4 + rc);
-    const float3 pa = make_float3(pa4.x, pa4.y, pa4.z);
-    const float3 pb = make_float3(pb4.x, pb4.y, pb4.z);
-    const float3 pc = make_float3(pc4.x, pc4.y, pc4.z);
-    if (f3_non_finite(pa) || f3_non_finite(pb) || f3_non_finite(pc)) return;
-    const float td2 = fcd_tri_dist_sq_bounded_branchless(pa, pb, pc, myP, thresh);
+    const float td2 = fcd_tri_dist_sq_bounded_branchless(
+        make_float3(pa4.x, pa4.y, pa4.z), make_float3(pb4.x, pb4.y, pb4.z),
+        make_float3(pc4.x, pc4.y, pc4.z), myP, thresh
+    );
     if (td2 < thresh) msTop4Insert(top, packedSlot, td2);
 }
 
@@ -1458,18 +1470,15 @@ __global__ void ms_reuse_vt_kernel(
             }
         }
 
-        float3 myP = make_float3(0.0f, 0.0f, 0.0f);
-        if (hasSeed) {
-            const float4 myP4 = __ldg(pos4 + rv);
-            myP = make_float3(myP4.x, myP4.y, myP4.z);
-            if (f3_non_finite(myP)) hasSeed = false;
-        }
         if (!hasSeed) {
             vtTop4Out[rv * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #if FCD_ST_KNN_SLOTS == 8
             vtTop4Out[rv * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #endif
         } else {
+            const float4 myP4 = __ldg(pos4 + rv);
+            const float3 myP = make_float3(myP4.x, myP4.y, myP4.z);
+
             if (own0Id < maxSlot) {
                 for (uint32_t k = 0u; k < 4u; ++k) {
                     msReverifyOwnFace(msLane4(own, k), u0, u1, isVirt, myP, maxSlot, u.faceCount,
@@ -1672,7 +1681,7 @@ __device__ __forceinline__ bool msHasVirtSeed(
     return false;
 }
 
-template<typename Edge>
+template<bool CHECK_NF = true, typename Edge>
 __device__ __forceinline__ void msReverifyOwnEdges(
     uint4 own, const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
     const Edge* __restrict__ reordEdgeInfo, const float4* __restrict__ pos4, Top4& top
@@ -1689,9 +1698,11 @@ __device__ __forceinline__ void msReverifyOwnEdges(
         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
         if (!top.filter.accepts(qe.u0, oInfo.x)) continue;
         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
+        if constexpr (CHECK_NF) {
+            if (msPosNonFinite2(q04, q14)) continue;
+        }
         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
         const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-        if (f3_non_finite(q0) || f3_non_finite(q1)) continue;
         const float dist2 = msRankDistSq(qe, pos4, q0, q1);
 #ifdef FCD_EE_REDIRECT
         if (FCD_EE_REDIRECT(qe.origE, oInfo.z, dist2)) continue;
@@ -1712,7 +1723,7 @@ __device__ __forceinline__ void msStorePriority(uint32_t* p, uint32_t val) {
 #endif
 }
 
-template<bool BOUND_CHECKED = false, typename Index4, typename Edge>
+template<bool BOUND_CHECKED = false, bool CHECK_NF = true, typename Index4, typename Edge>
 __device__ __forceinline__ void msTestEeCand(
     const QueryEdge& qe, uint32_t oe, uint32_t edgeCount, uint32_t vertexCount,
     float revGateSq, uint32_t revSlot, bool doRevScatter,
@@ -1732,7 +1743,6 @@ __device__ __forceinline__ void msTestEeCand(
     const float4 q04 = __ldg(pos4 + v0), q14 = __ldg(pos4 + v1);
     const float3 q0 = make_float3(q04.x, q04.y, q04.z);
     const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-    if (f3_non_finite(q0) || f3_non_finite(q1)) return;
     // Direct spatial discovery has already tested the refitted edge AABB.
     // Other callers still need this bound, including reverse-hint scatter.
     float gap2 = 0.0f;
@@ -1741,7 +1751,7 @@ __device__ __forceinline__ void msTestEeCand(
     }
     if (!isHi) {
         if constexpr (!BOUND_CHECKED) {
-            if (doRevScatter && gap2 < revGateSq && eeRevOut) {
+            if (doRevScatter && gap2 < revGateSq && eeRevOut && (!CHECK_NF || !msPosNonFinite2(q04, q14))) {
                 if (qe.stableHints) {
                     msStorePriority(eeRevOut + oe * 4u + (revSlot & 3u), msEncodeHint(qe.re, qe.step));
                 } else if (qe.spatial) {
@@ -1756,11 +1766,19 @@ __device__ __forceinline__ void msTestEeCand(
         if constexpr (!EE_BOTH_SIDES) return;
     }
     if constexpr (!BOUND_CHECKED) {
-        if (!(gap2 < top.worst) && (!qe.spatial || !(gap2 <= top.worst * 1.005f + 1.0e-6f))) return;
+        if constexpr (CHECK_NF) {
+            if (!(gap2 < top.worst) && (!qe.spatial || !(gap2 <= top.worst * 1.005f + 1.0e-6f))) return;
+        } else {
+            if (gap2 >= top.worst && (!qe.spatial || gap2 > top.worst * 1.005f + 1.0e-6f)) return;
+        }
     }
 
     const float dist2 = msRankDistSq(qe, pos4, q0, q1);
-    if (!(dist2 < top.worst)) return;
+    if constexpr (CHECK_NF) {
+        if (!(dist2 < top.worst) || msPosNonFinite2(q04, q14)) return;
+    } else {
+        if (dist2 >= top.worst) return;
+    }
 
     const MeshletDirectNeighbors a0 = msLoadAdj8(reordVertAdj8, qe.u0);
     bool isLoc = !top.filter.external && (msIsDirectNeighbor(v0, a0) || msIsDirectNeighbor(v1, a0));
@@ -1768,14 +1786,18 @@ __device__ __forceinline__ void msTestEeCand(
         const MeshletDirectNeighbors a1 = msLoadAdj8(reordVertAdj8, qe.u1);
         isLoc = msIsDirectNeighbor(v0, a1) || msIsDirectNeighbor(v1, a1);
     }
-    if (isLoc && !(dist2 < MS_CREASE_R2)) return;
+    if constexpr (CHECK_NF) {
+        if (isLoc && !(dist2 < MS_CREASE_R2)) return;
+    } else {
+        if (isLoc && dist2 >= MS_CREASE_R2) return;
+    }
 #ifdef FCD_EE_REDIRECT
     if (FCD_EE_REDIRECT(qe.origE, oInfo.z, dist2)) return;
 #endif
     msTop4Insert(top, oe | (isLoc ? MS_LOCAL_BIT : 0u), dist2);
 }
 
-template<typename Index4, typename Edge>
+template<bool CHECK_NF = true, typename Index4, typename Edge>
 __device__ __forceinline__ void msTestEeQuad(
     uint4 q, uint32_t count, const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
     float revGateSq, uint32_t revSlot, bool doRevScatter,
@@ -1786,7 +1808,7 @@ __device__ __forceinline__ void msTestEeQuad(
     MS_EE_UNROLL
     for (uint32_t k = 0u; k < 4u; ++k) {
         if (k < count) {
-            msTestEeCand(qe, msLane4(q, k), edgeCount, vertexCount, revGateSq, revSlot + k, doRevScatter,
+            msTestEeCand<false, CHECK_NF>(qe, msLane4(q, k), edgeCount, vertexCount, revGateSq, revSlot + k, doRevScatter,
                          reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
         }
     }
@@ -1811,10 +1833,9 @@ __device__ __forceinline__ void msTestEeCreaseQuad(
         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
         const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-        if (f3_non_finite(q0) || f3_non_finite(q1)) continue;
         if (!(fcd_box_dist_sq(qe.loP, qe.hiP, f3_min(q0, q1), f3_max(q0, q1)) < thresh)) continue;
         const float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, f3_sub(q1, q0));
-        if (dist2 < thresh) {
+        if (dist2 < thresh && !msPosNonFinite2(q04, q14)) {
 #ifdef FCD_EE_REDIRECT
             if (FCD_EE_REDIRECT(qe.origE, oInfo.z, dist2)) continue;
 #endif
@@ -1824,7 +1845,7 @@ __device__ __forceinline__ void msTestEeCreaseQuad(
     }
 }
 
-template<uint32_t COUNT, bool USE_EXTRA, typename Index4, typename Edge>
+template<uint32_t COUNT, bool USE_EXTRA, bool CHECK_NF = true, typename Index4, typename Edge>
 __device__ __forceinline__ void msPullEdgeNeighbors(
     uint32_t re, uint32_t stepIdx, const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
     const uint4* __restrict__ reordEdgeAdj4, const uint4* __restrict__ reordEdgeAdjExtra4,
@@ -1861,7 +1882,7 @@ __device__ __forceinline__ void msPullEdgeNeighbors(
         if (nOwn.x == MS_INVALID_ID) continue;
         const uint32_t c0 = nOwn.x & MS_ID_MASK;
         if (c0 != lastCand) {
-            msTestEeCand(qe, c0, edgeCount, vertexCount, 0.0f, 0u, false,
+            msTestEeCand<false, CHECK_NF>(qe, c0, edgeCount, vertexCount, 0.0f, 0u, false,
                          reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
             lastCand = c0;
         }
@@ -1870,7 +1891,7 @@ __device__ __forceinline__ void msPullEdgeNeighbors(
         if (rawSec != MS_INVALID_ID) {
             const uint32_t c1 = rawSec & MS_ID_MASK;
             if (c1 != lastCand) {
-                msTestEeCand(qe, c1, edgeCount, vertexCount, 0.0f, 0u, false,
+                msTestEeCand<false, CHECK_NF>(qe, c1, edgeCount, vertexCount, 0.0f, 0u, false,
                              reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
                 lastCand = c1;
             }
@@ -1878,7 +1899,7 @@ __device__ __forceinline__ void msPullEdgeNeighbors(
     }
 }
 
-template<typename Index4, typename Edge>
+template<bool CHECK_NF = true, typename Index4, typename Edge>
 __device__ __forceinline__ void msExpandEdgeWings(
     uint32_t wingLim, uint32_t stepIdx, float revGateSq, uint32_t revSlot, bool expandSec, bool scatP0, bool scatAll,
     const QueryEdge& qe, uint32_t edgeCount, uint32_t vertexCount,
@@ -1903,19 +1924,19 @@ __device__ __forceinline__ void msExpandEdgeWings(
         uint32_t p1 = msLane4(pids, rot);
         if (p1 >= edgeCount) p1 = pids.y;
         if (p0 < edgeCount) {
-            msTestEeQuad(__ldg(reordEdgeAdj4 + p0), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot, scatP0,
+            msTestEeQuad<CHECK_NF>(__ldg(reordEdgeAdj4 + p0), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot, scatP0,
                          reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
             if (expandSec) {
                 const uint4 s0 = __ldg(reordEdgeAdjExtra4 + p0);
                 const uint32_t off = (stepIdx & 1u) << 1u;
-                msTestEeCand(qe, msLane4(s0, off), edgeCount, vertexCount, revGateSq, revSlot + 2u, scatAll,
+                msTestEeCand<false, CHECK_NF>(qe, msLane4(s0, off), edgeCount, vertexCount, revGateSq, revSlot + 2u, scatAll,
                              reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
-                msTestEeCand(qe, msLane4(s0, off + 1u), edgeCount, vertexCount, revGateSq, revSlot + 3u, scatAll,
+                msTestEeCand<false, CHECK_NF>(qe, msLane4(s0, off + 1u), edgeCount, vertexCount, revGateSq, revSlot + 3u, scatAll,
                              reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
             }
         }
         if (p1 < edgeCount && p1 != p0) {
-            msTestEeQuad(__ldg(reordEdgeAdj4 + p1), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + 1u, scatAll,
+            msTestEeQuad<CHECK_NF>(__ldg(reordEdgeAdj4 + p1), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + 1u, scatAll,
                          reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
         }
         return;
@@ -1924,10 +1945,10 @@ __device__ __forceinline__ void msExpandEdgeWings(
         const uint32_t pid = msLane4(pids, pi);
         if (pid < edgeCount) {
             const bool doScat = (pi == 0u) ? scatP0 : scatAll;
-            msTestEeQuad(__ldg(reordEdgeAdj4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, doScat,
+            msTestEeQuad<CHECK_NF>(__ldg(reordEdgeAdj4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi, doScat,
                          reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
             if (expandSec) {
-                msTestEeQuad(__ldg(reordEdgeAdjExtra4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi + 2u, scatAll,
+                msTestEeQuad<CHECK_NF>(__ldg(reordEdgeAdjExtra4 + pid), 4u, qe, edgeCount, vertexCount, revGateSq, revSlot + pi + 2u, scatAll,
                              reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
             }
         }
@@ -2121,7 +2142,7 @@ __global__ void ms_direct_ee_kernel(
                 while (hits) {
                     const uint32_t other = leaf * 16u + __ffs(hits) - 1;
                     hits &= hits - 1u;
-                    msTestEeCand<true>(qe, other, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                    msTestEeCand<true, true>(qe, other, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
                                        edges, pos4, adj, nullptr, top);
                 }
             }
@@ -2165,7 +2186,9 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
     const uint4* __restrict__ reordEdgeHop4,
     const uint4* __restrict__ reordEdgeCrease4
 ) {
-    if (doDiscFlag[u.flagSlot] == 0u) return;
+    const uint32_t discFlags = doDiscFlag[u.flagSlot];
+    if (discFlags == 0u) return;
+    const bool hasNonFinite = (discFlags & 2u) != 0u;
     const uint32_t re = blockIdx.x * blockDim.x + threadIdx.x;
     uint32_t readRev = 1u;
     if constexpr (!HIGH_RECALL) {
@@ -2197,10 +2220,8 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
             const bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 
             bool skip = vt0x >= maxSlot && vt1x >= maxSlot && own.x == MS_INVALID_ID && !hasRev && !hasVirt;
-            if (!skip) {
-                const float4 p04 = __ldg(pos4 + u0), p14 = __ldg(pos4 + u1);
-                skip = f3_non_finite(make_float3(p04.x, p04.y, p04.z)) ||
-                       f3_non_finite(make_float3(p14.x, p14.y, p14.z));
+            if (!skip && hasNonFinite) {
+                skip = msPosNonFinite2(__ldg(pos4 + u0), __ldg(pos4 + u1));
             }
             if (skip) {
                 eeTop4Out[re * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
@@ -2222,7 +2243,7 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
 #endif
                 if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
                 if constexpr (HIGH_RECALL) {
-                    msPullEdgeNeighbors<6u, true>(re, curStep, qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, top);
+                    msPullEdgeNeighbors<6u, true, true>(re, curStep, qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, top);
                 }
 
                 const uint4 rawVt0 = __ldg(vtTop4Slot + u0 * MS_CAND_STRIDE4);
@@ -2421,11 +2442,6 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
 #endif
                 }
             }
-            if (!skip) {
-                const float4 p04 = __ldg(pos4 + u0), p14 = __ldg(pos4 + u1);
-                skip = f3_non_finite(make_float3(p04.x, p04.y, p04.z)) ||
-                       f3_non_finite(make_float3(p14.x, p14.y, p14.z));
-            }
             if (skip) {
                 eeTop4Out[re * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #if FCD_ST_KNN_SLOTS == 8
@@ -2436,14 +2452,14 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                 const float r2 = u.queryRadiusSq;
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
 
-                msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
+                msReverifyOwnEdges<false>(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
 #if FCD_ST_KNN_SLOTS == 8
                 const uint4 ownHi = __ldg(eeTop4In + re * 2u + 1u);
                 if (ownHi.x != MS_INVALID_ID || ownHi.y != MS_INVALID_ID || ownHi.z != MS_INVALID_ID || ownHi.w != MS_INVALID_ID) {
-                    msReverifyOwnEdges(ownHi, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
+                    msReverifyOwnEdges<false>(ownHi, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, top);
                 }
 #endif
-                if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
+                if (hasRev) msTestEeQuad<false>(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
 
                 const uint32_t totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
                 uint32_t prevF = MS_INVALID_ID;
@@ -2485,7 +2501,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                             const uint4 fe = __ldg(meshletFaceReordEdges4 + fSlot);
                             if (!EE_BOTH_SIDES && fe.w <= origE && !doScat) continue;
                             const uint32_t rs = revSlot + ((qi + fj + hi * 2u) & 3u);
-                            msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, HIGH_RECALL ? r2 : 0.0f, rs, doScat,
+                            msTestEeQuad<false>(fe, 3u, qe, u.edgeCount, u.vertexCount, HIGH_RECALL ? r2 : 0.0f, rs, doScat,
                                          reordEdgeInfo, pos4, reordVertAdj8, HIGH_RECALL ? eeRevOut : nullptr, top);
                         }
                     }
@@ -2517,13 +2533,13 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                             if (fe.z == fe0.x || fe.z == fe0.y || fe.z == fe0.z) fe.z = MS_INVALID_ID;
                         }
                         const uint32_t rs = revSlot + ((qi + fj) & 3u);
-                        msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, HIGH_RECALL ? r2 : 0.0f, rs, doScat,
+                        msTestEeQuad<false>(fe, 3u, qe, u.edgeCount, u.vertexCount, HIGH_RECALL ? r2 : 0.0f, rs, doScat,
                                      reordEdgeInfo, pos4, reordVertAdj8, HIGH_RECALL ? eeRevOut : nullptr, top);
                     }
                 }
 #endif
 
-                msPullEdgeNeighbors<4u, HIGH_RECALL>(re, curStep, qe, u.edgeCount, u.vertexCount,
+                msPullEdgeNeighbors<4u, HIGH_RECALL, false>(re, curStep, qe, u.edgeCount, u.vertexCount,
                                     reordEdgeAdj4, reordEdgeAdjExtra4, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, top);
 
                 msTop4PromoteTop2(top);
@@ -2532,7 +2548,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
 #else
                 if (simdN1 < u.edgeCount && (vCnt > 0u || top.worst == r2 || top.d0 < 0.72f * r2)) {
 #endif
-                    msTestEeCand(qe, simdN1, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                    msTestEeCand<false, false>(qe, simdN1, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
                                  reordEdgeInfo, pos4, reordVertAdj8, nullptr, top);
                 }
 #if FCD_ST_KNN_SLOTS == 8
@@ -2540,7 +2556,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
 #else
                 if (HIGH_RECALL ? (top.b0 != MS_INVALID_ID) : (vCnt > 0u || top.d0 < 0.72f * r2)) {
 #endif
-                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, curStep, HIGH_RECALL ? r2 : 0.0f, revSlot,
+                    msExpandEdgeWings<false>((vCnt > 0u) ? 4u : 2u, curStep, HIGH_RECALL ? r2 : 0.0f, revSlot,
                                       false, HIGH_RECALL && evenStep, false,
                                       qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4,
                                       reordEdgeInfo, pos4, reordVertAdj8, HIGH_RECALL ? eeRevOut : nullptr, top);
