@@ -61,6 +61,21 @@ jobs:
             xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -DBVH8_TOP_K=8 -DBVH8_SWEPT=1 -c Sources/FastCollision/Resources/Bvh8.metal -o /tmp/Bvh8_k8_swept.air
             xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -DBVH8_TOP_K=12 -DBVH8_SWEPT=1 -c Sources/FastCollision/Resources/Bvh8.metal -o /tmp/Bvh8_k12_swept.air
             xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -c Sources/FastCollision/Resources/GridHash.metal -o /tmp/GridHash.air
+            for k in 4 8; do
+              for high in 0 1; do
+                for spatial in 0 1; do
+                  for body in 0 1 2; do
+                    for compact in 0 1; do
+                      xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources \
+                        -DMS_TOP_K="$k" -DMS_HIGH_RECALL="$high" -DMS_SPATIAL="$spatial" \
+                        -DMS_BODY_FILTER="$body" -DMS_RING_MORE=1 -DMS_COMPACT="$compact" -DMS_HAS_VIRTUAL=1 \
+                        -c Sources/FastCollision/Resources/MeshletKnn.metal \
+                        -o "/tmp/MeshletKnn_k${k}_h${high}_s${spatial}_b${body}_c${compact}.air"
+                    done
+                  done
+                done
+              done
+            done
           else
             echo "::warning::Metal offline compiler toolchain not present on runner; skipping offline shader check."
           fi

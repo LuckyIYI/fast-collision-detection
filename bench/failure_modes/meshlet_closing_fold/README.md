@@ -1,16 +1,13 @@
-# A slower closing fold crosses before Meshlet discovers it
+# A slower closing fold crosses before default Meshlet discovers it
 
-The original trace below records the failure on the pinned revision. The current
-probe retains the original modes. For opt-in spatial K=4 and K=8 it now
-requires all eligible pairs on every pose of each two-triangle trajectory,
-including the return from separation. The one-step release must stay positive.
-This checks a small prescribed approach and release, without simulating cloth.
-
-On an Apple M3, two cloth patches moving **0.22 query radii per wing per substep**
-missed all 15 critical contacts on the last search before crossing. Moving slightly
-faster, at **0.24 radii per wing**, triggered Meshlet discovery in time to prevent
-crossing in a one-substep normal release. Both Meshlet modes and both slot widths
-(K=4 and K=8) showed the same boundary. [Full M3 trace](apple-m3.txt)
+Default `meshlet` (s=6) retains the `0.45r` per-vertex boundary. At `0.22r` per
+wing, two closing steps travel only `0.44r` and the one-step release crosses.
+Current `meshlet-high` uses a relative travel budget. A VT-only refresh at
+`cold-022` t=5 and `return-022` t=8 recovers all 6 VT and 9 EE pairs before
+crossing at K=4 and K=8. At `cold-024` t=5 it runs full discovery. All three
+releases stay positive, though the return at t=7 still has 0/6 current VT
+and 6/6 over the trailing three searches. Only `meshlet-spatial` is required
+to recover every eligible pair at every pose among the Meshlet modes.
 
 ## Reproduce
 
@@ -21,14 +18,20 @@ bash bench/failure_modes/meshlet_closing_fold/run.sh
 ```
 
 The driver builds the release library, waits for active GPU benchmarks and replays
-identical position arrays through all five detector configurations. Add `--cpu` for
+identical position arrays through six detector configurations. Add `--cpu` for
 the geometry, [frozen Swift oracle](../../../Sources/fcd-bench/Oracle.swift), rank
-and release controls. Recorded with Swift 6.2.3 against detector revision
-[e9e922a](https://github.com/LuckyIYI/fast-collision-detection/commit/e9e922a8824591a308aa5533663dd3876fe967a0).
+and release controls. Meshlet modes are reuse (0, R), full discovery (1, F) and
+VT-only refresh (2, T). Only F resets the age of the full-discovery anchor.
 This tests [#160](https://github.com/LuckyIYI/fast-collision-detection/issues/160)
 and the opposing-motion hypothesis in [#204](https://github.com/LuckyIYI/fast-collision-detection/issues/204).
 
-## Cold approach and first divergence
+## Archived Apple M3 results
+
+The [original five-mode trace](apple-m3.txt) and tables below were recorded
+with Swift 6.2.3 at [e9e922a](https://github.com/LuckyIYI/fast-collision-detection/commit/e9e922a8824591a308aa5533663dd3876fe967a0),
+before VT-only refresh. Both Meshlet modes then showed the same boundary.
+
+### Cold approach and first divergence
 
 Two disconnected triangles represent the local wings of a fold. Both translate
 rigidly along their common normal. The smaller triangle projects strictly inside
@@ -77,7 +80,7 @@ In the slow Meshlet run all 15 pairs are found at search 6, after the free patch
 have exchanged sides. EE is scored independently. This reduced model isolates one
 normal response. The full-cloth Newton experiment is in [returning_fold](../returning_fold/).
 
-## A missed return with 100% trailing-three coverage
+### A missed return with 100% trailing-three coverage
 
 The return control holds the gap at `0.60r` through search 5, opens it to `1.04r`
 at the scheduled refresh on 6, then closes at `0.22r` per wing. The peak can be
@@ -98,7 +101,7 @@ BVH8 matched the complete CPU sets throughout. The trace prints current hits,
 window hits and slots separately for VT, EE and both critical subsets, with
 tie-group credit capped at the number of slots.
 
-## Capacity and filter control
+### Capacity and filter control
 
 A static 7×7 grid (3.1 × 2.6 mm pitch, mean edge length including the opposing
 triangle 3.1832 mm) isolates competition on full discovery. For grid vertex 24,

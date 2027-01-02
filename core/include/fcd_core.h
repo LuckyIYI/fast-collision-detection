@@ -131,6 +131,10 @@ typedef struct FcdCoreMeshletView {
     const uint32_t* reord_edge_crease4;        /* [max(1, edge_count) * 4] when high_recall != 0, else NULL */
     const uint32_t* vert_local_mask;           /* [max(1, total_query_count) * 6] */
     const uint32_t* virt_sample_info;          /* [virt_sample_count * 4] when virt_sample_count > 0, else NULL */
+    /* [max(1, vertex_count) * 8] row-major 32-bit meshlet face slots (32 * m + local)
+     * per reordered real vertex when build input high_recall == 1, else NULL.
+     * Unused suffix is FCD_INVALID_ID. No MS_LOCAL_BIT, never compacted to 16 bits. */
+    const uint32_t* reord_vert_crease8;
 } FcdCoreMeshletView;
 
 /* Pass as high_recall to group edges by rest midpoint for direct spatial queries.

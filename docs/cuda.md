@@ -22,8 +22,7 @@ rest-midpoint ordering plus refitted 16-edge leaves and 256-edge blocks on
 discovery steps. Each owner keeps up to K targets (4 or 8). Standard builds
 only accept higher-ID targets. NeDO builds allow either direction on both
 discovery and reuse, so the reverse owner can retain an otherwise dropped pair.
-Only this preset allocates the extra edge bounds; the existing `meshlet-knn (s=6)` and
-`meshlet-knn (s=6, high)` paths retain their buffers and ordering.
+Only this preset allocates the extra edge bounds.
 
 For a cold or temporal single-frame Top-K audit, replay the scene up to the
 requested step and compare that frame against the independent CPU oracle:
@@ -55,6 +54,28 @@ K=8 missed 0 of 27,405,932 VT slots and 2 of 68,041,360 EE slots.
 The K=4 EE miss occurs at the radius boundary and can be reproduced with
 `--meshlet-spatial --audit-frame "8K Two-Layer Shear" 16`.
 
+### High-recall schedule (`meshlet-knn (s=6, high)`)
+
+`FcdConfig.meshlet_high_recall = 1` picks one of three modes on the GPU at each step:
+
+| Mode | When | VT | EE |
+|---|---|---|---|
+| Full discovery | first step, every 6th step, a vertex moved more than `0.45 r` in one step or since the last full discovery, a non-finite position, or a changed radius | search | search |
+| VT refresh | the summed relative motion since the last VT search exceeds `0.45 r` | search | reuse, seeded by the new VT faces |
+| Reuse | otherwise | reuse, plus the faces that can fold onto a vertex within its 1-ring | reuse |
+
+One step adds `min(2 max|u|, |max u - min u|)` to the relative motion, where `u` is the displacement of a
+vertex and the second term is the diagonal of the box around all displacements. Translating the whole mesh
+adds nothing. Motion that reverses still adds up.
+
+For a real vertex, reuse probes up to eight crease faces if it has a seed or the relative motion sum is
+positive. Propagation reads at most eight neighbors, but the 2.4 mm crease cutoff uses the full 1-ring,
+including neighbors beyond the eighth. External-only searches skip the crease probes and locality checks.
+
+Limits: a pair that first comes into range while the sum is at most `0.45 r` can stay unseen until the next
+VT search. A VT refresh does not repeat the EE search, so an EE pair without a nearby VT pair can wait for
+the next full discovery. One fast part of the mesh refreshes VT for the whole mesh.
+
 ## Zero-Copy Stream & CUDA Graph Integration
 
 Enqueue detection directly into an existing `cudaStream_t` (CUDA Graph capturable, zero host copies/sync):
@@ -68,6 +89,22 @@ int32_t ran = fcd_cuda_encode_detect(
     0, 0, stream
 );
 ```
+
+`meshlet-knn` alternates between two sets of history buffers. Capture **two consecutive steps** in one
+CUDA Graph. Each replay must start on the same parity as capture. For example, capture on even parity
+after `fcd_reset` or an even number of warm-up steps. If you capture after one warm-up step, replay from
+that odd parity. Run only even numbers of uncaptured steps between launches. A single-step graph would
+keep reading the same history.
+
+Keep the detector, its meshlet workspace and all captured buffers alive at their captured addresses
+until the last replay completes. Serialize accesses to this history. A radius outside
+`[0.67, 1.5] × builtRadius` requires a workspace rebuild, which is rejected during capture. After a
+rebuild, capture a new graph before replaying.
+
+For regular high recall, each captured step can use a different in-range radius. On every execution the
+GPU compares both the radius and its square with the previous step and selects full discovery on change,
+preserving history and advancing the step counter. For standard and spatial modes, keep the radius
+constant from warm-up through replay to avoid recording a history reset in the graph.
 
 ### Workspace Allocation & Switching
 

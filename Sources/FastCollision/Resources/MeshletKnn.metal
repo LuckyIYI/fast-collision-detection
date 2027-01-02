@@ -27,6 +27,7 @@ constant float MS_FRAME_SWITCH_SQ     = 128.0f * 128.0f;   // box frame leaves w
 #ifndef MS_HIGH_RECALL
 #define MS_HIGH_RECALL 0
 #endif
+#define MS_REGULAR_HIGH (MS_HIGH_RECALL && !MS_SPATIAL)
 #ifndef MS_BODY_FILTER
 #define MS_BODY_FILTER 0
 #endif
@@ -452,6 +453,10 @@ kernel void ms_gather_pos_cfl(
     device atomic_uint* pairCounts [[buffer(6)]],
     device const uint4* virtSampleInfo [[buffer(7)]],
     device uint4* indirectArgs [[buffer(8)]],
+#if MS_REGULAR_HIGH
+    device float4* partials [[buffer(9)]],
+    constant uint& radiusChanged [[buffer(10)]],
+#endif
     uint tgId [[threadgroup_position_in_grid]],
     uint lid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
@@ -472,6 +477,9 @@ kernel void ms_gather_pos_cfl(
         indirectArgs[nextBase + 3u] = uint4(u.eeTg, 1u, 1u, 0u);
         indirectArgs[nextBase + 4u] = uint4(0u, 1u, 1u, 0u);
         bool forceDisc = false;
+#if MS_REGULAR_HIGH
+        forceDisc = radiusChanged != 0u;
+#endif
         if (u.stepIdx == 0u) {
             forceDisc = true;
             atomic_store_explicit(&doDiscFlag[2u + u.flagSlot], 0u, memory_order_relaxed);
@@ -488,6 +496,12 @@ kernel void ms_gather_pos_cfl(
 
     uint rv = tgId * 256u + lid;
     bool fast = false;
+#if MS_REGULAR_HIGH
+    // Neutral values for padding and virtual samples. Zero would give a
+    // rigid translation a spurious nonzero relative displacement.
+    float3 lo(MS_FLT_MAX);
+    float4 hi(-MS_FLT_MAX);
+#endif
     if (rv < u.totalQueryCount) {
         float3 p = msGatherQueryPos(rv, u.vertexCount, pos, reordToOrigV, virtSampleInfo);
         if (u.stepIdx != 0u && rv < u.vertexCount) {
@@ -499,17 +513,23 @@ kernel void ms_gather_pos_cfl(
             // r/8, any two points can close by at most r/4 since discovery.
             // Keep the existing absolute motion and non-finite checks as well.
             bool relative = false;
+#if !MS_REGULAR_HIGH
             if (u.checkRelativeMotion != 0u) {
                 uint av = min(u.anchorRv, u.vertexCount - 1u);
                 float3 anchor = msGatherQueryPos(av, u.vertexCount, pos, reordToOrigV, virtSampleInfo);
                 float3 delta = dpCum - (anchor - prevPos4[av].xyz);
                 relative = dot(delta, delta) >= u.queryRadiusSq * (0.125f * 0.125f);
             }
+#endif
             // A non-finite position, in this frame or stored from an earlier one, also counts as fast.
             // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
             fast = relative || (dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
                    (dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ) ||
                    msNonFinite3(p) || msNonFinite3(prevStep) || msNonFinite3(prevDisc);
+#if MS_REGULAR_HIGH
+            lo = dpStep;
+            hi = float4(dpStep, dot(dpStep, dpStep));
+#endif
         }
         pos4Out[rv] = float4(p, 0.0f);
     }
@@ -518,7 +538,72 @@ kernel void ms_gather_pos_cfl(
             msSetDiscIndirect(indirectArgs, curBase, u);
         }
     }
+#if MS_REGULAR_HIGH
+    threadgroup float3 groupLo[8];
+    threadgroup float4 groupHi[8];
+    if (u.stepIdx != 0u && tgId * 256u < u.vertexCount) {
+        lo = simd_min(lo);
+        hi = simd_max(hi);
+        uint sg = lid >> 5u;
+        if (lane == 0u) {
+            groupLo[sg] = lo;
+            groupHi[sg] = hi;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sg == 0u) {
+            lo = simd_min(lane < 8u ? groupLo[lane] : float3(MS_FLT_MAX));
+            hi = simd_max(lane < 8u ? groupHi[lane] : float4(-MS_FLT_MAX));
+            if (lane == 0u) {
+                partials[2u * tgId] = float4(lo, 0.0f);
+                partials[2u * tgId + 1u] = hi;
+            }
+        }
+    }
+#endif
 }
+
+#if MS_REGULAR_HIGH
+// One SIMD group after the gather barrier. Mode 1 (full) wins over 2
+// (VT-only), which wins over the reuse layout prepared by the last gather.
+kernel void ms_finalize_vt_budget(
+    constant MeshletParams& u [[buffer(0)]],
+    device const float4* partials [[buffer(1)]],
+    device atomic_uint* flags [[buffer(2)]],
+    device uint4* indirectArgs [[buffer(3)]],
+    constant float& queryRadius [[buffer(4)]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    if (atomic_load_explicit(&flags[u.flagSlot], memory_order_relaxed) == 1u || u.vertexCount == 0u) {
+        if (lane == 0u) atomic_store_explicit(&flags[5], 0u, memory_order_relaxed);
+        return;
+    }
+    float3 lo(MS_FLT_MAX);
+    float4 hi(-MS_FLT_MAX);
+    for (uint g = lane; g < (u.vertexCount + 255u) / 256u; g += 32u) {
+        lo = min(lo, partials[2u * g].xyz);
+        hi = max(hi, partials[2u * g + 1u]);
+    }
+    lo = simd_min(lo);
+    hi = simd_max(hi);
+    if (lane == 0u) {
+        // Both the enclosing sphere diameter and the displacement box
+        // diagonal bound relative travel. Add lengths so reversals don't cancel.
+        float3 span = hi.xyz - lo;
+        float travel = min(2.0f * sqrt(hi.w), sqrt(dot(span, span)));
+        float budget = as_type<float>(atomic_load_explicit(&flags[5], memory_order_relaxed)) + travel;
+        if (!(budget <= 0.45f * queryRadius)) {
+            atomic_store_explicit(&flags[u.flagSlot], 2u, memory_order_relaxed);
+            // Keep the two EE grids in their reuse layout.
+            uint base = u.flagSlot * 5u;
+            indirectArgs[base] = uint4(u.leafTg, 1u, 1u, 0u);
+            indirectArgs[base + 1u] = uint4(0u, 1u, 1u, 0u);
+            indirectArgs[base + 2u] = uint4(u.vtTg, 1u, 1u, 0u);
+            budget = 0.0f;
+        }
+        atomic_store_explicit(&flags[5], as_type<uint>(budget), memory_order_relaxed);
+    }
+}
+#endif
 
 // ============================================================================
 // Kernel 2: Build TriBox4 + MeshletBox32 + SuperBox32 (discovery steps only)
@@ -1133,11 +1218,13 @@ kernel void ms_query_vt(
     uint sgId [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
-    if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) == 0u) return;
+    uint mode = atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed);
+    if (mode == 0u) return;
+    bool full = !MS_REGULAR_HIGH || mode == 1u;
 #if MS_BODY_FILTER == 0
     device const uint* reordBodyIds = nullptr;
 #endif
-    if (tgId == 0u && sgId == 0u && lane == 0u) {
+    if (full && tgId == 0u && sgId == 0u && lane == 0u) {
         atomic_store_explicit(&doDiscFlag[4], 0u, memory_order_relaxed);
     }
     uint q = tgId * MS_VT_SG_PER_TG + sgId;
@@ -1164,7 +1251,7 @@ kernel void ms_query_vt(
 
     float3 myP = pos4[myRv].xyz;
     // Record prevPos4 before filtering non-finite lanes so #101 detects NaN/Inf on the next frame.
-    if (slotActive && !isVirt) prevPos4[myRv] = float4(myP, 0.0f);
+    if (full && slotActive && !isVirt) prevPos4[myRv] = float4(myP, 0.0f);
     bool active = slotActive && !msNonFinite3(myP);
     if (!simd_any(active)) {
         if (slotActive) {
@@ -1278,8 +1365,9 @@ kernel void ms_query_vt(
                 hitZero = (cd2 == 0.0h);
                 hitFar  = (cd2 > 0.0h) && (cd2 <= sgMaxWorstH);
             }
-            uint nZ = popcount(uint(simd_vote::vote_t(simd_ballot(hitZero))));
-            uint nF = popcount(uint(simd_vote::vote_t(simd_ballot(hitFar))));
+            uint zeroMask = uint(simd_vote::vote_t(simd_ballot(hitZero)));
+            uint farMask = uint(simd_vote::vote_t(simd_ballot(hitFar)));
+            uint nZ = popcount(zeroMask), nF = popcount(farMask);
             if (nZ + nF > 0u) {
                 if (head + nZ + (MS_CAND_CAP - tail) + nF > MS_CAND_CAP) {
                     simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -1290,13 +1378,14 @@ kernel void ms_query_vt(
                     head = 0u; tail = MS_CAND_CAP;
                     sgMaxWorstH = half(simd_max(active ? top.worst : 0.0f) * 1.005f + 1.0e-6f);
                 }
+                // The discovery ballots also give each lane its stable offset.
                 if (nZ > 0u) {
-                    uint offZ = simd_prefix_exclusive_sum(uint(hitZero));
+                    uint offZ = MS_REGULAR_HIGH ? popcount(zeroMask & prefixMask) : simd_prefix_exclusive_sum(uint(hitZero));
                     if (hitZero) sWork[sgId][head + offZ] = m;
                     head += nZ;
                 }
                 if (nF > 0u) {
-                    uint offF = simd_prefix_exclusive_sum(uint(hitFar));
+                    uint offF = MS_REGULAR_HIGH ? popcount(farMask & prefixMask) : simd_prefix_exclusive_sum(uint(hitFar));
                     if (hitFar) sWork[sgId][tail - 1u - offF] = m;
                     tail -= nF;
                 }
@@ -1391,7 +1480,12 @@ kernel void ms_reuse_vt(
     device uint* vtPairF [[buffer(10)]],
     device atomic_uint* doDiscFlag [[buffer(11)]],
     device const uint4* virtSampleInfo [[buffer(12)]],
-#if MS_BODY_FILTER != 0
+#if MS_REGULAR_HIGH && MS_BODY_FILTER != 2
+    device const uint* creaseSoA [[buffer(13)]],
+#if MS_BODY_FILTER == 1
+    device const uint* reordBodyIds [[buffer(14)]],
+#endif
+#elif MS_BODY_FILTER != 0
     device const uint* reordBodyIds [[buffer(13)]],
 #endif
     uint rv [[thread_position_in_grid]],
@@ -1447,7 +1541,14 @@ kernel void ms_reuse_vt(
             }
         }
 
-        if (!hasSeed) {
+        bool probeCrease = false;
+#if MS_REGULAR_HIGH && MS_BODY_FILTER != 2
+        // A cold row can only have gained a crease since the last VT
+        // discovery if some relative travel has accumulated.
+        probeCrease = !isVirt && (hasSeed || as_type<float>(atomic_load_explicit(&doDiscFlag[5], memory_order_relaxed)) > 0.0f)
+                      && creaseSoA[rv] < maxSlot;
+#endif
+        if (!hasSeed && !probeCrease) {
             vtTop4Out[rv * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
 #if MS_TOP_K == 8
             vtTop4Out[rv * 2u + 1u] = uint4(MS_INVALID_ID);
@@ -1478,7 +1579,7 @@ kernel void ms_reuse_vt(
 
             // 2) Spatial + topological neighbor seed propagation
             uint lastNs = MS_INVALID_ID, lastNs2 = MS_INVALID_ID;
-            uint kLim = isVirt ? 8u : 10u;
+            uint kLim = isVirt ? (MS_REGULAR_HIGH ? 12u : 8u) : (hasSeed ? 10u : 0u);
             for (uint k = startK; k < kLim && top.worst > 0.0f; k++) {
                 uint ns = MS_INVALID_ID;
                 if (!isVirt) {
@@ -1497,10 +1598,18 @@ kernel void ms_reuse_vt(
                     if (k == 0u) ns = simdN1;
                     else if (k == 1u) ns = simdN2;
                     else if (k == 2u) ns = simdN4;
+#if MS_REGULAR_HIGH
+                    else if (k < 11u) {
+                        // Interleave both endpoints' first four physical slots.
+                        uint endpoint = (k & 1u) ? u0 : u1;
+                        ns = vtTop4In[endpoint * MS_CAND_STRIDE4][(k - 3u) >> 1u] & MS_ID_MASK;
+                    }
+#else
                     else if (k == 3u) ns = vtTop4In[u0 * MS_CAND_STRIDE4].x & MS_ID_MASK;
                     else if (k == 4u) ns = vtTop4In[u0 * MS_CAND_STRIDE4].y & MS_ID_MASK;
                     else if (k == 5u) ns = vtTop4In[u1 * MS_CAND_STRIDE4].x & MS_ID_MASK;
                     else if (k == 6u) ns = vtTop4In[u1 * MS_CAND_STRIDE4].y & MS_ID_MASK;
+#endif
                     else ns = (wingSv < u.totalQueryCount) ? (vtTop4In[wingSv * MS_CAND_STRIDE4].x & MS_ID_MASK) : MS_INVALID_ID;
                 }
                 if (ns < maxSlot && ns != lastNs && ns != lastNs2) {
@@ -1511,6 +1620,24 @@ kernel void ms_reuse_vt(
                 }
             }
 
+#if MS_REGULAR_HIGH && MS_BODY_FILTER != 2
+            // The discovery boxes are stale here. Test the current triangle
+            // before snapshotting survivors, including when history was empty.
+            if (probeCrease) {
+                for (uint j = 0u; j < 8u && top.worst > 0.0f; ++j) {
+                    uint cs = creaseSoA[j * u.vertexCount + rv];
+                    if (cs >= maxSlot) break;
+                    if (msTop4Contains(top, cs)) continue;
+                    uint4 fv = uint4(meshletFaceReordVerts[cs]);
+                    if (fv.w >= u.faceCount || any(fv.xyz == rv) || !msAcceptBody(rv, fv.x, reordBodyIds)) continue;
+                    float3 a = pos4[fv.x].xyz, b = pos4[fv.y].xyz, c = pos4[fv.z].xyz;
+                    float lim = min(top.worst, MS_CREASE_R2);
+                    if (fcd_point_box_dist_sq(myP, min(a, min(b, c)), max(a, max(b, c))) >= lim) continue;
+                    float d2 = fcd_tri_dist_sq_bounded_branchless(a, b, c, myP, lim);
+                    if (d2 < lim) msTop4Insert(top, cs | MS_LOCAL_BIT, d2);
+                }
+            }
+#endif
             // 3) 1-ring edge-adjacent face expansion around surviving seeds (+ 2-hop slot 3 on closest)
 #if MS_TOP_K == 8
             msTop4PromoteTop4(top);
@@ -1648,6 +1775,24 @@ inline uint4 msConsumeRev(uint readRev, uint re, device uint4* eeRevIn, thread b
     return rev;
 }
 
+#if MS_REGULAR_HIGH
+inline uint4 msDecodeRev(uint4 rev, uint edgeCount, device const uint* origToReordE) {
+    #pragma unroll
+    for (uint j = 0u; j < 4u; ++j) {
+        rev[j] = rev[j] < edgeCount ? origToReordE[rev[j]] : MS_INVALID_ID;
+    }
+    return rev;
+}
+#endif
+
+inline uint msReverseBase(uint re, uint origE, uint step) {
+#if MS_REGULAR_HIGH
+    return (origE + step) & 3u;
+#else
+    return ((re * 2654435761u) + step) & 3u;
+#endif
+}
+
 inline bool msHasVirtSeed(uint vCnt, uint vBase, uint totalQueryCount, uint maxSlot, device const uint4* vtTop4Slot) {
     uint lim = min(vCnt, 32u);
     for (uint vi = 0u; vi < lim; vi++) {
@@ -1730,7 +1875,10 @@ inline void msTestEeCandT(
     float gap2 = fcd_box_dist_sq(qe.loP, qe.hiP, min(q0, q1), max(q0, q1));
     if (DO_REV_SCATTER && !isHi) {
         if (gap2 < revGateSq) {
-#if MS_SPATIAL
+#if MS_REGULAR_HIGH
+            // The winner must be independent of meshlet order and lane scheduling.
+            atomic_fetch_min_explicit(&eeRevOut[oe * 4u + (revSlot & 3u)], qe.origE, memory_order_relaxed);
+#elif MS_SPATIAL
             // Multiple queries can target the same reverse hint. The slot
             // starts at MS_INVALID_ID, so the lowest index always wins.
             atomic_fetch_min_explicit(&eeRevOut[oe * 4u + (revSlot & 3u)], qe.re, memory_order_relaxed);
@@ -1793,6 +1941,50 @@ inline void msTestEeQuad(
         }
     }
 }
+
+#if MS_REGULAR_HIGH
+// Full discovery, VT-only refresh and reuse all use the same VT slots and
+// priority. A virtual sample may send the same face to a different hint slot.
+inline void msSeedRegularEe(
+    constant MeshletParams& u, thread const QueryEdge& qe, uint revSlot,
+    uint4 vt0, uint4 vt1, uint vBase, uint totalQ, uint maxSlot,
+    device const uint4* vtTop4Slot, device const uint4* meshletFaceReordEdges4,
+    device const MeshletEdge* reordEdgeInfo, device const float4* pos4,
+    device const MeshletDirectNeighbors* reordVertAdj8, device atomic_uint* eeRevOut,
+    device const uint* reordBodyIds, thread Top4& top
+) {
+#if MS_TOP_K == 8
+    uint4 vt0Hi = vt0.w < maxSlot ? vtTop4Slot[qe.u0 * 2u + 1u] & MS_ID_MASK : uint4(MS_INVALID_ID);
+#endif
+    for (uint qi = 0u; qi < totalQ; ++qi) {
+        uint qv = qi == 0u ? qe.u0 : (qi == 1u ? qe.u1 : vBase + qi - 2u);
+        if (qv >= u.totalQueryCount) break;
+        uint4 vts = qi == 0u ? vt0 : (qi == 1u ? vt1 : vtTop4Slot[qv * MS_CAND_STRIDE4] & MS_ID_MASK);
+        uint halves = vts.w < maxSlot ? MS_CAND_STRIDE4 : 1u;
+        for (uint hi = 0u; hi < halves; ++hi) {
+#if MS_TOP_K == 8
+            if (hi != 0u) vts = qi == 0u ? vt0Hi : vtTop4Slot[qv * 2u + 1u] & MS_ID_MASK;
+#endif
+            #pragma unroll
+            for (uint fj = 0u; fj < 4u; ++fj) {
+                uint slot = vts[fj];
+                if (slot >= maxSlot) continue;
+#if MS_TOP_K == 8
+                if (qi == 1u && (any(vt0 == slot) || any(vt0Hi == slot))) continue;
+#else
+                if (qi == 1u && any(vt0 == slot)) continue;
+#endif
+                bool doScat = fj <= 1u;
+                uint4 fe = meshletFaceReordEdges4[slot];
+                if (fe.w <= qe.origE && !doScat) continue;
+                uint rs = revSlot + qi + fj + 2u * hi;
+                msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, rs, doScat,
+                             reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, reordBodyIds, top);
+            }
+        }
+    }
+}
+#endif
 
 inline void msTestEeCreaseQuad(
     uint4 q, thread const QueryEdge& qe, uint edgeCount, uint vertexCount,
@@ -2018,7 +2210,12 @@ kernel void ms_query_ee(
     device atomic_uint* doDiscFlag [[buffer(15)]],
     device const uint4* reordEdgeHop4 [[buffer(16)]],
     device const uint4* reordEdgeCrease4 [[buffer(17)]],
+#if MS_REGULAR_HIGH
+    device const uint* origToReordE [[buffer(18)]],
 #if MS_BODY_FILTER != 0
+    device const uint* reordBodyIds [[buffer(19)]],
+#endif
+#elif MS_BODY_FILTER != 0
     device const uint* reordBodyIds [[buffer(18)]],
 #endif
 #else
@@ -2031,7 +2228,11 @@ kernel void ms_query_ee(
     uint re [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
+#if MS_REGULAR_HIGH
+    if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) != 1u) return;
+#else
     if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) == 0u) return;
+#endif
 #if MS_BODY_FILTER == 0
     device const uint* reordBodyIds = nullptr;
 #endif
@@ -2057,6 +2258,9 @@ kernel void ms_query_ee(
             uint4 own = eeTop4In[re * MS_CAND_STRIDE4];
             bool hasRev = false;
             uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev);
+#if MS_REGULAR_HIGH
+            if (hasRev) rev = msDecodeRev(rev, u.edgeCount, origToReordE);
+#endif
             bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 
             if (vt0.x >= maxSlot && vt1.x >= maxSlot && own.x == MS_INVALID_ID && !hasRev && !hasVirt) {
@@ -2072,7 +2276,7 @@ kernel void ms_query_ee(
 #else
                 float revGateSq = r2 * MS_EE_REVGATE_SCALE_SQ;
 #endif
-                uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
+                uint revSlot = msReverseBase(re, origE, u.stepIdx);
 
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordBodyIds, top);
 #if MS_TOP_K == 8
@@ -2088,6 +2292,11 @@ kernel void ms_query_ee(
 
                 // VT faces from endpoints (u0, u1) + interior virtual samples
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
+#if MS_REGULAR_HIGH
+                msSeedRegularEe(u, qe, revSlot, vt0, vt1, vBase, totalQ, maxSlot,
+                                vtTop4Slot, meshletFaceReordEdges4, reordEdgeInfo, pos4,
+                                reordVertAdj8, eeRevOut, reordBodyIds, top);
+#else
                 uint prevF = MS_INVALID_ID;
 #if MS_TOP_K == 8
                 uint4 vt0Hi = (vt0.w < maxSlot) ? (vtTop4Slot[u0 * 2u + 1u] & MS_ID_MASK) : uint4(MS_INVALID_ID);
@@ -2137,6 +2346,7 @@ kernel void ms_query_ee(
                 }
 #endif
 
+#endif // MS_REGULAR_HIGH
 #if MS_HIGH_RECALL
                 uint4 crease4 = reordEdgeCrease4[re];
                 if (crease4.x < u.edgeCount) {
@@ -2202,7 +2412,12 @@ kernel void ms_reuse_ee(
     device const uint4* reordEdgeAdj4 [[buffer(13)]],
     device const uint4* reordEdgeAdjExtra4 [[buffer(14)]],
     device atomic_uint* doDiscFlag [[buffer(15)]],
+#if MS_REGULAR_HIGH
+    device const uint* origToReordE [[buffer(16)]],
 #if MS_BODY_FILTER != 0
+    device const uint* reordBodyIds [[buffer(17)]],
+#endif
+#elif MS_BODY_FILTER != 0
     device const uint* reordBodyIds [[buffer(16)]],
 #endif
 #else
@@ -2215,7 +2430,11 @@ kernel void ms_reuse_ee(
     uint re [[thread_position_in_grid]],
     uint lane [[thread_index_in_simdgroup]]
 ) {
+#if MS_REGULAR_HIGH
+    if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) == 1u) return;
+#else
     if (atomic_load_explicit(&doDiscFlag[u.flagSlot], memory_order_relaxed) != 0u) return;
+#endif
 #if MS_BODY_FILTER == 0
     device const uint* reordBodyIds = nullptr;
 #endif
@@ -2246,14 +2465,20 @@ kernel void ms_reuse_ee(
             uint4 vt0 = vtTop4Slot[u0 * MS_CAND_STRIDE4] & MS_ID_MASK;
             uint4 vt1 = vtTop4Slot[u1 * MS_CAND_STRIDE4] & MS_ID_MASK;
             uint vt0x = vt0.x, vt1x = vt1.x;
-            uint4 fe0 = (vt0x < maxSlot) ? meshletFaceReordEdges4[vt0x] : uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
-            uint4 fe1 = (vt1x < maxSlot && vt1x != vt0x) ? meshletFaceReordEdges4[vt1x] : uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
-            bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
             bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 #if MS_HIGH_RECALL
             bool evenStep = ((u.stepIdx & 1u) == 0u);
 #endif
 
+#if MS_REGULAR_HIGH
+            if (hasRev) rev = msDecodeRev(rev, u.edgeCount, origToReordE);
+            // Faces with only smaller original edge IDs still supply reverse hints.
+            bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount &&
+                        vt0x >= maxSlot && vt1x >= maxSlot && !hasVirt;
+#else
+            uint4 fe0 = (vt0x < maxSlot) ? meshletFaceReordEdges4[vt0x] : uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
+            uint4 fe1 = (vt1x < maxSlot && vt1x != vt0x) ? meshletFaceReordEdges4[vt1x] : uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, 0u);
+            bool fe0Ok = (fe0.w > origE), fe1Ok = (fe1.w > origE);
             bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt;
 #if MS_TOP_K == 8
             uint4 vt0Hi = (vt0.w < maxSlot) ? (vtTop4Slot[u0 * 2u + 1u] & MS_ID_MASK) : uint4(MS_INVALID_ID);
@@ -2281,6 +2506,7 @@ kernel void ms_reuse_ee(
                 }
 #endif
             }
+#endif
             if (skip) {
                 eeTop4Out[re * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
 #if MS_TOP_K == 8
@@ -2290,7 +2516,7 @@ kernel void ms_reuse_ee(
                 QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
                 float r2 = u.queryRadiusSq;
 #if MS_HIGH_RECALL
-                uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
+                uint revSlot = msReverseBase(re, origE, u.stepIdx);
 #endif
 
                 msReverifyOwnEdges(own, qe, u.edgeCount, u.vertexCount, reordEdgeInfo, pos4, reordBodyIds, top);
@@ -2302,9 +2528,12 @@ kernel void ms_reuse_ee(
 #endif
                 if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, reordBodyIds, top);
 
-                // Consume all four cached endpoint faces (and top-2 virtual faces in high-recall).
-                // At K=8, also consume slots 4..7 whenever slots 0..3 are full.
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
+#if MS_REGULAR_HIGH
+                msSeedRegularEe(u, qe, revSlot, vt0, vt1, vBase, totalQ, maxSlot,
+                                vtTop4Slot, meshletFaceReordEdges4, reordEdgeInfo, pos4,
+                                reordVertAdj8, eeRevOut, reordBodyIds, top);
+#else
                 uint prevF = MS_INVALID_ID;
 #if MS_TOP_K == 8
                 for (uint qi = 0u; qi < totalQ; qi++) {
@@ -2386,6 +2615,7 @@ kernel void ms_reuse_ee(
                 }
 #endif
 
+#endif // MS_REGULAR_HIGH
                 // Topological neighbor propagation (ST-kNN Graph-JFA)
 #if MS_HIGH_RECALL
                 msPullEdgeNeighborsT<4u, true>(re, u.stepIdx, qe, u.edgeCount, u.vertexCount,

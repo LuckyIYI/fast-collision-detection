@@ -4,6 +4,10 @@
 \paragraph{Limits of the model.}
 We evaluate discrete proximity at sampled positions. A pair can cross between samples, so these tests give no continuous collision detection (CCD) guarantee.
 The search can miss newly arriving sheets if the endpoint lists are full, and fixed sampling budgets can limit coverage on long edges or at high valence. Even exact ranking omits neighbors in dense regions with more than $K$ active contacts (see the density sweep in \code{bench/particles}).
+For \STNCMeshlet{} (\code{s=6, high}), sub-threshold motion can carry a pair across $r$ or the crease cutoff, or bring a previously truncated target into the critical band.
+The crease probes can miss faces in 1-ring fans with more than eight nonincident faces.
+If only the higher-ID edge finds a pair, a surviving reverse hint reaches the canonical owner one substep later.
+Unseeded mid-edge crossings can escape detection between EE discoveries and even on VT-derived discovery steps in Metal and CUDA.
 
 \paragraph{Measured failure boundary.}
 We test abrupt motion, mesh quality and topology changes (\code{bench/failure\_modes}, NVIDIA GB10, frozen oracle, single-step recall).
@@ -21,9 +25,19 @@ Four probes separate the two in both directions.
 \emph{Missed returns.} In \path{bench/failure_modes/returning_fold} (prescribed through search~3, then one released Newton VBD substep; RTX~3080~Ti Laptop), two disjoint triangles separate to $1.02r$ at search~2 and return to $0.24r$ at search~3.
 Each vertex moves $0.39r$, below \STNCHash{}'s $0.5r$ CFL trigger, while the gap closes by $0.78r$, so stride-2 \STNCHash{} emits none of the 15 pairs ($0\%$ current recall) yet keeps $100\%$ three-step Top-4 and critical recall, credited by the identical IDs it emitted at search~1.
 The released substep then crosses in 5/5 trials at both $K=4$ and $K=8$, against 0/5 for exact BVH8 and stride-1 \STNCHash{}.
-On Apple~M3, \path{bench/failure_modes/meshlet_closing_fold} isolates the gate timing for \STNCMeshlet{} with prescribed rigid wings and a one-degree-of-freedom normal release, not a cloth simulation.
-Closing at $0.22r$ per wing per substep accumulates $0.44r$ over two reuse updates, just below the cumulative $0.45r$ gate, so both Metal presets miss all 15 critical pairs (6~VT, 9~EE) at the last search before crossing at $K=4$ and $K=8$; at $0.24r$ per wing ($0.48r$) discovery fires in time.
-In its return control, the search before the critical one scores full trailing-three Top-4 coverage with 0/6 VT and 0/9 EE current hits.
+
+\emph{Opposing motion.} The Apple~M3 trace in \path{bench/failure_modes/meshlet_closing_fold} (revision \code{e9e922a}) uses prescribed rigid triangles and a one-degree-of-freedom normal release.
+At $0.22r$ per wing per substep, each vertex traveled $0.44r$ over two updates, below the $0.45r$ absolute gate.
+The default and then-current \code{high} presets missed all 15 critical pairs (6~VT, 9~EE) at search~5 for both $K=4$ and $K=8$. At $0.24r$ per wing, $0.48r$ triggered discovery in time.
+In the return control, search~7 scored full trailing-three Top-4 coverage with 0/6 VT and 0/9 EE current hits.
+
+For the slower approach, Eq.~\eqref{eq:relative-vt} gives $D_4=D_5=0.44r$.
+Thus $B=0.88r$ predicts a VT-only refresh in the revised \code{high} preset at search~5, before crossing at $5+4/11$, and at search~8 on return.
+At either refresh the gap is $0.16r=1.2$\,mm and the smaller triangle projects strictly inside the larger.
+The largest VT and EE distances are $\sqrt{1.2^2+5}$ and $\sqrt{1.2^2+1}$\,mm, both below $r/2=3.75$\,mm.
+Each vertex has just one opposing face. Both endpoints of each canonical owner therefore seed all three opposite edges, covering all nine EE pairs in the same step even at $K=4$.
+On Apple~M3 (\code{c44bdd1} kernels), reruns at $K=4$ and $K=8$ confirmed VT-only refreshes at searches~5 and~8, each recovering all 6~VT and 9~EE critical pairs and preventing crossing on release, while default \code{s=6} still crossed.
+
 \emph{Complete but redundant slots.} In \path{bench/failure_modes/top4_twist}, each detector's list drives a one-step position-projection solve from a shared CPU $K=4$ trajectory.
 On a fast closing fold ($0.70r$ peak displacement per step), exact BVH8 fills all 1{,}203 VT and 1{,}854 EE slots at step~5 in both single-step and three-step scores, yet leaves the same three end-of-step edge--face piercings as \STNCHash{} (\code{fast, s=6}) and the CPU reference.
 In the list of one piercing edge, three target edges sharing a vertex tie at ranks 2--4 with identical closest points, while the two edges that cross it rank fifth and sixth; swapping any tied slot for either one clears all three piercings at the same 3{,}039 solver pairs.
