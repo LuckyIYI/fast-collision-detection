@@ -2582,6 +2582,72 @@ void testBvhRecoveringVertexKeepsTheCorrectivePass() {
     }
 }
 
+// The diagonal of a ground made of two triangles is a query whose box holds the whole sheet, but only the corner of the
+// sheet is within reach. The sheet is flat, so the distance of each of its edges from the diagonal has a closed form.
+void testBvhLongEdge() {
+    std::printf("[test] bvh8: diagonal of a large ground below the corner of a sheet\n");
+    constexpr uint32_t n = 24u;
+    constexpr float h = 0.005f, height = 0.004f, radius = 0.0075f;
+    std::vector<float> pos = {-1.0f, -1.0f, 0.0f, 1.2f, -1.0f, 0.0f, 1.2f, 1.2f, 0.0f, -1.0f, 1.2f, 0.0f};
+    std::vector<uint32_t> faces = {0u, 1u, 2u, 0u, 2u, 3u};
+    uint32_t seed = 1u;
+    auto jitter = [&]() {
+        seed = seed * 1664525u + 1013904223u;
+        return 0.2f * h * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f);
+    };
+    std::vector<float> sheet;
+    for (uint32_t i = 0; i < n * n; ++i) {
+        const uint32_t v = 4u + i;
+        sheet.push_back(h * static_cast<float>(i % n) + jitter());
+        sheet.push_back(h * (static_cast<float>(i / n) - static_cast<float>(n - 1u)) + jitter());
+        pos.insert(pos.end(), {sheet[2u * i], sheet[2u * i + 1u], height});
+        if (i % n + 1u < n && i / n + 1u < n) faces.insert(faces.end(), {v, v + 1u, v + n, v + 1u, v + n + 1u, v + n});
+    }
+
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_BVH8, radius, &cfg);
+    cfg.bvh_stride = 1u;
+    FcdDetector* det = fcd_create(pos.data(), static_cast<uint32_t>(pos.size() / 3), faces.data(), static_cast<uint32_t>(faces.size() / 3), &cfg);
+    CHECK(det != nullptr, "bvh8 creation failed");
+    if (!det) return;
+    std::vector<uint32_t> edges(size_t(fcd_edge_count(det)) * 2u);
+    fcd_get_edges(det, edges.data());
+    uint32_t diagonal = 0u, maxVt = 0u, maxEe = 0u;
+    while (edges[2u * diagonal] != 0u || edges[2u * diagonal + 1u] != 2u) ++diagonal;
+    fcd_get_pair_capacity(det, &maxVt, &maxEe);
+    std::vector<uint32_t> vtV(maxVt), vtF(maxVt), ee0(maxEe), ee1(maxEe);
+    int reached = 0;
+    for (int step = 0; step < 24; ++step) {   // the corner moves across the diagonal, along it, and back
+        const float across = h * (1.6f - 0.15f * static_cast<float>(step)), along = 0.031f * static_cast<float>(step % 5);
+        for (uint32_t i = 0; i < n * n; ++i) {
+            pos[12u + 3u * i] = sheet[2u * i] + across + along;
+            pos[13u + 3u * i] = sheet[2u * i + 1u] - across + along;
+        }
+        std::vector<double> want, got;
+        auto distance = [&](uint32_t e) {
+            const uint32_t a = edges[2u * e], b = edges[2u * e + 1u];
+            const double da = double(pos[3u * a]) - pos[3u * a + 1u], db = double(pos[3u * b]) - pos[3u * b + 1u];
+            const double beside = da * db <= 0.0 ? 0.0 : std::min(std::fabs(da), std::fabs(db));
+            return std::sqrt(0.5 * beside * beside + double(height) * height);
+        };
+        for (uint32_t e = 0; e < edges.size() / 2u; ++e) {
+            if (edges[2u * e] >= 4u && distance(e) < radius) want.push_back(distance(e));
+        }
+        FcdDetectStats stats{};
+        CHECK(fcd_detect(det, pos.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats) == 0, "bvh8 detect failed");
+        for (uint32_t i = 0; i < stats.ee_count; ++i) if (ee0[i] == diagonal) got.push_back(distance(ee1[i]));
+        std::sort(want.begin(), want.end());
+        std::sort(got.begin(), got.end());
+        for (auto* d : {&want, &got}) if (d->size() > 4u) d->resize(4u);   // bvh8 keeps at least four
+        bool same = want.size() == got.size();
+        for (size_t i = 0; same && i < want.size(); ++i) same = std::fabs(want[i] - got[i]) < 1e-3 * radius;
+        CHECKF(same, "step %d: the diagonal has %zu targets, expected the nearest %zu", step, got.size(), want.size());
+        reached += !want.empty();
+    }
+    CHECK(reached > 12, "the sheet hardly ever reaches the diagonal");
+    fcd_destroy(det);
+}
+
 void testAmortizedBvhRadiusGrowth() {
     std::printf("[test] amortized bvh8 searches when the query radius grows between searches\n");
     // Two still triangles 6 mm apart. All six vertex-face and nine edge-edge pairs enter range
@@ -2886,6 +2952,7 @@ int main(int argc, char** argv) {
     testBvhRecoveringVertexKeepsTheCorrectivePass();
     testAmortizedBvhRadiusGrowth();
     testBvhFaceFrameKeepsNearContacts();
+    testBvhLongEdge();
     testMeshletNonFiniteIsolation();
 
     if (g_failures == 0) {
