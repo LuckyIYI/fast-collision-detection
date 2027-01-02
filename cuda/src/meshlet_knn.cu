@@ -672,6 +672,7 @@ __device__ __forceinline__ void msTestVtFace(
     const float3 pa = make_float3(pa4.x, pa4.y, pa4.z);
     const float3 pb = make_float3(pb4.x, pb4.y, pb4.z);
     const float3 pc = make_float3(pc4.x, pc4.y, pc4.z);
+    if (f3_non_finite(pa) || f3_non_finite(pb) || f3_non_finite(pc)) return;
     if (reuse) {
         if (fcd_point_box_dist_sq(myP, f3_min(pa, f3_min(pb, pc)), f3_max(pa, f3_max(pb, pc))) >= top.worst) return;
     }
@@ -1384,10 +1385,11 @@ __device__ __forceinline__ void msReverifyOwnFace(
     if (!top.filter.accepts(u0, ra) || (!top.filter.external && (u0 == ra || u0 == rb || u0 == rc))) return;
     if (!top.filter.external && isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
     const float4 pa4 = __ldg(pos4 + ra), pb4 = __ldg(pos4 + rb), pc4 = __ldg(pos4 + rc);
-    const float td2 = fcd_tri_dist_sq_bounded_branchless(
-        make_float3(pa4.x, pa4.y, pa4.z), make_float3(pb4.x, pb4.y, pb4.z),
-        make_float3(pc4.x, pc4.y, pc4.z), myP, thresh
-    );
+    const float3 pa = make_float3(pa4.x, pa4.y, pa4.z);
+    const float3 pb = make_float3(pb4.x, pb4.y, pb4.z);
+    const float3 pc = make_float3(pc4.x, pc4.y, pc4.z);
+    if (f3_non_finite(pa) || f3_non_finite(pb) || f3_non_finite(pc)) return;
+    const float td2 = fcd_tri_dist_sq_bounded_branchless(pa, pb, pc, myP, thresh);
     if (td2 < thresh) msTop4Insert(top, packedSlot, td2);
 }
 
@@ -1456,15 +1458,18 @@ __global__ void ms_reuse_vt_kernel(
             }
         }
 
+        float3 myP = make_float3(0.0f, 0.0f, 0.0f);
+        if (hasSeed) {
+            const float4 myP4 = __ldg(pos4 + rv);
+            myP = make_float3(myP4.x, myP4.y, myP4.z);
+            if (f3_non_finite(myP)) hasSeed = false;
+        }
         if (!hasSeed) {
             vtTop4Out[rv * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #if FCD_ST_KNN_SLOTS == 8
             vtTop4Out[rv * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #endif
         } else {
-            const float4 myP4 = __ldg(pos4 + rv);
-            const float3 myP = make_float3(myP4.x, myP4.y, myP4.z);
-
             if (own0Id < maxSlot) {
                 for (uint32_t k = 0u; k < 4u; ++k) {
                     msReverifyOwnFace(msLane4(own, k), u0, u1, isVirt, myP, maxSlot, u.faceCount,
@@ -1686,7 +1691,7 @@ __device__ __forceinline__ void msReverifyOwnEdges(
         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
         const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-        if (qe.spatial && (f3_non_finite(q0) || f3_non_finite(q1))) continue;
+        if (f3_non_finite(q0) || f3_non_finite(q1)) continue;
         const float dist2 = msRankDistSq(qe, pos4, q0, q1);
 #ifdef FCD_EE_REDIRECT
         if (FCD_EE_REDIRECT(qe.origE, oInfo.z, dist2)) continue;
@@ -1727,7 +1732,7 @@ __device__ __forceinline__ void msTestEeCand(
     const float4 q04 = __ldg(pos4 + v0), q14 = __ldg(pos4 + v1);
     const float3 q0 = make_float3(q04.x, q04.y, q04.z);
     const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-    if (qe.spatial && (f3_non_finite(q0) || f3_non_finite(q1))) return;
+    if (f3_non_finite(q0) || f3_non_finite(q1)) return;
     // Direct spatial discovery has already tested the refitted edge AABB.
     // Other callers still need this bound, including reverse-hint scatter.
     float gap2 = 0.0f;
@@ -1751,11 +1756,11 @@ __device__ __forceinline__ void msTestEeCand(
         if constexpr (!EE_BOTH_SIDES) return;
     }
     if constexpr (!BOUND_CHECKED) {
-        if (gap2 >= top.worst && (!qe.spatial || gap2 > top.worst * 1.005f + 1.0e-6f)) return;
+        if (!(gap2 < top.worst) && (!qe.spatial || !(gap2 <= top.worst * 1.005f + 1.0e-6f))) return;
     }
 
     const float dist2 = msRankDistSq(qe, pos4, q0, q1);
-    if (dist2 >= top.worst) return;
+    if (!(dist2 < top.worst)) return;
 
     const MeshletDirectNeighbors a0 = msLoadAdj8(reordVertAdj8, qe.u0);
     bool isLoc = !top.filter.external && (msIsDirectNeighbor(v0, a0) || msIsDirectNeighbor(v1, a0));
@@ -1763,7 +1768,7 @@ __device__ __forceinline__ void msTestEeCand(
         const MeshletDirectNeighbors a1 = msLoadAdj8(reordVertAdj8, qe.u1);
         isLoc = msIsDirectNeighbor(v0, a1) || msIsDirectNeighbor(v1, a1);
     }
-    if (isLoc && dist2 >= MS_CREASE_R2) return;
+    if (isLoc && !(dist2 < MS_CREASE_R2)) return;
 #ifdef FCD_EE_REDIRECT
     if (FCD_EE_REDIRECT(qe.origE, oInfo.z, dist2)) return;
 #endif
@@ -1806,7 +1811,8 @@ __device__ __forceinline__ void msTestEeCreaseQuad(
         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
         const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-        if (fcd_box_dist_sq(qe.loP, qe.hiP, f3_min(q0, q1), f3_max(q0, q1)) >= thresh) continue;
+        if (f3_non_finite(q0) || f3_non_finite(q1)) continue;
+        if (!(fcd_box_dist_sq(qe.loP, qe.hiP, f3_min(q0, q1), f3_max(q0, q1)) < thresh)) continue;
         const float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, f3_sub(q1, q0));
         if (dist2 < thresh) {
 #ifdef FCD_EE_REDIRECT
@@ -2190,7 +2196,13 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
             const uint4 rev = msConsumeRev(readRev, re, eeRevIn, hasRev, curStep, !HIGH_RECALL);
             const bool hasVirt = (vCnt > 0u) && msHasVirtSeed(vCnt, vBase, u.totalQueryCount, maxSlot, vtTop4Slot);
 
-            if (vt0x >= maxSlot && vt1x >= maxSlot && own.x == MS_INVALID_ID && !hasRev && !hasVirt) {
+            bool skip = vt0x >= maxSlot && vt1x >= maxSlot && own.x == MS_INVALID_ID && !hasRev && !hasVirt;
+            if (!skip) {
+                const float4 p04 = __ldg(pos4 + u0), p14 = __ldg(pos4 + u1);
+                skip = f3_non_finite(make_float3(p04.x, p04.y, p04.z)) ||
+                       f3_non_finite(make_float3(p14.x, p14.y, p14.z));
+            }
+            if (skip) {
                 eeTop4Out[re * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #if FCD_ST_KNN_SLOTS == 8
                 eeTop4Out[re * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
@@ -2408,6 +2420,11 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                     }
 #endif
                 }
+            }
+            if (!skip) {
+                const float4 p04 = __ldg(pos4 + u0), p14 = __ldg(pos4 + u1);
+                skip = f3_non_finite(make_float3(p04.x, p04.y, p04.z)) ||
+                       f3_non_finite(make_float3(p14.x, p14.y, p14.z));
             }
             if (skip) {
                 eeTop4Out[re * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);

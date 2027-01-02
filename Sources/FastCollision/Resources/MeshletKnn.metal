@@ -628,8 +628,11 @@ inline Top4 msOwnFaces(uint4 own, float3 p, float r2, uint maxSlot,
         uint slot = own[k] & MS_ID_MASK;
         if (slot < maxSlot) {
             uint4 f = uint4(faces[slot]);
+            float3 pa = pos4[f.x].xyz, pb = pos4[f.y].xyz, pc = pos4[f.z].xyz;
+            // Cached faces bypass the refitted boxes, which reject non-finite vertices.
+            if (msNonFinite3(pa) || msNonFinite3(pb) || msNonFinite3(pc)) continue;
             float bound = (reuse && (own[k] & MS_LOCAL_BIT)) ? min(r2, MS_CREASE_R2) : r2;
-            ds[k] = fcd_tri_dist_sq_bounded_branchless(pos4[f.x].xyz, pos4[f.y].xyz, pos4[f.z].xyz, p, bound);
+            ds[k] = fcd_tri_dist_sq_bounded_branchless(pa, pb, pc, p, bound);
         }
     }
     Top4 t = msPackOwn(own, ds, r2);
@@ -663,6 +666,7 @@ inline void msTestVtFace(
     if (isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
 #endif
     float3 pa = pos4[ra].xyz, pb = pos4[rb].xyz, pc = pos4[rc].xyz;
+    if (msNonFinite3(pa) || msNonFinite3(pb) || msNonFinite3(pc)) return;
     if (reuse) {
         if (fcd_point_box_dist_sq(myP, min(pa, min(pb, pc)), max(pa, max(pb, pc))) >= top.worst) return;
     }
@@ -1373,7 +1377,9 @@ inline void msReverifyOwnFace(
     if (u0 == ra || u0 == rb || u0 == rc) return;
     if (isVirt && (u1 == ra || u1 == rb || u1 == rc)) return;
 #endif
-    float td2 = fcd_tri_dist_sq_bounded_branchless(pos4[ra].xyz, pos4[rb].xyz, pos4[rc].xyz, myP, thresh);
+    float3 pa = pos4[ra].xyz, pb = pos4[rb].xyz, pc = pos4[rc].xyz;
+    if (msNonFinite3(pa) || msNonFinite3(pb) || msNonFinite3(pc)) return;
+    float td2 = fcd_tri_dist_sq_bounded_branchless(pa, pb, pc, myP, thresh);
     if (td2 < thresh) msTop4Insert(top, packedSlot, td2);
 }
 
@@ -1447,7 +1453,7 @@ kernel void ms_reuse_vt(
             }
         }
 
-        if (!hasSeed) {
+        if (!hasSeed || msNonFinite3(pos4[rv].xyz)) {
             vtTop4Out[rv * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
 #if MS_TOP_K == 8
             vtTop4Out[rv * 2u + 1u] = uint4(MS_INVALID_ID);
@@ -1671,10 +1677,8 @@ inline void msReverifyOwnEdges(
             uint4 e = msEdgeInfo(reordEdgeInfo[oe]);
             float3 q0 = pos4[e.x].xyz;
             float3 q1 = pos4[e.y].xyz;
-#if MS_SPATIAL
             // Cached edges bypass the refitted boxes, which reject invalid endpoints.
             if (msNonFinite3(q0) || msNonFinite3(q1)) continue;
-#endif
             ds[k] = msRankDistSq(qe, pos4, q0, q1);
         }
     }
@@ -1690,16 +1694,11 @@ inline void msReverifyOwnEdges(
         uint4 oInfo = msEdgeInfo(reordEdgeInfo[oe]);
         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
         if (!msAcceptBody(qe.u0, oInfo.x, reordBodyIds)) continue;
-#if MS_SPATIAL
         float3 q0 = pos4[oInfo.x].xyz;
         float3 q1 = pos4[oInfo.y].xyz;
         // Cached edges bypass the refitted boxes, which reject invalid endpoints.
         if (msNonFinite3(q0) || msNonFinite3(q1)) continue;
         float dist2 = msRankDistSq(qe, pos4, q0, q1);
-#else
-        float3 q0 = pos4[oInfo.x].xyz;
-        float dist2 = msRankDistSq(qe, pos4, q0, pos4[oInfo.y].xyz);
-#endif
         if (dist2 < thresh) msTop4Insert(top, packed, dist2);
     }
 #endif
@@ -1727,6 +1726,7 @@ inline void msTestEeCandT(
 #endif
 
     float3 q0 = pos4[v0].xyz, q1 = pos4[v1].xyz;
+    if (msNonFinite3(q0) || msNonFinite3(q1)) return;
     float gap2 = fcd_box_dist_sq(qe.loP, qe.hiP, min(q0, q1), max(q0, q1));
     if (DO_REV_SCATTER && !isHi) {
         if (gap2 < revGateSq) {
@@ -1740,10 +1740,10 @@ inline void msTestEeCandT(
         }
         return;
     }
-    if (gap2 >= top.worst) return;
+    if (!(gap2 < top.worst)) return;
 
     float dist2 = msRankDistSq(qe, pos4, q0, q1);
-    if (dist2 >= top.worst) return;
+    if (!(dist2 < top.worst)) return;
 
     bool isLoc = false;
 #if MS_BODY_FILTER != 2
@@ -1755,7 +1755,7 @@ inline void msTestEeCandT(
                 (a1.first == x) | (a1.first == y) | (a1.second == x) | (a1.second == y))
          || msRingMoreHas(v0, a0, reordVertAdj8) || msRingMoreHas(v1, a0, reordVertAdj8)
          || msRingMoreHas(v0, a1, reordVertAdj8) || msRingMoreHas(v1, a1, reordVertAdj8);
-    if (isLoc && dist2 >= MS_CREASE_R2) return;
+    if (isLoc && !(dist2 < MS_CREASE_R2)) return;
 #endif
     msTop4Insert(top, oe | (isLoc ? MS_LOCAL_BIT : 0u), dist2);
 }
@@ -1812,7 +1812,8 @@ inline void msTestEeCreaseQuad(
         if (!msAcceptBody(qe.u0, oInfo.x, reordBodyIds)) continue;
         if (oInfo.x == qe.u0 || oInfo.x == qe.u1 || oInfo.y == qe.u0 || oInfo.y == qe.u1) continue;
         float3 q0 = pos4[oInfo.x].xyz, q1 = pos4[oInfo.y].xyz;
-        if (fcd_box_dist_sq(qe.loP, qe.hiP, min(q0, q1), max(q0, q1)) >= thresh) continue;
+        if (msNonFinite3(q0) || msNonFinite3(q1)) continue;
+        if (!(fcd_box_dist_sq(qe.loP, qe.hiP, min(q0, q1), max(q0, q1)) < thresh)) continue;
         float dist2 = msRankDistSq(qe, pos4, q0, q1);
         if (dist2 < thresh) {
             msTop4Insert(top, oe | MS_LOCAL_BIT, dist2);
@@ -2064,6 +2065,11 @@ kernel void ms_query_ee(
 #if MS_TOP_K == 8
                 eeTop4Out[re * 2u + 1u] = uint4(MS_INVALID_ID);
 #endif
+            } else if (msNonFinite3(pos4[u0].xyz) || msNonFinite3(pos4[u1].xyz)) {
+                eeTop4Out[re * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
+#if MS_TOP_K == 8
+                eeTop4Out[re * 2u + 1u] = uint4(MS_INVALID_ID);
+#endif
             } else {
                 QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
                 float r2 = u.queryRadiusSq;
@@ -2282,6 +2288,11 @@ kernel void ms_reuse_ee(
 #endif
             }
             if (skip) {
+                eeTop4Out[re * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
+#if MS_TOP_K == 8
+                eeTop4Out[re * 2u + 1u] = uint4(MS_INVALID_ID);
+#endif
+            } else if (msNonFinite3(pos4[u0].xyz) || msNonFinite3(pos4[u1].xyz)) {
                 eeTop4Out[re * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
 #if MS_TOP_K == 8
                 eeTop4Out[re * 2u + 1u] = uint4(MS_INVALID_ID);

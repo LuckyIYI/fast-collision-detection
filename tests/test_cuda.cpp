@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -2732,6 +2734,115 @@ void testBvhFaceFrameKeepsNearContacts() {
     }
 }
 
+void testMeshletNonFiniteIsolation() {
+    std::printf("[test] meshlet-knn isolates non-finite vertices in VT warm-start and EE\n");
+    const std::vector<float> rest = {
+        // Face 0 (query triangle at z = 0)
+        0.000f, 0.000f, 0.000f,
+        0.010f, 0.000f, 0.000f,
+        0.005f, 0.010f, 0.000f,
+        // Faces 1..4 sharing v3 at z = 0.001 (closer than face 5), outer ring at z = 0.0025
+        0.005f, 0.002f, 0.0010f,
+        0.000f, 0.001f, 0.0025f,
+        0.010f, 0.001f, 0.0025f,
+        0.002f, 0.004f, 0.0025f,
+        0.008f, 0.004f, 0.0025f,
+        // Face 5 (completely finite opposing triangle at z = 0.0015)
+        0.000f, 0.000f, 0.0015f,
+        0.010f, 0.000f, 0.0015f,
+        0.005f, 0.010f, 0.0015f,
+    };
+    const std::vector<uint32_t> faces = {
+        0u, 1u, 2u,
+        3u, 4u, 6u,
+        3u, 6u, 7u,
+        3u, 7u, 5u,
+        3u, 5u, 4u,
+        8u, 9u, 10u,
+    };
+    constexpr uint32_t badV = 3u;
+    constexpr float radius = 0.0075f;
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+    const std::pair<float, int> cases[] = {
+        { nanVal, 7 }, { nanVal, 4 }, { infVal, 7 }, { infVal, 4 }, { -infVal, 4 },
+    };
+
+    for (uint32_t mode : { 0u, 1u, 2u }) {
+        for (const auto& [val, mask] : cases) {
+            FcdConfig cfg{};
+            fcd_default_config(FCD_BACKEND_MESHLET_KNN, radius, &cfg);
+            cfg.meshlet_high_recall = mode;
+            FcdDetector* det = fcd_create(rest.data(), 11u, faces.data(), 6u, &cfg);
+            CHECKF(det != nullptr, "meshlet mode %u create failed", mode);
+            if (!det) continue;
+
+            const uint32_t ne = fcd_edge_count(det);
+            uint32_t maxVt = 0u, maxEe = 0u;
+            fcd_get_pair_capacity(det, &maxVt, &maxEe);
+            std::vector<uint32_t> edges(static_cast<size_t>(ne) * 2u);
+            std::vector<uint32_t> vtV(maxVt), vtF(maxVt), ee0(maxEe), ee1(maxEe);
+            fcd_get_edges(det, edges.data());
+
+            std::vector<uint8_t> badF(6u, 0u), badE(ne, 0u);
+            for (uint32_t f = 0u; f < 6u; ++f) {
+                if (faces[3u * f] == badV || faces[3u * f + 1u] == badV || faces[3u * f + 2u] == badV) badF[f] = 1u;
+            }
+            std::vector<uint32_t> tri0E, tri5E;
+            for (uint32_t e = 0u; e < ne; ++e) {
+                const uint32_t a = edges[2u * e], b = edges[2u * e + 1u];
+                if (a == badV || b == badV) badE[e] = 1u;
+                if (a <= 2u && b <= 2u) tri0E.push_back(e);
+                if (a >= 8u && b >= 8u) tri5E.push_back(e);
+            }
+
+            FcdDetectStats st0{}, st1{}, st2{};
+            CHECK(fcd_detect(det, rest.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &st0) == 0,
+                  "meshlet baseline detect");
+
+            std::vector<float> broken = rest;
+            for (int ax = 0; ax < 3; ++ax) {
+                if (mask & (1 << ax)) broken[static_cast<size_t>(badV) * 3u + static_cast<size_t>(ax)] = val;
+            }
+            CHECK(fcd_detect(det, broken.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &st1) == 0,
+                  "meshlet non-finite detect");
+
+            uint32_t badVtHits = 0u, badEeHits = 0u;
+            std::set<uint64_t> vtSet, eeSet;
+            for (uint32_t i = 0u; i < std::min(st1.vt_count, maxVt); ++i) {
+                if (vtV[i] == badV || badF[vtF[i]]) ++badVtHits;
+                vtSet.insert((static_cast<uint64_t>(vtV[i]) << 32) | vtF[i]);
+            }
+            for (uint32_t i = 0u; i < std::min(st1.ee_count, maxEe); ++i) {
+                if (badE[ee0[i]] || badE[ee1[i]]) ++badEeHits;
+                const uint32_t lo = std::min(ee0[i], ee1[i]), hi = std::max(ee0[i], ee1[i]);
+                eeSet.insert((static_cast<uint64_t>(lo) << 32) | hi);
+            }
+            CHECKF(badVtHits == 0u && badEeHits == 0u,
+                   "meshlet mode %u mask %d emitted non-finite pairs: vt=%u ee=%u",
+                   mode, mask, badVtHits, badEeHits);
+            for (uint32_t v = 0u; v < 3u; ++v) {
+                CHECKF(vtSet.count((static_cast<uint64_t>(v) << 32) | 5u) == 1u,
+                       "meshlet mode %u mask %d lost finite VT (%u, 5)", mode, mask, v);
+            }
+            for (uint32_t a : tri0E) {
+                for (uint32_t b : tri5E) {
+                    const uint64_t k = (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+                    CHECKF(eeSet.count(k) == 1u,
+                           "meshlet mode %u mask %d lost finite EE (%u, %u)", mode, mask, a, b);
+                }
+            }
+
+            CHECK(fcd_detect(det, rest.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &st2) == 0,
+                  "meshlet recovery detect");
+            CHECKF(st2.vt_count == st0.vt_count && st2.ee_count == st0.ee_count,
+                   "meshlet mode %u mask %d recovery mismatch: (%u,%u) vs (%u,%u)",
+                   mode, mask, st2.vt_count, st2.ee_count, st0.vt_count, st0.ee_count);
+            fcd_destroy(det);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2775,6 +2886,7 @@ int main(int argc, char** argv) {
     testBvhRecoveringVertexKeepsTheCorrectivePass();
     testAmortizedBvhRadiusGrowth();
     testBvhFaceFrameKeepsNearContacts();
+    testMeshletNonFiniteIsolation();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");
