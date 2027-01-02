@@ -64,5 +64,18 @@ final class BvhOutputReuseTests: XCTestCase {
         check(a, encoded: true)
         XCTAssertLessThan(vertices[5], 6)
         check(a, encoded: false)
+
+        // Release the old counter buffer before allocating its replacement.
+        // Metal may recycle its address. Every new buffer still needs a write.
+        var rotating = outputs()
+        for _ in 0..<32 {
+            autoreleasepool {
+                rotating.removeLast()
+                let next = device.makeBuffer(length: 64 * 4, options: .storageModeShared)!
+                memset(next.contents(), 0, next.length)
+                rotating.append(next)
+                check(rotating, encoded: true)
+            }
+        }
     }
 }
