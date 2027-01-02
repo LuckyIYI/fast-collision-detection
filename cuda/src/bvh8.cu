@@ -598,6 +598,35 @@ __device__ __forceinline__ void bvh8PopTrail(
     level = nextLevel;
 }
 
+// Query edges longer than this many radii are compared with the children of a node a second time.
+static constexpr float kLongEdgeRadii = 8.0f;
+
+// Children of `mask` within `radius` of the edge p + t d. The box around a long diagonal edge covers far more than the
+// edge: the diagonal of a ground made of two triangles would visit every node above the ground. Compares the edge
+// itself with the ball around each child box.
+__device__ __forceinline__ uint32_t bvh8ChildrenNearEdge(
+    uint32_t mask, const Bvh8Node* __restrict__ nd, float3 p, float3 d, float invLen2, float radius
+) {
+    for (uint32_t left = mask; left != 0u; left &= left - 1u) {
+        const uint32_t c = static_cast<uint32_t>(__ffs(static_cast<int>(left)) - 1), i = c >> 1u;
+        const bool high = (c & 1u) != 0u;
+        auto bound = [&](const __half2* at) {
+            const __half2 h = __ldg(at + i);
+            return __half2float(high ? __high2half(h) : __low2half(h));
+        };
+        const float3 lo = make_float3(bound(nd->minX), bound(nd->minY), bound(nd->minZ));
+        const float3 hi = make_float3(bound(nd->maxX), bound(nd->maxY), bound(nd->maxZ));
+        const float3 center = f3_mul(f3_add(lo, hi), 0.5f), half = f3_sub(hi, center), to = f3_sub(center, p);
+        const float3 gap = f3_sub(to, f3_mul(d, fcd_clamp01(f3_dot(to, d) * invLen2)));
+        // The rounding errors of `gap` add up to less than 2e-6 of the largest coordinate.
+        const float3 q = f3_add(p, d);
+        const float error = 2.0e-6f * sqrtf(fmaxf(f3_dot(center, center), fmaxf(f3_dot(p, p), f3_dot(q, q))));
+        const float reach = sqrtf(f3_dot(half, half)) + radius + error;
+        if (f3_dot(gap, gap) > reach * reach * 1.005f) mask &= ~(1u << c);
+    }
+    return mask;
+}
+
 // ---------- Kernel 3: 8-wide BVH8 VT + EE Traversal (FP16 nodes, FP32 distance math) ----------
 template <int TOP_K, bool boxTest, bool RingMore>
 __global__ void bvh8_query_both_kernel(
@@ -897,6 +926,9 @@ __global__ void bvh8_query_both_kernel(
             const bool isFar = mx * k >= R || my * k >= R || mz * k >= R;
             localEdges = __all_sync(0xFFFFFFFFu, fits) && __any_sync(0xFFFFFFFFu, isFar);
         }
+        // Computed again where it is needed, so that the traversal does not hold one more register.
+        const auto longEdge = [&]() { return aLen2 > kLongEdgeRadii * kLongEdgeRadii * edgeU.queryRadiusSq; };
+        const bool secondTest = localEdges || longEdge();
         const float3 qLo = localEdges
             ? make_float3(__fsub_rd(loE.x, frame.x), __fsub_rd(loE.y, frame.y), __fsub_rd(loE.z, frame.z))
             : loE;
@@ -987,21 +1019,28 @@ __global__ void bvh8_query_both_kernel(
                         mask &= (0xFFu << skip);
                     }
                     uint32_t original = mask;
-                    if (localEdges && mask != 0u) {
-                        // Preserve the world tree's first child when the tighter relative mask removes siblings.
-                        // Reload p1 rather than keep the world-space query bounds live across the traversal.
-                        const float4 w1 = __ldg(pos4 + u1);
-                        const float3 wLo = f3_min(p0, make_float3(w1.x, w1.y, w1.z));
-                        const float3 wHi = f3_max(p0, make_float3(w1.x, w1.y, w1.z));
-                        if constexpr (boxTest) {
-                            __half2 wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ;
-                            bvh8SetBoxBounds(wLo, wHi, sqrtf(r2), wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
-                            original = bvh8TestChildrenBoxStream(edgeNodes + nodeIdx, wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
-                        } else {
-                            original = bvh8TestChildrenStreamF32<false>(edgeNodes + nodeIdx, wLo, wHi, r2T, nullptr);
+                    if (secondTest && mask != 0u) {
+                        if (localEdges) {
+                            // Preserve the world tree's first child when the tighter relative mask removes siblings.
+                            // Reload p1 rather than keep the world-space query bounds live across the traversal.
+                            const float4 w1 = __ldg(pos4 + u1);
+                            const float3 wLo = f3_min(p0, make_float3(w1.x, w1.y, w1.z));
+                            const float3 wHi = f3_max(p0, make_float3(w1.x, w1.y, w1.z));
+                            if constexpr (boxTest) {
+                                __half2 wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ;
+                                bvh8SetBoxBounds(wLo, wHi, sqrtf(r2), wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
+                                original = bvh8TestChildrenBoxStream(edgeNodes + nodeIdx, wLoX, wLoY, wLoZ, wHiX, wHiY, wHiZ);
+                            } else {
+                                original = bvh8TestChildrenStreamF32<false>(edgeNodes + nodeIdx, wLo, wHi, r2T, nullptr);
+                            }
+                            if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
+                            mask &= original;
                         }
-                        if (minChild > cBase) original &= (0xFFu << min(8u, minChild - cBase));
-                        mask &= original;
+                        if (longEdge() && mask != 0u) {
+                            const float4 fr = localEdges ? __ldg(edgeFrame) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                            const float3 start = f3_sub(p0, make_float3(fr.x, fr.y, fr.z));
+                            mask = bvh8ChildrenNearEdge(mask, queryNodes + nodeIdx, start, d1, invA, sqrtf(r2));
+                        }
                     }
                     if constexpr (EE_BOTH_SIDES) {
                         const uint32_t childCount = edgeU.levelCount[curLvl - 1u];
